@@ -154,3 +154,50 @@ enum UpdateSignature {
         return UpdateSigningIdentity(bundleIdentifier: identifier, teamIdentifier: team)
     }
 }
+
+// MARK: - Version du paquet
+
+/// La signature dit QUI a produit le paquet, pas QUELLE version il contient :
+/// une ancienne version d'AlphaNote, elle aussi signée Developer ID et
+/// notarisée, satisfait la même exigence. Qui modifie l'appcast ou remplace le
+/// zip d'une release pourrait donc faire réinstaller, sous une annonce de
+/// « nouvelle version », un AlphaNote ancien dont une faille est connue. Le
+/// paquet vérifié doit être strictement plus récent que l'app en cours.
+/// Logique pure, testable.
+enum UpdateVersionGate {
+    enum Failure: LocalizedError, Equatable {
+        case unreadableVersion
+        case notNewer(found: String, running: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadableVersion:
+                return "La version de la mise à jour téléchargée est illisible ; elle n'a pas été installée."
+            case let .notNewer(found, running):
+                return "Le paquet téléchargé contient AlphaNote \(found), qui n'est pas plus récent que la version installée (\(running)) ; il n'a pas été installé."
+            }
+        }
+    }
+
+    /// Lève une erreur si `bundleVersion` n'est pas strictement plus récent que `runningVersion`.
+    static func check(bundleVersion: String?, runningVersion: String) throws {
+        guard let found = bundleVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !found.isEmpty else {
+            throw Failure.unreadableVersion
+        }
+        guard VersionComparator.isNewer(found, than: runningVersion) else {
+            throw Failure.notNewer(found: found, running: runningVersion)
+        }
+    }
+
+    /// `CFBundleShortVersionString` lu dans l'Info.plist du bundle (couvert par
+    /// la signature : à appeler après `UpdateSignature.verify`). Lecture
+    /// directe du fichier, sans le cache de `Bundle`.
+    static func version(ofBundleAt url: URL) -> String? {
+        let plist = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            return nil
+        }
+        return info["CFBundleShortVersionString"] as? String
+    }
+}

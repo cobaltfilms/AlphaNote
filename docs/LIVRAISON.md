@@ -52,9 +52,18 @@ L'app lit `https://raw.githubusercontent.com/cobaltfilms/AlphaNote/main/appcast.
   « Developer ID + même identifiant + même équipe que l'app en cours +
   notarisée », puis la revérifie (`codesign -R`) une fois copiée en place ;
 - ne retire pas la quarantaine (inutile pour une app notarisée) ;
-- si l'app en cours n'est pas signée Developer ID (0.6.2 et avant, signées ad
-  hoc), n'installe rien : elle ouvre la page de la release, et l'utilisateur
-  installe la première version Developer ID à la main, une fois.
+- refuse un paquet qui n'est pas plus récent que l'app en cours : une ancienne
+  version, signée et notarisée elle aussi, ne se réinstalle pas par ce canal ;
+- si l'app en cours n'est pas signée Developer ID (build local ad hoc de ce
+  code), n'installe rien : elle ouvre la page de la release.
+
+**Les 0.6.2 et antérieures n'ont pas ce code.** Leur updater télécharge
+l'adresse donnée par l'appcast et l'installe sans vérifier de signature (il
+retire même la quarantaine). Elles passeront donc d'elles-mêmes à la première
+version Developer ID : c'est le dernier saut non authentifié, que rien ne peut
+corriger après coup dans les versions déjà installées. D'ici là, l'appcast et
+les releases GitHub restent ce qui les protège (2FA du compte, pas de jeton
+qui traîne).
 
 Passer d'une signature ad hoc à Developer ID change l'identité de l'app pour le
 trousseau : macOS redemande une fois l'accès au mot de passe Nextcloud.

@@ -92,9 +92,10 @@ final class UpdateManager: ObservableObject {
     private var didAutoCheck = false
 
     /// Identité Developer ID de l'app en cours, que toute mise à jour doit
-    /// reproduire. Nil pour une app signée ad hoc (jusqu'à la 0.6.2 comprise)
-    /// ou lancée par `swift run` : elle ne peut rien vérifier, donc n'installe
-    /// rien elle-même et ouvre la page de la version.
+    /// reproduire. Nil pour un build signé ad hoc ou lancé par `swift run` :
+    /// il ne peut rien vérifier, donc n'installe rien lui-même et ouvre la
+    /// page de la version. (Les 0.6.2 et antérieures, ad hoc elles aussi,
+    /// n'ont pas ce code : leur ancien updater installe sans vérifier.)
     private lazy var runningIdentity: UpdateSigningIdentity? = UpdateSignature.runningIdentity()
 
     /// La mise à jour peut-elle s'installer et relancer l'app d'elle-même ?
@@ -180,7 +181,8 @@ final class UpdateManager: ObservableObject {
     /// Télécharge, vérifie la signature, remplace l'app et relance. Seules les
     /// releases de github.com/cobaltfilms/AlphaNote sont acceptées, et seul un
     /// paquet signé Developer ID par la même équipe, sous le même identifiant,
-    /// et notarisé, est installé (UpdateSignature).
+    /// et notarisé, est installé (UpdateSignature), s'il est plus récent que
+    /// l'app en cours (UpdateVersionGate).
     func downloadAndInstall(_ info: UpdateInfo) {
         guard let url = URL(string: info.url), UpdateSource.isAllowedDownload(url) else {
             phase = .failed("Adresse de mise à jour refusée : AlphaNote ne s'installe que depuis les versions publiées sur github.com/cobaltfilms/AlphaNote.")
@@ -203,6 +205,9 @@ final class UpdateManager: ObservableObject {
                 let appURL = try unzipped.get()
                 do {
                     try UpdateSignature.verify(bundleAt: appURL, expected: identity)
+                    // Signé par nous ne suffit pas : pas de retour à une version antérieure.
+                    try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: appURL),
+                                                runningVersion: currentVersion)
                 } catch {
                     try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
                     throw error

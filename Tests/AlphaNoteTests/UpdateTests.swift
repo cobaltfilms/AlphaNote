@@ -188,6 +188,34 @@ final class UpdateTests: XCTestCase {
         throw XCTSkip("Aucune app Developer ID notarisée et agrafée dans /Applications.")
     }
 
+    // MARK: - UpdateVersionGate : jamais de retour à une version antérieure
+
+    /// Une ancienne version d'AlphaNote, signée et notarisée elle aussi, passe
+    /// la vérification de signature : elle doit être refusée sur sa version.
+    func testVerifiedBundleMustBeNewerThanTheRunningVersion() throws {
+        XCTAssertNoThrow(try UpdateVersionGate.check(bundleVersion: "0.7.1", runningVersion: "0.7.0"))
+        XCTAssertNoThrow(try UpdateVersionGate.check(bundleVersion: " 1.0.0\n", runningVersion: "1.0.0b2"))
+        for (found, running) in [("0.7.0", "0.7.0"), ("0.6.9", "0.7.0"), ("0.7.0", "0.10.0"), ("1.0.0b1", "1.0.0")] {
+            XCTAssertThrowsError(try UpdateVersionGate.check(bundleVersion: found, runningVersion: running), "\(found) sur \(running)") {
+                XCTAssertEqual($0 as? UpdateVersionGate.Failure, .notNewer(found: found, running: running))
+            }
+        }
+        for unreadable in [nil, "", "  "] as [String?] {
+            XCTAssertThrowsError(try UpdateVersionGate.check(bundleVersion: unreadable, runningVersion: "0.7.0")) {
+                XCTAssertEqual($0 as? UpdateVersionGate.Failure, .unreadableVersion)
+            }
+        }
+    }
+
+    func testBundleVersionIsReadFromItsInfoPlist() throws {
+        let bundle = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        XCTAssertEqual(UpdateVersionGate.version(ofBundleAt: bundle), "9.9.9")
+        XCTAssertNoThrow(try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: bundle), runningVersion: "0.6.2"))
+        XCTAssertThrowsError(try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: bundle), runningVersion: "10.0.0"))
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("Contents/Info.plist"))
+        XCTAssertNil(UpdateVersionGate.version(ofBundleAt: bundle))
+    }
+
     func testHelperScriptIsValidBashAndTakesEverythingAsArguments() throws {
         let script = UpdateManager.helperScript
         XCTAssertFalse(script.contains("xattr"), "la quarantaine n'est plus retirée")
