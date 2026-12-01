@@ -10,11 +10,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Mot de passe chiffré (AES-GCM) par une clé de l'Android Keystore, jamais en
- * clair. Si le Keystore refuse, rien n'est enregistré : [savePassword] rend
- * false et l'utilisateur ressaisit le mot de passe. Une copie en clair laissée
- * par une ancienne version (≤ 0.6.2, « fallback ») est chiffrée à la première
- * lecture si le Keystore répond, puis effacée dans tous les cas.
+ * Mot de passe chiffré (AES-GCM) par une clé de l'Android Keystore ; cette
+ * classe n'écrit jamais de mot de passe en clair. Si le Keystore refuse, rien
+ * n'est enregistré : [savePassword] rend false et l'utilisateur ressaisit le
+ * mot de passe. Une copie en clair laissée par une ancienne version (≤ 0.6.2,
+ * « fallback ») est chiffrée à la première lecture où le Keystore répond, et
+ * n'est effacée qu'à ce moment-là, dans la même écriture
+ * ([LegacyPasswordMigration]).
  */
 class SecurePasswordStore(context: Context, slot: String? = null) {
     private val appContext = context.applicationContext
@@ -45,22 +47,26 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
             clearPassword()
             return true
         }
-        return try {
-            saveWithKeystore(password)
-            true
+        return encryptAndStore(password, synchronous = false)
+    }
+
+    private fun encryptAndStore(password: String, synchronous: Boolean): Boolean =
+        try {
+            saveWithKeystore(password, synchronous)
         } catch (e: Exception) {
             Log.w(TAG, "Keystore indisponible : mot de passe non enregistré (jamais en clair)", e)
             false
         }
-    }
 
     fun readPassword(): String? {
         val legacy = prefs.getString(fallbackKey, null)
         if (legacy != null) {
-            // commit (synchrone) : la copie en clair doit avoir quitté le disque.
-            prefs.edit().remove(fallbackKey).remove(LEGACY_KEYSTORE_FAILED).commit()
-            if (legacy.isNotBlank()) savePassword(legacy)
-            return legacy.ifBlank { null }
+            return LegacyPasswordMigration.migrate(
+                legacy,
+                // Écriture synchrone : au retour, la copie en clair a quitté le disque.
+                encrypt = { encryptAndStore(it, synchronous = true) },
+                discard = { prefs.edit().remove(fallbackKey).remove(LEGACY_KEYSTORE_FAILED).commit() }
+            )
         }
         return try {
             readWithKeystore()
@@ -79,16 +85,24 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
             .apply()
     }
 
-    private fun saveWithKeystore(password: String) {
+    /**
+     * Chiffre et enregistre ; l'éventuelle copie en clair héritée disparaît
+     * dans la même écriture. `synchronous` : rend false si l'écriture sur
+     * disque échoue (sinon elle est différée et le résultat est true).
+     */
+    private fun saveWithKeystore(password: String, synchronous: Boolean): Boolean {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val encrypted = cipher.doFinal(password.toByteArray(Charsets.UTF_8))
 
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(ivKey, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString(passwordKey, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .remove(fallbackKey)
-            .apply()
+            .remove(LEGACY_KEYSTORE_FAILED)
+        if (synchronous) return editor.commit()
+        editor.apply()
+        return true
     }
 
     private fun readWithKeystore(): String? {
@@ -119,5 +133,36 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
 
         generator.init(spec)
         return generator.generateKey()
+    }
+}
+
+/**
+ * Reprise de la copie en clair qu'AlphaNote ≤ 0.6.2 écrivait après un refus du
+ * Keystore. Logique pure (testable sans Android).
+ *
+ * On chiffre d'abord, et la copie en clair ne disparaît qu'avec l'écriture qui
+ * enregistre la version chiffrée. Si le Keystore refuse encore, elle reste où
+ * l'ancienne version l'a mise et la reprise est retentée à la lecture
+ * suivante : l'effacer d'abord ferait perdre le mot de passe sur les appareils
+ * mêmes qui ont ce repli (ceux où le Keystore a déjà échoué), or pour le coffre
+ * c'est parfois sa seule trace — qui ouvre par empreinte et ne s'en souvient
+ * plus perdrait ses notes sécurisées sur ce téléphone. Cette copie n'est plus
+ * sauvegardée hors de l'appareil (allowBackup="false"), et aucune nouvelle
+ * n'est jamais écrite.
+ */
+internal object LegacyPasswordMigration {
+    /**
+     * @param encrypt chiffre et enregistre le mot de passe, en effaçant la copie
+     *   en clair dans la même écriture ; false si le Keystore refuse.
+     * @param discard efface une copie en clair sans valeur (vide).
+     * @return le mot de passe à rendre à l'appelant, null s'il n'y en a pas.
+     */
+    fun migrate(legacy: String, encrypt: (String) -> Boolean, discard: () -> Unit): String? {
+        if (legacy.isBlank()) {
+            discard()
+            return null
+        }
+        encrypt(legacy)
+        return legacy
     }
 }
