@@ -27,7 +27,7 @@ Ce que le protocole garantit contre lui :
 | Menace | Réponse |
 |---|---|
 | Lire les notes en écoutant le Wi-Fi | Chaque requête et chaque réponse est chiffrée (AES-256-GCM). |
-| Voler un jeton et s'en servir | Il n'y a plus de jeton. La clé d'appairage ne circule jamais ; elle sert à signer une ouverture de session. |
+| Voler un jeton et s'en servir | Il n'y a plus de jeton. La clé d'appairage ne circule jamais ; elle sert à authentifier chaque ouverture de session. |
 | Se faire passer pour le Mac (même nom Bonjour) | Le téléphone n'ouvre une session qu'avec un Mac qui prouve connaître la clé d'appairage ; sinon il n'envoie aucune note. |
 | Se faire passer pour le téléphone | Le Mac n'ouvre une session que sur preuve de la clé d'appairage. |
 | S'appairer à la place du téléphone, ou intercepter l'appairage | Le code d'appairage (80 bits, à usage unique, 5 minutes, 5 essais) authentifie l'échange de clés dans les deux sens. |
@@ -35,7 +35,7 @@ Ce que le protocole garantit contre lui :
 | Rejouer une requête captée (renvoyer une vieille note, relire la liste) | Compteur strictement croissant par session, lié au chiffrement ; clés neuves à chaque session. |
 | Modifier une requête ou une réponse, ou servir la réponse d'une autre requête | Étiquette GCM ; la session, le sens et le compteur sont des données associées. |
 | Déchiffrer plus tard le trafic enregistré, après le vol d'un appareil | Les clés de session viennent d'un ECDH éphémère : la clé d'appairage seule ne les redonne pas. |
-| Saturer le Mac (connexions ouvertes, gros corps) | 8 connexions au plus, 30 s chacune, en-têtes ≤ 16 Kio, corps ≤ 8 Kio hors session et ≤ 5 Mio dans une session. |
+| Saturer le Mac (connexions ouvertes, gros corps) | 8 connexions au plus (la plus ancienne cède la place), 30 s chacune, en-têtes ≤ 16 Kio, corps ≤ 8 Kio hors session et ≤ 5 Mio dans une session. |
 | Atteindre le serveur depuis un autre réseau | L'écoute n'accepte que le lien local (`acceptLocalOnly`), jamais le cellulaire. |
 | Faire écrire ou supprimer hors du dossier d'AlphaNote par un UUID piégé | UUID validés à l'entrée (`NoteIdentifier`), voir N1. |
 
@@ -113,6 +113,12 @@ clé éphémère : la remplacer en route invalide la demande.
 
 Le téléphone vérifie l'étiquette : elle prouve que celui qui répond connaît le
 code et a fait l'échange ECDH. Sans elle, il n'enregistre rien.
+
+Le téléphone ne sait pas d'avance lequel des services annoncés est son Mac :
+il envoie sa demande à chacun (une fois par adresse) et retient celui qui
+prouve connaître le code. Les autres n'y apprennent que l'identifiant et le nom
+du téléphone, et une étiquette dont on ne peut rien tirer sans le code. Un autre
+Mac qui aurait son propre code en cours y perd un de ses cinq essais.
 
 Règles côté Mac :
 - le code expire après 5 minutes et ne sert qu'une fois ;

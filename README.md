@@ -46,7 +46,10 @@ scripts/build-app.sh 1.2.0 --zip # AlphaNote.app + zip; CODESIGN_IDENTITY=... fo
 
 ```bash
 swift test
+scripts/interop-lan.sh   # Wi-Fi sync: the real Android client against the real Mac server, on 127.0.0.1 (needs a JDK 17 and the Android SDK)
 ```
+
+The Wi-Fi sync protocol (encrypted since protocol 2) and its threat model are described in `docs/SYNC-LAN.md`.
 
 ## Run
 

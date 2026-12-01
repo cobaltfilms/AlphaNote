@@ -371,6 +371,27 @@ final class LANSyncTests: XCTestCase {
         XCTAssertEqual(pairing.pairedDevices.map(\.deviceId), [first.deviceId])
     }
 
+    /// Huit téléphones présentent le bon code au même instant : un seul est appairé.
+    func testPairingCodeIsSingleUseUnderConcurrency() throws {
+        let code = pairing.beginPairing(now: t0)
+        let bodies: [Data] = try (0..<8).map { index in
+            let phone = LANTestPhone(deviceId: "android-\(index)")
+            return try JSONSerialization.data(withJSONObject: phone.pairBody(code: code, key: .init(), nonce: LANCrypto.randomBytes(16)))
+        }
+        let router = self.router()
+        let lock = NSLock()
+        var statuses: [Int] = []
+        DispatchQueue.concurrentPerform(iterations: bodies.count) { index in
+            let status = router.handle(LANTestPhone.post("/v2/pair", bodies[index])).status
+            lock.lock(); statuses.append(status); lock.unlock()
+        }
+        XCTAssertEqual(statuses.filter { $0 == 200 }.count, 1)
+        XCTAssertEqual(statuses.filter { $0 == 403 }.count, 7)
+        XCTAssertEqual(pairing.pairedDevices.count, 1)
+        XCTAssertEqual(keyStore.keys.count, 1)
+        XCTAssertEqual(keyStore.keys.keys.first, pairing.pairedDevices.first?.deviceId)
+    }
+
     /// Quelqu'un sur le chemin remplace la clé publique ou le nom : l'étiquette
     /// ne correspond plus, et sans le code il ne peut pas la refaire.
     func testPairingRejectsTamperedRequest() throws {

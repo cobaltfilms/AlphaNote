@@ -771,6 +771,9 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
             _pairedName.value = store.pairedName
             _needsRepairing.value = false
             _state.value = State.Idle
+            // Première passe sans attendre, demandée depuis le fil de l'app
+            // (elle prendra le verrou une fois cet appairage terminé).
+            scope?.launch { requestSync(0) }
             return "Appairé avec ${store.pairedName}. Les notes voyageront chiffrées."
         }
         return when {
