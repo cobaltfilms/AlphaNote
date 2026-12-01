@@ -5,20 +5,22 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
+import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.services.SecurePasswordStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -29,27 +31,422 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyPair
+import java.security.PrivateKey
 import java.util.concurrent.TimeUnit
 
 /**
- * Synchro directe avec le Mac sur le réseau local (0.3.0).
- * Protocole : docs/SYNC-LAN.md. Le Mac sert HTTP et s'annonce en Bonjour ; ce fichier
- * est le côté téléphone : découverte, appairage, échange des notes.
+ * Synchro directe avec le Mac sur le réseau local — protocole version 2 (chiffré).
+ *
+ * Le Mac s'annonce en Bonjour ; ce fichier est le côté téléphone : découverte,
+ * appairage, sessions, échange des notes. Protocole, modèle de menace et
+ * limites : docs/SYNC-LAN.md. Cryptographie : LanCrypto.kt.
+ *
+ * Ce que le téléphone garantit :
+ *  · il n'envoie jamais une note, ni un secret rejouable, en clair ;
+ *  · il ne parle qu'au Mac qui prouve connaître la clé d'appairage : un appareil
+ *    qui annonce le même nom sur le Wi-Fi n'obtient rien de lisible ;
+ *  · il vérifie chaque réponse (authenticité, et qu'elle répond bien à sa requête).
  */
 const val LAN_SERVICE_TYPE = "_alphanote._tcp."
 
-data class LanPeer(val name: String, val host: String, val port: Int) {
-    val baseUrl: String get() = "http://$host:$port"
+/** Un service `_alphanote._tcp` trouvé sur le Wi-Fi. Rien ici n'est digne de confiance. */
+data class LanPeer(
+    val name: String,
+    val host: String,
+    val port: Int,
+    /** Identifiant annoncé par le Mac (enregistrement TXT `id`) ; public, non authentifié. */
+    val serverId: String? = null,
+    /** Version de protocole annoncée (TXT `v`) ; null : Mac d'avant le protocole 2. */
+    val protocol: Int? = null
+) {
+    val baseUrl: String get() = if (host.contains(':')) "http://[$host]:$port" else "http://$host:$port"
 }
 
-class LanSyncException(val status: Int, message: String) : Exception(message)
+/** Le Mac a répondu par une erreur HTTP ([code] : le champ `error` de sa réponse). */
+class LanSyncException(val status: Int, val code: String) : Exception("HTTP $status ($code)")
 
-/** Activation, nom du Mac appairé et jeton (stocké chiffré, emplacement « lan »). */
+class LanHttpResponse(val status: Int, val body: ByteArray)
+
+/** Le transport HTTP, abstrait pour les tests. */
+interface LanTransport {
+    /** POST d'un corps ; la lecture de la réponse s'arrête à [maxResponseBytes]. */
+    suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse
+}
+
+class OkHttpLanTransport(
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        // Jamais de redirection : la requête ne part que vers l'adresse trouvée sur le Wi-Fi.
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+) : LanTransport {
+    override suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse =
+        withContext(Dispatchers.IO) {
+            val request = Request.Builder().url(peer.baseUrl + path).post(body.toRequestBody(contentType.toMediaType())).build()
+            http.newCall(request).execute().use { response ->
+                LanHttpResponse(response.code, readBounded(response.body?.byteStream(), maxResponseBytes))
+            }
+        }
+
+    private fun readBounded(stream: java.io.InputStream?, limit: Int): ByteArray {
+        if (stream == null) return ByteArray(0)
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            if (out.size() + read > limit) throw IOException("Réponse trop volumineuse.")
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+}
+
+// ---- Protocole, côté téléphone (pur : pas de réseau ici) ----
+
+/** Ce que le téléphone garde d'un appairage : l'identité du Mac et la clé partagée. */
+class LanPairedMac(val serverId: String, val serverName: String, val pairKey: ByteArray)
+
+class LanReply(val status: Int, val body: ByteArray)
+
+/**
+ * Une session ouverte avec le Mac : deux clés (une par sens) et un compteur
+ * qui ne fait que croître. Une session par passe de synchro.
+ */
+class LanSession(val id: ByteArray, private val keys: LanSessionKeys) {
+    var counter = 0L
+        private set
+
+    val exhausted: Boolean get() = counter >= LanProtocol.MAX_COUNTER
+
+    /** Chiffre la requête suivante ; rend son compteur et le corps à envoyer. */
+    fun seal(method: String, path: String, body: ByteArray): Pair<Long, ByteArray> {
+        check(!exhausted) { "session épuisée" }
+        counter += 1
+        val sealed = LanCrypto.seal(LanCrypto.encodeRequest(method, path, body), keys.clientToServer, counter, LanCrypto.requestAad(id, counter))
+        return counter to sealed
+    }
+
+    /**
+     * Déchiffre la réponse à la requête [counter].
+     * @throws LanAuthenticationException si elle n'est pas authentique, ou répond à une autre requête.
+     */
+    fun open(counter: Long, sealed: ByteArray): LanReply {
+        val plain = LanCrypto.open(sealed, keys.serverToClient, counter, LanCrypto.responseAad(id, counter))
+        val (status, body) = LanCrypto.decodeResponse(plain) ?: throw LanAuthenticationException("réponse illisible")
+        return LanReply(status, body)
+    }
+}
+
+object LanHandshake {
+    const val MAX_DEVICE_NAME_LENGTH = 100
+
+    class PairRequest internal constructor(
+        val body: String,
+        internal val transcript: ByteArray,
+        internal val codeKey: ByteArray,
+        internal val privateKey: PrivateKey
+    )
+
+    class SessionRequest internal constructor(
+        val body: String,
+        internal val transcript: ByteArray,
+        internal val privateKey: PrivateKey
+    )
+
+    /** Nom d'appareil acceptable par le Mac : 1 à 100 caractères, sans caractère de contrôle. */
+    fun deviceName(model: String?): String {
+        val cleaned = model.orEmpty().filter { it.code >= 0x20 && it.code !in 0x7F..0x9F }.trim()
+        val bounded = cleaned.take(MAX_DEVICE_NAME_LENGTH).trim()
+        return bounded.ifEmpty { "Téléphone" }
+    }
+
+    /**
+     * Demande d'appairage. Le code n'y figure pas : seulement une étiquette
+     * calculée avec lui, qui lie aussi la clé éphémère du téléphone.
+     * [code] est la forme canonique (16 caractères) rendue par [LanPairingCode.normalize].
+     */
+    fun pairRequest(
+        code: String,
+        deviceId: String,
+        deviceName: String,
+        keyPair: KeyPair = LanCrypto.generateKeyPair(),
+        nonce: ByteArray = LanCrypto.randomBytes(LanProtocol.NONCE_LENGTH)
+    ): PairRequest {
+        val clientKey = LanCrypto.encodePublicKey(keyPair.public)
+        val codeKey = LanCrypto.codeKey(code)
+        val transcript = LanCrypto.pairTranscript(deviceId, deviceName, clientKey, nonce)
+        val body = JSONObject()
+            .put("v", LanProtocol.VERSION)
+            .put("deviceId", deviceId)
+            .put("deviceName", deviceName)
+            .put("clientKey", LanCrypto.base64(clientKey))
+            .put("clientNonce", LanCrypto.base64(nonce))
+            .put("tag", LanCrypto.base64(LanCrypto.hmac(LanCrypto.pairRequestTagKey(codeKey), transcript)))
+            .toString()
+        return PairRequest(body, transcript, codeKey, keyPair.private)
+    }
+
+    /**
+     * Vérifie la réponse du Mac : son étiquette prouve qu'il connaît le code
+     * et le secret ECDH. Sans cette preuve, rien n'est enregistré.
+     * @throws LanAuthenticationException si la réponse n'est pas celle du Mac qui affiche le code.
+     */
+    fun completePairing(request: PairRequest, responseBody: String): LanPairedMac {
+        try {
+            val json = JSONObject(responseBody)
+            val serverKey = LanCrypto.fromBase64(json.getString("serverKey"), LanProtocol.PUBLIC_KEY_LENGTH)
+            val serverNonce = LanCrypto.fromBase64(json.getString("serverNonce"), LanProtocol.NONCE_LENGTH)
+            val tag = LanCrypto.fromBase64(json.getString("tag"), LanProtocol.TAG_LENGTH)
+            val serverId = json.getString("serverId")
+            val serverName = json.getString("serverName")
+            if (serverKey == null || serverNonce == null || tag == null ||
+                LanCrypto.fromHex(serverId)?.size != 16 || serverName.length > 400
+            ) throw LanAuthenticationException("réponse d'appairage invalide")
+
+            val accept = LanCrypto.pairAcceptTranscript(request.transcript, serverKey, serverNonce, serverId, serverName)
+            val secret = LanCrypto.sharedSecret(request.privateKey, serverKey)
+            val (pairKey, confirmKey) = LanCrypto.pairKeys(secret, request.codeKey, accept)
+            if (!LanCrypto.isValidTag(tag, confirmKey, accept)) throw LanAuthenticationException("le Mac n'a pas prouvé qu'il connaît le code")
+            return LanPairedMac(serverId, serverName, pairKey)
+        } catch (error: JSONException) {
+            throw LanAuthenticationException("réponse d'appairage invalide")
+        } catch (error: LanAuthenticationException) {
+            throw error
+        } catch (error: GeneralSecurityException) {
+            throw LanAuthenticationException("réponse d'appairage invalide")
+        }
+    }
+
+    /** Ouverture de session : clé éphémère du téléphone, authentifiée par la clé d'appairage. */
+    fun sessionRequest(
+        deviceId: String,
+        pairKey: ByteArray,
+        keyPair: KeyPair = LanCrypto.generateKeyPair(),
+        nonce: ByteArray = LanCrypto.randomBytes(LanProtocol.NONCE_LENGTH)
+    ): SessionRequest {
+        val clientKey = LanCrypto.encodePublicKey(keyPair.public)
+        val transcript = LanCrypto.sessionTranscript(deviceId, clientKey, nonce)
+        val body = JSONObject()
+            .put("v", LanProtocol.VERSION)
+            .put("deviceId", deviceId)
+            .put("clientKey", LanCrypto.base64(clientKey))
+            .put("clientNonce", LanCrypto.base64(nonce))
+            .put("tag", LanCrypto.base64(LanCrypto.hmac(LanCrypto.sessionHelloTagKey(pairKey), transcript)))
+            .toString()
+        return SessionRequest(body, transcript, keyPair.private)
+    }
+
+    /**
+     * Vérifie que le Mac connaît la clé d'appairage (donc que c'est bien le Mac
+     * appairé) avant qu'une seule note ne parte.
+     * @throws LanAuthenticationException sinon.
+     */
+    fun completeSession(request: SessionRequest, pairKey: ByteArray, responseBody: String): LanSession {
+        try {
+            val json = JSONObject(responseBody)
+            val serverKey = LanCrypto.fromBase64(json.getString("serverKey"), LanProtocol.PUBLIC_KEY_LENGTH)
+            val tag = LanCrypto.fromBase64(json.getString("tag"), LanProtocol.TAG_LENGTH)
+            val sessionId = LanCrypto.fromHex(json.getString("sessionId"))
+            if (serverKey == null || tag == null || sessionId?.size != LanProtocol.SESSION_ID_LENGTH) {
+                throw LanAuthenticationException("réponse de session invalide")
+            }
+            val accept = LanCrypto.sessionAcceptTranscript(request.transcript, serverKey, sessionId)
+            val keys = LanCrypto.sessionKeys(LanCrypto.sharedSecret(request.privateKey, serverKey), pairKey, accept)
+            if (!LanCrypto.isValidTag(tag, keys.confirm, accept)) throw LanAuthenticationException("ce n'est pas le Mac appairé")
+            return LanSession(sessionId, keys)
+        } catch (error: JSONException) {
+            throw LanAuthenticationException("réponse de session invalide")
+        } catch (error: LanAuthenticationException) {
+            throw error
+        } catch (error: GeneralSecurityException) {
+            throw LanAuthenticationException("réponse de session invalide")
+        }
+    }
+}
+
+/** Les échanges avec le Mac, au-dessus d'un [LanTransport]. */
+class LanSyncClient(private val transport: LanTransport = OkHttpLanTransport()) {
+
+    /**
+     * Appaire avec [peer] s'il affiche [code] (forme canonique).
+     * @throws LanSyncException s'il refuse (403 : pas ce code, ou plus valable)
+     * @throws LanAuthenticationException s'il accepte sans prouver qu'il connaît le code
+     */
+    suspend fun pair(peer: LanPeer, code: String, deviceId: String, deviceName: String): LanPairedMac {
+        val request = LanHandshake.pairRequest(code, deviceId, deviceName)
+        val response = transport.post(peer, "/v2/pair", request.body.toByteArray(Charsets.UTF_8), JSON, MAX_HANDSHAKE_RESPONSE)
+        if (response.status != 200) throw LanSyncException(response.status, errorCode(response))
+        return LanHandshake.completePairing(request, String(response.body, Charsets.UTF_8))
+    }
+
+    suspend fun openSession(peer: LanPeer, deviceId: String, pairKey: ByteArray): LanSession {
+        val request = LanHandshake.sessionRequest(deviceId, pairKey)
+        val response = transport.post(peer, "/v2/session", request.body.toByteArray(Charsets.UTF_8), JSON, MAX_HANDSHAKE_RESPONSE)
+        if (response.status != 200) throw LanSyncException(response.status, errorCode(response))
+        return LanHandshake.completeSession(request, pairKey, String(response.body, Charsets.UTF_8))
+    }
+
+    fun channel(peer: LanPeer, deviceId: String, pairKey: ByteArray): LanChannel = LanChannel(this, transport, peer, deviceId, pairKey)
+
+    companion object {
+        const val JSON = "application/json; charset=utf-8"
+        const val BINARY = "application/octet-stream"
+        const val MAX_HANDSHAKE_RESPONSE = 16 * 1024
+        /** Toutes les notes en une réponse : large, mais borné. */
+        const val MAX_CALL_RESPONSE = 64 * 1024 * 1024
+
+        fun errorCode(response: LanHttpResponse): String =
+            runCatching { JSONObject(String(response.body, Charsets.UTF_8)).optString("error") }.getOrNull().orEmpty()
+    }
+}
+
+/**
+ * Le canal chiffré vers le Mac appairé, pour une passe de synchro : ouvre une
+ * session au premier besoin, et en rouvre une (une seule fois par requête) si
+ * le Mac ne la connaît plus.
+ */
+class LanChannel internal constructor(
+    private val client: LanSyncClient,
+    private val transport: LanTransport,
+    val peer: LanPeer,
+    private val deviceId: String,
+    private val pairKey: ByteArray
+) {
+    private var session: LanSession? = null
+
+    /** Ouvre la session maintenant : c'est ce qui authentifie le Mac. */
+    suspend fun open() {
+        session = client.openSession(peer, deviceId, pairKey)
+    }
+
+    suspend fun request(method: String, path: String, body: ByteArray = ByteArray(0)): LanReply {
+        for (attempt in 0..1) {
+            val current = session?.takeUnless { it.exhausted } ?: client.openSession(peer, deviceId, pairKey).also { session = it }
+            val (counter, sealed) = current.seal(method, path, body)
+            val response = transport.post(peer, "/v2/call/${LanCrypto.hex(current.id)}/$counter", sealed, LanSyncClient.BINARY, LanSyncClient.MAX_CALL_RESPONSE)
+            if (response.status == 401 && attempt == 0) {
+                // Session inconnue du Mac (expirée, Mac relancé) : une nouvelle, une fois.
+                session = null
+                continue
+            }
+            if (response.status != 200) throw LanSyncException(response.status, LanSyncClient.errorCode(response))
+            return current.open(counter, response.body)
+        }
+        throw LanSyncException(401, "session")
+    }
+
+    /** Toutes les notes du Mac ; celles dont l'UUID n'est pas un identifiant sont ignorées. */
+    suspend fun fetchNotes(): List<CloudNoteDto> {
+        val reply = request("GET", "/notes")
+        if (reply.status != 200) throw LanSyncException(reply.status, "notes")
+        return try {
+            CloudJsonCoder.decodeNotes(String(reply.body, Charsets.UTF_8))
+        } catch (error: JSONException) {
+            throw LanSyncException(reply.status, "notes")
+        }
+    }
+
+    /**
+     * Envoie la note ; le Mac répond avec la version qui fait autorité.
+     * Null : le Mac refuse cette note (invalide ou trop lourde) — les autres passent.
+     */
+    suspend fun pushNote(dto: CloudNoteDto): CloudNoteDto? {
+        val body = CloudJsonCoder.encodeNote(dto).toByteArray(Charsets.UTF_8)
+        if (body.size > MAX_NOTE_BYTES) return null
+        val reply = try {
+            request("PUT", "/notes/${dto.uuid}", body)
+        } catch (error: LanSyncException) {
+            if (error.status == 413) return null
+            throw error
+        }
+        return when (reply.status) {
+            200 -> try {
+                CloudJsonCoder.decodeNote(String(reply.body, Charsets.UTF_8), expectedUuid = dto.uuid)
+            } catch (error: JSONException) {
+                throw LanSyncException(200, "note")
+            } catch (error: InvalidNoteIdentifierException) {
+                throw LanSyncException(200, "note")
+            }
+            400, 413 -> null
+            else -> throw LanSyncException(reply.status, "note")
+        }
+    }
+
+    companion object {
+        /** Même borne que le Mac (`LANHTTP.maxNoteBytes`). */
+        const val MAX_NOTE_BYTES = 5 * 1024 * 1024
+    }
+}
+
+/** Ce dont une passe a besoin dans la base (abstrait pour les tests). */
+interface LanNoteSource {
+    suspend fun getAllIncludingDeleted(): List<Note>
+    suspend fun saveFromSync(note: Note)
+    suspend fun markLastSynced(uuid: String, timestamp: Long)
+}
+
+/**
+ * Une passe de synchro : fusion avec la même politique que Nextcloud (SyncMergePolicy),
+ * puis envoi des notes locales qui doivent partir.
+ */
+class LanSyncEngine(
+    private val notes: LanNoteSource,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    data class Report(val applied: Int, val pushed: Int, val refused: Int = 0)
+
+    suspend fun sync(channel: LanChannel): Report {
+        val now = clock()
+        val remote = channel.fetchNotes().associateBy { it.uuid }
+
+        val localBefore = notes.getAllIncludingDeleted().associateBy { it.uuid }
+        var applied = 0
+        for ((uuid, merged) in SyncMergePolicy.merge(localBefore, remote)) {
+            val existing = localBefore[uuid]
+            if (existing == null || CloudNoteDto.fromNote(existing) != merged) {
+                notes.saveFromSync(merged.toNote(existing?.id, now))
+                applied++
+            }
+        }
+
+        // Relecture après fusion : ce qui vient d'arriver ne doit pas repartir.
+        var pushed = 0
+        var refused = 0
+        for (note in notes.getAllIncludingDeleted()) {
+            if (!NoteIdentifier.isValidUuid(note.uuid)) continue // jamais dans un chemin de requête
+            val local = CloudNoteDto.fromNote(note)
+            val remoteCopy = remote[note.uuid]
+            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy, note.lastSyncedAt)) continue
+            val winner = channel.pushNote(local)
+            if (winner == null) { refused++; continue }
+            if (winner != local) notes.saveFromSync(winner.toNote(note.id, now))
+            notes.markLastSynced(note.uuid, now)
+            pushed++
+        }
+        return Report(applied, pushed, refused)
+    }
+}
+
+// ---- Stockage et découverte (Android) ----
+
+/**
+ * Activation, Mac appairé et clé d'appairage (stockée chiffrée, emplacement
+ * « lan2 » de [SecurePasswordStore]).
+ */
 class LanSyncStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("alphanote_lan_sync", Context.MODE_PRIVATE)
-    private val tokens = SecurePasswordStore(context.applicationContext, slot = "lan")
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("alphanote_lan_sync", Context.MODE_PRIVATE)
+    private val keys = SecurePasswordStore(appContext, slot = "lan2")
 
     var enabled: Boolean
         get() = prefs.getBoolean(KEY_ENABLED, false)
@@ -57,23 +454,56 @@ class LanSyncStore(context: Context) {
 
     val pairedName: String? get() = prefs.getString(KEY_PAIRED_NAME, null)
 
-    fun token(): String? = tokens.readPassword()
+    /** Le Mac appairé, ou null (pas d'appairage, ou clé illisible). */
+    fun pairing(): LanPairedMac? {
+        val name = pairedName ?: return null
+        val serverId = prefs.getString(KEY_SERVER_ID, null) ?: return null
+        val key = keys.readPassword()?.let { LanCrypto.fromBase64(it, LanProtocol.KEY_LENGTH) } ?: return null
+        return LanPairedMac(serverId, name, key)
+    }
 
-    val isPaired: Boolean get() = pairedName != null && token() != null
+    val isPaired: Boolean get() = pairedName != null
 
-    fun savePairing(serverName: String, token: String) {
-        prefs.edit().putString(KEY_PAIRED_NAME, serverName).apply()
-        tokens.savePassword(token)
+    fun savePairing(mac: LanPairedMac) {
+        keys.savePassword(LanCrypto.base64(mac.pairKey))
+        prefs.edit()
+            .putString(KEY_PAIRED_NAME, displayName(mac.serverName))
+            .putString(KEY_SERVER_ID, mac.serverId)
+            .remove(KEY_NEEDS_REPAIRING)
+            .apply()
     }
 
     fun forget() {
-        prefs.edit().remove(KEY_PAIRED_NAME).apply()
-        tokens.clearPassword()
+        prefs.edit().remove(KEY_PAIRED_NAME).remove(KEY_SERVER_ID).apply()
+        keys.clearPassword()
     }
+
+    /** La clé d'appairage est-elle gardée par le Keystore d'Android (et non en repli) ? */
+    val keyIsHardwareProtected: Boolean get() = !keys.isUsingFallback()
+
+    /**
+     * Appairage du protocole 1 (jeton envoyé en clair à chaque requête) : il
+     * est effacé, le Mac ne l'accepte plus. Vrai s'il y en avait un.
+     */
+    fun revokeLegacyPairing(): Boolean {
+        if (!prefs.contains(LEGACY_PAIRED_NAME)) return false
+        SecurePasswordStore(appContext, slot = "lan").clearPassword()
+        prefs.edit().remove(LEGACY_PAIRED_NAME).putBoolean(KEY_NEEDS_REPAIRING, true).apply()
+        return true
+    }
+
+    /** Un ancien appairage a été effacé et rien ne l'a encore remplacé. */
+    val needsRepairing: Boolean get() = prefs.getBoolean(KEY_NEEDS_REPAIRING, false) && !isPaired
+
+    private fun displayName(name: String): String =
+        name.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F }.take(100).ifBlank { "Mac" }
 
     private companion object {
         const val KEY_ENABLED = "enabled"
-        const val KEY_PAIRED_NAME = "paired_name"
+        const val KEY_PAIRED_NAME = "paired_name_v2"
+        const val KEY_SERVER_ID = "server_id_v2"
+        const val KEY_NEEDS_REPAIRING = "needs_repairing"
+        const val LEGACY_PAIRED_NAME = "paired_name"
     }
 }
 
@@ -97,100 +527,15 @@ class LanDiscovery(context: Context) {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                         val host = serviceInfo.host?.hostAddress ?: return
-                        trySend(LanPeer(serviceInfo.serviceName, host.substringBefore('%'), serviceInfo.port))
+                        val attributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty()
+                        fun text(key: String): String? = attributes[key]?.let { String(it, Charsets.UTF_8) }?.take(64)
+                        trySend(LanPeer(serviceInfo.serviceName, host.substringBefore('%'), serviceInfo.port, text("id"), text("v")?.toIntOrNull()))
                     }
                 })
             }
         }
         nsd.discoverServices(LAN_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         awaitClose { runCatching { nsd.stopServiceDiscovery(listener) } }
-    }
-
-    /** Le Mac demandé (par nom si connu), ou null s'il ne répond pas dans le délai. */
-    suspend fun findMac(name: String?, timeoutMs: Long = 6_000): LanPeer? =
-        withTimeoutOrNull(timeoutMs) {
-            discover().filter { name == null || it.name == name }.first()
-        }
-}
-
-/** Client HTTP du protocole /v1 du Mac. */
-class LanSyncClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-) {
-    private val json = "application/json; charset=utf-8".toMediaType()
-
-    data class Paired(val token: String, val serverName: String)
-
-    suspend fun pair(peer: LanPeer, code: String, deviceId: String, deviceName: String): Paired {
-        val body = JSONObject().put("code", code).put("deviceId", deviceId).put("deviceName", deviceName).toString()
-        val response = JSONObject(send(peer, "POST", "/v1/pair", body, token = null))
-        return Paired(response.getString("token"), response.optString("serverName", peer.name))
-    }
-
-    suspend fun fetchNotes(peer: LanPeer, token: String): List<CloudNoteDto> {
-        // Les notes dont l'UUID n'est pas un identifiant sont ignorées (NoteIdentifier).
-        return CloudJsonCoder.decodeNotes(send(peer, "GET", "/v1/notes", null, token))
-    }
-
-    /** Envoie la note ; le Mac répond avec la version qui fait autorité. */
-    suspend fun pushNote(peer: LanPeer, token: String, dto: CloudNoteDto): CloudNoteDto =
-        CloudJsonCoder.decodeNote(send(peer, "PUT", "/v1/notes/${dto.uuid}", CloudJsonCoder.encodeNote(dto), token), expectedUuid = dto.uuid)
-
-    private suspend fun send(peer: LanPeer, verb: String, path: String, body: String?, token: String?): String =
-        withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(peer.baseUrl + path).apply {
-                if (token != null) header("Authorization", "Bearer $token")
-                method(verb, body?.toRequestBody(json) ?: if (verb == "GET") null else "".toRequestBody(json))
-            }.build()
-            http.newCall(request).execute().use { response ->
-                val text = response.body?.string().orEmpty()
-                if (!response.isSuccessful) throw LanSyncException(response.code, text.ifEmpty { "HTTP ${response.code}" })
-                text
-            }
-        }
-}
-
-/**
- * Une passe de synchro : fusion avec la même politique que Nextcloud (SyncMergePolicy),
- * puis envoi des notes locales qui doivent partir.
- */
-class LanSyncEngine(
-    private val repository: NoteRepository,
-    private val client: LanSyncClient,
-    private val clock: () -> Long = System::currentTimeMillis
-) {
-    data class Report(val applied: Int, val pushed: Int)
-
-    suspend fun sync(peer: LanPeer, token: String): Report {
-        val now = clock()
-        val remote = client.fetchNotes(peer, token).associateBy { it.uuid }
-
-        val localBefore = repository.getAllIncludingDeleted().associateBy { it.uuid }
-        var applied = 0
-        for ((uuid, merged) in SyncMergePolicy.merge(localBefore, remote)) {
-            val existing = localBefore[uuid]
-            if (existing == null || CloudNoteDto.fromNote(existing) != merged) {
-                repository.saveFromSync(merged.toNote(existing?.id, now))
-                applied++
-            }
-        }
-
-        // Relecture après fusion : ce qui vient d'arriver ne doit pas repartir.
-        var pushed = 0
-        for (note in repository.getAllIncludingDeleted()) {
-            if (!NoteIdentifier.isValidUuid(note.uuid)) continue // jamais dans un chemin de requête
-            val local = CloudNoteDto.fromNote(note)
-            val remoteCopy = remote[note.uuid]
-            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy, note.lastSyncedAt)) continue
-            val winner = client.pushNote(peer, token, local)
-            if (winner != local) repository.saveFromSync(winner.toNote(note.id, now))
-            repository.markLastSynced(note.uuid, now)
-            pushed++
-        }
-        return Report(applied, pushed)
     }
 }
 
@@ -200,7 +545,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         object Idle : State()
         object Searching : State()
         object Syncing : State()
-        data class Done(val at: Long, val applied: Int, val pushed: Int) : State()
+        data class Done(val at: Long, val applied: Int, val pushed: Int, val refused: Int = 0) : State()
         object NotFound : State()
         data class Failed(val message: String) : State()
     }
@@ -209,7 +554,11 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
     val store = LanSyncStore(appContext)
     private val discovery = LanDiscovery(appContext)
     private val client = LanSyncClient()
-    private val engine = LanSyncEngine(repository, client)
+    private val engine = LanSyncEngine(object : LanNoteSource {
+        override suspend fun getAllIncludingDeleted(): List<Note> = repository.getAllIncludingDeleted()
+        override suspend fun saveFromSync(note: Note) = repository.saveFromSync(note)
+        override suspend fun markLastSynced(uuid: String, timestamp: Long) = repository.markLastSynced(uuid, timestamp)
+    })
     private val mutex = Mutex()
     private var scope: CoroutineScope? = null
     private var pending: Job? = null
@@ -220,8 +569,18 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
     private val _enabled = MutableStateFlow(store.enabled)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    private val _pairedName = MutableStateFlow(store.pairedName)
+    private val _pairedName = MutableStateFlow<String?>(null)
     val pairedName: StateFlow<String?> = _pairedName.asStateFlow()
+
+    /** Un appairage de l'ancien protocole (non chiffré) a été effacé : à refaire. */
+    private val _needsRepairing = MutableStateFlow(false)
+    val needsRepairing: StateFlow<Boolean> = _needsRepairing.asStateFlow()
+
+    init {
+        store.revokeLegacyPairing()
+        _pairedName.value = store.pairedName
+        _needsRepairing.value = store.needsRepairing
+    }
 
     fun attach(scope: CoroutineScope) {
         if (this.scope != null) return
@@ -246,25 +605,108 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
     }
 
-    suspend fun syncNow() = mutex.withLock {
-        if (!store.enabled || !store.isPaired) return@withLock
+    // Hors du fil d'interface : dérivations de clés, chiffrement des notes.
+    suspend fun syncNow() = mutex.withLock { withContext(Dispatchers.Default) { runPass() } }
+
+    private suspend fun runPass() {
+        if (!store.enabled || !store.isPaired) return
+        val mac = store.pairing()
+        if (mac == null) {
+            _state.value = State.Failed("La clé d'appairage est illisible sur ce téléphone : oubliez le Mac, puis appairez de nouveau.")
+            return
+        }
         _state.value = State.Searching
-        val peer = discovery.findMac(store.pairedName)
-        if (peer == null) {
-            _state.value = State.NotFound
-            return@withLock
+        val deviceId = DeviceIdentity.currentDeviceId(appContext)
+        val seen = Seen()
+        val channel = try {
+            withTimeoutOrNull(DISCOVERY_TIMEOUT_MS) {
+                discovery.discover().mapNotNull { peer -> connect(peer, mac, deviceId, seen) }.first()
+            }
+        } catch (error: NoSuchElementException) {
+            null // la découverte s'est arrêtée sans rien trouver
+        }
+        if (channel == null) {
+            _state.value = seen.failure()
+            return
         }
         _state.value = State.Syncing
         _state.value = try {
-            val report = engine.sync(peer, store.token() ?: throw LanSyncException(401, "non appairé"))
+            val report = engine.sync(channel)
             // Les notes reçues portent peut-être des rappels : on reprogramme les alarmes.
             be.cobaltfilms.alphanote.reminders.ReminderScheduler.rescheduleAll(appContext, repository)
-            State.Done(System.currentTimeMillis(), report.applied, report.pushed)
-        } catch (e: LanSyncException) {
-            if (e.status == 401) State.Failed("Appairage expiré : appairez le téléphone de nouveau.")
-            else State.Failed("Le Mac a répondu : ${e.message}")
-        } catch (e: IOException) {
+            State.Done(System.currentTimeMillis(), report.applied, report.pushed, report.refused)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: LanAuthenticationException) {
+            State.Failed("Une réponse du Mac a été modifiée en route ou ne vient pas de lui : synchro interrompue, rien d'autre n'a été envoyé.")
+        } catch (error: LanSyncException) {
+            if (error.status == 401) State.Failed("Le Mac ne reconnaît plus ce téléphone : oubliez-le ici, puis appairez de nouveau.")
+            else State.Failed("Le Mac a répondu par une erreur (${error.status}).")
+        } catch (error: IOException) {
             State.Failed("Mac injoignable sur le réseau.")
+        } catch (error: GeneralSecurityException) {
+            State.Failed("Chiffrement indisponible sur ce téléphone : synchro interrompue.")
+        } catch (error: RuntimeException) {
+            // Réponse authentique mais inattendue : la passe s'arrête, l'app continue.
+            State.Failed("Réponse inattendue du Mac : synchro interrompue.")
+        }
+    }
+
+    /**
+     * Ouvre une session avec ce service s'il est bien le Mac appairé. La
+     * session ne s'ouvre que si le Mac prouve connaître la clé d'appairage :
+     * un appareil qui se contente d'annoncer son nom est écarté ici.
+     */
+    private suspend fun connect(peer: LanPeer, mac: LanPairedMac, deviceId: String, seen: Seen): LanChannel? {
+        // Un autre Mac (identifiant annoncé différent) : on ne le contacte même pas.
+        if (peer.serverId != null && peer.serverId != mac.serverId) return null
+        // Le même service annoncé deux fois (IPv4 et IPv6, par exemple) : un seul essai par adresse.
+        if (!seen.tried.add("${peer.host}:${peer.port}")) return null
+        seen.found = true
+        val channel = client.channel(peer, deviceId, mac.pairKey)
+        return try {
+            channel.open()
+            channel
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: LanAuthenticationException) {
+            seen.impostor = true
+            null
+        } catch (error: LanSyncException) {
+            when (error.status) {
+                401 -> seen.unpaired = true
+                404, 410 -> seen.outdated = true
+                else -> seen.error = true
+            }
+            null
+        } catch (error: IOException) {
+            seen.error = true
+            null
+        } catch (error: GeneralSecurityException) {
+            seen.error = true
+            null
+        } catch (error: RuntimeException) {
+            // Réponse farfelue d'un appareil inconnu : ignorée, jamais fatale.
+            seen.error = true
+            null
+        }
+    }
+
+    /** Ce qui a été rencontré pendant la recherche, pour dire à l'utilisateur ce qui cloche. */
+    private class Seen {
+        val tried = mutableSetOf<String>()
+        var found = false
+        var impostor = false
+        var unpaired = false
+        var outdated = false
+        var error = false
+
+        fun failure(): State = when {
+            !found -> State.NotFound
+            unpaired -> State.Failed("Le Mac ne reconnaît plus ce téléphone : oubliez-le ici, puis appairez de nouveau.")
+            outdated -> State.Failed("Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour, puis appairez de nouveau.")
+            impostor -> State.Failed("Un appareil se présente comme votre Mac sans en avoir la clé : rien ne lui a été envoyé. Vérifiez sur quel Wi-Fi vous êtes.")
+            else -> State.Failed("Mac injoignable sur le réseau.")
         }
     }
 
@@ -275,24 +717,78 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
     }
 
     /** Appaire avec le code affiché sur le Mac. Retourne un message pour l'utilisateur. */
-    suspend fun pair(code: String): String = mutex.withLock {
-        val peer = discovery.findMac(null) ?: return@withLock "Mac introuvable sur ce Wi-Fi."
-        try {
-            val paired = client.pair(peer, code.trim(), DeviceIdentity.currentDeviceId(appContext), android.os.Build.MODEL)
-            store.savePairing(paired.serverName, paired.token)
-            _pairedName.value = paired.serverName
+    suspend fun pair(typedCode: String): String = mutex.withLock { withContext(Dispatchers.Default) { runPairing(typedCode) } }
+
+    private suspend fun runPairing(typedCode: String): String {
+        val code = LanPairingCode.normalize(typedCode)
+            ?: return "Ce n'est pas un code d'appairage : 16 lettres et chiffres, affichés sur le Mac."
+        val deviceId = DeviceIdentity.currentDeviceId(appContext)
+        val deviceName = LanHandshake.deviceName(android.os.Build.MODEL)
+        var found = false
+        var refused = false
+        var impostor = false
+        var outdated = false
+        val tried = mutableSetOf<String>()
+
+        // Le code désigne le Mac : la demande part vers chaque service trouvé,
+        // mais seul celui qui prouve connaître le code est retenu. Les autres
+        // ne reçoivent rien d'exploitable (ni le code, ni une note).
+        val mac = try {
+            withTimeoutOrNull(DISCOVERY_TIMEOUT_MS) {
+                discovery.discover().mapNotNull { peer ->
+                    // Un seul essai par adresse : chaque refus coûte un des cinq essais du code.
+                    if (!tried.add("${peer.host}:${peer.port}")) return@mapNotNull null
+                    found = true
+                    try {
+                        client.pair(peer, code, deviceId, deviceName)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: LanAuthenticationException) {
+                        impostor = true
+                        null
+                    } catch (error: LanSyncException) {
+                        when (error.status) {
+                            403 -> refused = true
+                            404, 410 -> outdated = true
+                        }
+                        null
+                    } catch (error: IOException) {
+                        null
+                    } catch (error: GeneralSecurityException) {
+                        null
+                    } catch (error: RuntimeException) {
+                        null // réponse farfelue d'un appareil inconnu : ignorée
+                    }
+                }.first()
+            }
+        } catch (error: NoSuchElementException) {
+            null
+        }
+
+        if (mac != null) {
+            store.savePairing(mac)
+            _pairedName.value = store.pairedName
+            _needsRepairing.value = false
             _state.value = State.Idle
-            "Appairé avec ${paired.serverName}."
-        } catch (e: LanSyncException) {
-            "Code refusé ou expiré. Générez un nouveau code sur le Mac."
-        } catch (e: IOException) {
-            "Mac injoignable sur le réseau."
+            return "Appairé avec ${store.pairedName}. Les notes voyageront chiffrées."
+        }
+        return when {
+            !found -> "Mac introuvable sur ce Wi-Fi."
+            refused -> "Code refusé ou expiré. Générez un nouveau code sur le Mac."
+            impostor -> "Un appareil a répondu à la place du Mac sans connaître le code : rien n'a été appairé. Vérifiez sur quel Wi-Fi vous êtes."
+            outdated -> "Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour pour appairer."
+            else -> "Mac injoignable sur le réseau."
         }
     }
 
     fun forget() {
         store.forget()
         _pairedName.value = null
+        _needsRepairing.value = store.needsRepairing
         _state.value = State.Idle
+    }
+
+    private companion object {
+        const val DISCOVERY_TIMEOUT_MS = 8_000L
     }
 }

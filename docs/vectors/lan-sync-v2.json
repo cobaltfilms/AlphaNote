@@ -1,0 +1,72 @@
+{
+  "about" : "Test vectors for the AlphaNote Wi-Fi sync protocol v2 (docs/SYNC-LAN.md). Read by LANSyncVectorTests.swift and LanSyncVectorTest.kt. Every key here is a public test value derived from a fixed phrase; none protects anything.",
+  "calls" : [
+    {
+      "body" : "{\"archived\":false,\"content\":\"Courses : pain, café ☕\\nthème : Maison\",\"createdAt\":\"2026-12-01T10:00:00.000Z\",\"deletedAt\":null,\"isDeleted\":false,\"isPinned\":true,\"keyword\":\"\",\"lastModifiedByDeviceId\":\"android-0b6e1d3c-1111-4222-8333-444455556666\",\"position\":3,\"schemaVersion\":1,\"title\":\"Courses\",\"updatedAt\":\"2026-12-01T10:05:30.250Z\",\"uuid\":\"0b6e1d3c-aaaa-4bbb-8ccc-444455556666\"}",
+      "counter" : 1,
+      "method" : "PUT",
+      "path" : "/notes/0b6e1d3c-aaaa-4bbb-8ccc-444455556666",
+      "responseBody" : "{\"archived\":false,\"content\":\"Courses : pain, café ☕\\nthème : Maison\",\"createdAt\":\"2026-12-01T10:00:00.000Z\",\"isDeleted\":false,\"isPinned\":true,\"keyword\":\"\",\"lastModifiedByDeviceId\":\"android-0b6e1d3c-1111-4222-8333-444455556666\",\"position\":3,\"schemaVersion\":1,\"title\":\"Courses\",\"updatedAt\":\"2026-12-01T10:05:30.250Z\",\"uuid\":\"0b6e1d3c-aaaa-4bbb-8ccc-444455556666\"}",
+      "sealedRequest" : "3P+Yh6J4zLXaupZAOOai3W80JixkrKYlSEu6IVmzZ450DqRYwOz/u40C+TXbGEidjsEGHgJ5u7hTn1PWBAPpTtlYDv7QjY3PPBNpxNehjBpJW8D1AizMDZykhmgjqcBhM8ykMcReF+Hhg46LbMeGAcdCbuldra377DLSjHCExjmbzPucuRLSrKnikqppPhf9D6PSeDJuCatxw3QN/yL2G1qPYie86mAFm/JQhttqQvetwNq53gbA+G1KA82RRMQtfeuJneH4LgYLqFRA2ufL/33Dqn1qG+DZl4hcfFAra8JG7+6N1Y0BiP59La+zbScY4zRiYLzgEmXd5mnKXckgV6jciZxJWWUds1X8744jOGo6FgMWvAKjhBQNWwWVba8CeSQj7kzpnSw7C5c12CDs9OCyUIzcmCTTF63JW9QgX6eis09wW+cX9AxaHjff5LjL9hHZmvcneCAnJsRB0f4+X/WqpWMcBSIziTvw2wM5sM/vGQyAqEj6OsyFVxy7Xkze4VtEf1XUE91d/EN2Bf1+dOGHAXjdYBK16lB5bra33DG2Ae1kfRphSCpd6GelRA+99CxgTiPMouKTGjSxQn8=",
+      "sealedResponse" : "XSMpclgkkFkWVgMAgswdrt7wwdxLOVLxeaFpnN4qW+NCugbib4EeaIt2ulGQXU2OsvmTQXbgAuDFWwoJT8JQQFDaWnsck3ykcs2wIePKFqUBmu+IcHVoNJ6Mf8KeSbOneDIoz168lsZNILyLHR/emlDSCcB/21dYPKJtKHcviUuZCMog9yuiRsWyiHLSlYSZfd4kFxVBM41gOArjJbtnJQruGyVQNAkMmzg5VHlCZiAHqtvARNRof9ABS569+vz6dNQ6cgEZqmKC3e8W2q+MJEOUmTrBxHPbOsAUOQxI9n8Ej0MGYJR+6CPhBGaLtStcVXgqqtbo+/hcF32TtJOfCGs4BffkMCCNC77NC87P8L+vSsrYt9wirkwHdbeQ69iitbtl9zODL2k5fkpsbbiTGCnM6a/mqw0TOz+cFbuctrEvoKD8reGLiCClx4V8woYLb9xmV0cSENFPB3s1bNgBXLIaDLURi/xkPMRegY4wxZ8KhnBiOXTnpBG0UAox+MuX1A==",
+      "status" : 200
+    },
+    {
+      "body" : "",
+      "counter" : 2,
+      "method" : "GET",
+      "path" : "/notes",
+      "responseBody" : "[{\"archived\":false,\"content\":\"Courses : pain, café ☕\\nthème : Maison\",\"createdAt\":\"2026-12-01T10:00:00.000Z\",\"isDeleted\":false,\"isPinned\":true,\"keyword\":\"\",\"lastModifiedByDeviceId\":\"android-0b6e1d3c-1111-4222-8333-444455556666\",\"position\":3,\"schemaVersion\":1,\"title\":\"Courses\",\"updatedAt\":\"2026-12-01T10:05:30.250Z\",\"uuid\":\"0b6e1d3c-aaaa-4bbb-8ccc-444455556666\"}]",
+      "sealedRequest" : "IjtFUb0uOscDHDNbCaU/ylSUAUWaZawZME8O",
+      "sealedResponse" : "2gwuUcESr96T5mbGqJOSEFMQ8/D+vg0mam2PMyjZhEnJ3AfzChtyt7rlRRhCVJWjVLEIhBZYPMpRxXVYMntZ9a88p/3binG8v6nR9yptMCsyyPTH3oZzBSaJFB7tnDelzj5SgzYFsRTydlWUeNxJoCFs+PphcVDi8nlY/z8FglSm6ufoheE+VKvw9CZnGGsjBSHsr3t9zPFBZsLzSPnMtZPH5neln1H/Wdr7nMUK2lUHWkYjLluGQCKLUqAlFd38JVWyGIqGPi0vb0dW2nJV020ajFGV3yHuVlrw6lSWSPIxKKAZBUqytm2+b7vXg7aviElwhElAjkZr1hW5ARzTBRsCN4nKCJcleoT1oJCCCoPcKDJ14CbqHI2yE2K4JmWPWkW1sTehlrlsIy1uEzRqHre6qZroEgb23i0snOTDuO+8t3KEuUyjZAy9OM3MgC4dw4QSj1rm8xD7v3jNDqKR5QKgZNGA0VNrE2D3Bt2ZEjTOqGixN+QHaUSimefsQzaGYRjs",
+      "status" : 200
+    },
+    {
+      "body" : "",
+      "counter" : 4294967296,
+      "method" : "GET",
+      "path" : "/inconnu",
+      "responseBody" : "{\"error\":\"introuvable\"}",
+      "sealedRequest" : "9i2UGABctODZ1eAqrBYgm1J3jNgIf9UZKvpPlUA=",
+      "sealedResponse" : "NteIgtP2l+Q/0q16erk83dIDIYkDROQqqGi7TY0BHK3/OXutG01iTMmWHQ==",
+      "status" : 404
+    }
+  ],
+  "pairing" : {
+    "clientKey" : "BINM89ID+gveeHHnp20sDLzgw/IozCHWcAh+LpDvs47ymfAgv2h74PQesRSm/z6VfImGAl5gaRvWWMLzviFSeIU=",
+    "clientNonce" : "Qc8ggMcUM0Q+iHcePdEJHQ==",
+    "clientPrivateKey" : "5af237bf7e232cf4bc712bd8503a0ba01718b293d8009f051b94a4a083b0c0d5",
+    "code" : "7KQ2M9XD4RTAVB6N",
+    "codeAsTyped" : "7kq2-m9xd 4rta-vb6n",
+    "deviceId" : "android-0b6e1d3c-1111-4222-8333-444455556666",
+    "deviceName" : "Pixel 9 d'été",
+    "expected" : {
+      "codeKey" : "118b7be8599ecf01fc25d53246c000a591ec08f8e50a86fc76305a7b43f29789",
+      "pairKey" : "46420fba80dd8ca8eda8450ccce8aab3993c4c1bce75c113f3ef5ae8da65d600",
+      "requestTag" : "LVknueBE76+so1lRM9j3uCOel8Mz078cP64B7skACY8=",
+      "responseTag" : "tCFboWNWHYkwVweZ3fIYUN+5hvN0/a4dYLzaCcg0OaM=",
+      "sharedSecret" : "ad244feb42412c4377f3f04ccefa0a1ad479dbc7e458d249bd2b0d4a5c1f488a"
+    },
+    "serverId" : "716849bd6f2c541ea1bcfe80f78aeb22",
+    "serverKey" : "BBnaddQB4No4uJiNtut/Ai8YUMpNnXamzaKsV5IjG0qLWm9CcKYiGbVm65YjDzcOuCWK+8H/EGzJywm91WmAEU0=",
+    "serverName" : "Mac de Zoé",
+    "serverNonce" : "li6nxr3KAy2MBzAdIu099g==",
+    "serverPrivateKey" : "323bdeddcda478490ee05862c7ea67d17dd7f9a7bc915ed3fdb7ea1dd578160c"
+  },
+  "protocol" : "AlphaNote-LAN-v2",
+  "session" : {
+    "clientKey" : "BIL3YtG8BrvTm33lOAU3XMVatPZdOZJhuMIt5+neMoZGDWbmBspbUbjYpwbgoxCpH8jGXJfhULWl69QizmsbW94=",
+    "clientNonce" : "UhyWh+/3NWYeJH8+rip0yQ==",
+    "clientPrivateKey" : "777f24fd76828c5b0ec69cbe5a0ff26b89567e91c4d756a7649d17e6cfd75239",
+    "expected" : {
+      "clientToServerKey" : "07752462fc42ff47c76a018f4d7e2f0434e4c6685c91d939675ad7c230062a56",
+      "helloTag" : "aH6FtOh98DEbmnLX4dzrZB4owddk9NZD10Q0RuITHFg=",
+      "responseTag" : "XuvHhXfJ+EYEzhjfIQmHmm93PZVeb3Ic9cNyl8JA724=",
+      "serverToClientKey" : "b75cc96d1238cc516927f93bf6e124c50f37db51f66a6b534b5fd9a48baf45e5",
+      "sharedSecret" : "bd680c099feb890644bcd62de28426ebfcacc24846555248e80aaba2d41cdbe1"
+    },
+    "serverKey" : "BAd8Ut2cZ2Gs6n0HiKbGGpI2EQ/GcI6UtQ+NkDWF1AlAoiDm01+CnhCY5VtHdjApcmSQQSDWRwF3X8u79R6d47w=",
+    "serverPrivateKey" : "bef0c9e1000ae71bfea6335eb149dad2395cb7aa1ee8ae7738dc15dedd941547",
+    "sessionId" : "86e756c2ba1a22191c5bc78fb8ff7878"
+  }
+}

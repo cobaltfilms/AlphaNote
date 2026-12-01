@@ -1,11 +1,12 @@
+import CryptoKit
 import XCTest
 @testable import AlphaNote
 
 /// Magasin de notes en mémoire : remplace la base GRDB pour tester le routage seul.
-private final class FakeNoteStore: LANNoteStore {
+final class LANFakeNoteStore: LANNoteStore {
     var notes: [String: CloudNoteDTO] = [:]
 
-    func allNotes() -> [CloudNoteDTO] { Array(notes.values) }
+    func allNotes() -> [CloudNoteDTO] { notes.values.sorted { $0.uuid < $1.uuid } }
 
     func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO {
         guard let local = notes[incoming.uuid] else {
@@ -18,45 +19,166 @@ private final class FakeNoteStore: LANNoteStore {
     }
 }
 
+/// Le téléphone, réécrit pour les tests à partir des primitives de `LANCrypto` :
+/// ce que fait `sync/LanSync.kt` côté Android.
+struct LANTestPhone {
+    var deviceId = "android-0b6e1d3c-1111-4222-8333-444455556666"
+    var deviceName = "Pixel"
+    var pairKey: Data?
+
+    struct Session {
+        let id: Data
+        let keys: LANSessionKeys
+        var counter: UInt64 = 0
+    }
+
+    static func json(_ response: LANResponse) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]) ?? [:]
+    }
+
+    static func post(_ path: String, _ body: Data) -> LANRequest {
+        LANRequest(method: "POST", path: path, headers: ["content-length": String(body.count)], body: body)
+    }
+
+    // MARK: Appairage
+
+    func pairBody(code: String, key: P256.KeyAgreement.PrivateKey, nonce: Data) -> [String: Any] {
+        let clientKey = key.publicKey.x963Representation
+        let transcript = LANCrypto.pairTranscript(deviceId: deviceId, deviceName: deviceName, clientKey: clientKey, clientNonce: nonce)
+        let tagKey = LANCrypto.pairRequestTagKey(codeKey: LANCrypto.codeKey(code: code))
+        return [
+            "v": 2, "deviceId": deviceId, "deviceName": deviceName,
+            "clientKey": clientKey.base64EncodedString(), "clientNonce": nonce.base64EncodedString(),
+            "tag": LANCrypto.hmac(key: tagKey, transcript).base64EncodedString()
+        ]
+    }
+
+    /// Envoie la demande d'appairage et vérifie la réponse du Mac. Rend le statut HTTP.
+    @discardableResult
+    mutating func pair(code: String, with handle: (LANRequest) -> LANResponse) throws -> Int {
+        let key = P256.KeyAgreement.PrivateKey()
+        let nonce = LANCrypto.randomBytes(16)
+        let body = pairBody(code: code, key: key, nonce: nonce)
+        let response = handle(Self.post("/v2/pair", try JSONSerialization.data(withJSONObject: body)))
+        guard response.status == 200 else { return response.status }
+
+        let object = Self.json(response)
+        let serverKey = try XCTUnwrap(Data(base64Encoded: object["serverKey"] as? String ?? ""))
+        let serverNonce = try XCTUnwrap(Data(base64Encoded: object["serverNonce"] as? String ?? ""))
+        let tag = try XCTUnwrap(Data(base64Encoded: object["tag"] as? String ?? ""))
+        let transcript = LANCrypto.pairTranscript(deviceId: deviceId, deviceName: deviceName,
+                                                  clientKey: key.publicKey.x963Representation, clientNonce: nonce)
+        let accept = LANCrypto.pairAcceptTranscript(request: transcript, serverKey: serverKey, serverNonce: serverNonce,
+                                                    serverId: object["serverId"] as? String ?? "", serverName: object["serverName"] as? String ?? "")
+        let secret = try LANCrypto.sharedSecret(key, peerPublicKey: serverKey)
+        let derived = LANCrypto.pairKeys(sharedSecret: secret, codeKey: LANCrypto.codeKey(code: code), acceptTranscript: accept)
+        XCTAssertTrue(LANCrypto.isValid(tag: tag, key: derived.confirmKey, accept), "le Mac doit prouver qu'il connaît le code")
+        pairKey = derived.pairKey
+        return 200
+    }
+
+    // MARK: Session
+
+    func sessionBody(key: P256.KeyAgreement.PrivateKey, nonce: Data, pairKey: Data) -> [String: Any] {
+        let clientKey = key.publicKey.x963Representation
+        let hello = LANCrypto.sessionTranscript(deviceId: deviceId, clientKey: clientKey, clientNonce: nonce)
+        return [
+            "v": 2, "deviceId": deviceId,
+            "clientKey": clientKey.base64EncodedString(), "clientNonce": nonce.base64EncodedString(),
+            "tag": LANCrypto.hmac(key: LANCrypto.sessionHelloTagKey(pairKey: pairKey), hello).base64EncodedString()
+        ]
+    }
+
+    func openSession(with handle: (LANRequest) -> LANResponse) throws -> Session {
+        let pairKey = try XCTUnwrap(self.pairKey)
+        let key = P256.KeyAgreement.PrivateKey()
+        let nonce = LANCrypto.randomBytes(16)
+        let response = handle(Self.post("/v2/session", try JSONSerialization.data(withJSONObject: sessionBody(key: key, nonce: nonce, pairKey: pairKey))))
+        XCTAssertEqual(response.status, 200)
+        let object = Self.json(response)
+        let serverKey = try XCTUnwrap(Data(base64Encoded: object["serverKey"] as? String ?? ""))
+        let sessionId = try XCTUnwrap(LANCrypto.data(hex: object["sessionId"] as? String ?? ""))
+        let tag = try XCTUnwrap(Data(base64Encoded: object["tag"] as? String ?? ""))
+        let hello = LANCrypto.sessionTranscript(deviceId: deviceId, clientKey: key.publicKey.x963Representation, clientNonce: nonce)
+        let accept = LANCrypto.sessionAcceptTranscript(hello: hello, serverKey: serverKey, sessionId: sessionId)
+        let keys = LANCrypto.sessionKeys(sharedSecret: try LANCrypto.sharedSecret(key, peerPublicKey: serverKey), pairKey: pairKey, acceptTranscript: accept)
+        XCTAssertTrue(LANCrypto.isValid(tag: tag, key: keys.confirm, accept), "le Mac doit prouver qu'il connaît la clé d'appairage")
+        return Session(id: sessionId, keys: keys)
+    }
+
+    // MARK: Requêtes chiffrées
+
+    static func sealedRequest(_ session: Session, counter: UInt64, method: String, path: String, body: Data = Data()) throws -> LANRequest {
+        let sealed = try LANCrypto.seal(LANCrypto.encodeRequest(method: method, path: path, body: body),
+                                        key: session.keys.clientToServer, counter: counter,
+                                        aad: LANCrypto.requestAAD(sessionId: session.id, counter: counter))
+        return post("/v2/call/\(LANCrypto.hex(session.id))/\(counter)", sealed)
+    }
+
+    static func openResponse(_ response: LANResponse, session: Session, counter: UInt64) throws -> (status: Int, body: Data) {
+        let plain = try LANCrypto.open(response.body, key: session.keys.serverToClient, counter: counter,
+                                       aad: LANCrypto.responseAAD(sessionId: session.id, counter: counter))
+        return try XCTUnwrap(LANCrypto.decodeResponse(plain))
+    }
+
+    /// Une requête, avec le compteur suivant de la session.
+    static func call(_ session: inout Session, _ method: String, _ path: String, body: Data = Data(),
+                     with handle: (LANRequest) -> LANResponse) throws -> (status: Int, body: Data) {
+        session.counter += 1
+        let response = handle(try sealedRequest(session, counter: session.counter, method: method, path: path, body: body))
+        XCTAssertEqual(response.status, 200)
+        return try openResponse(response, session: session, counter: session.counter)
+    }
+}
+
 final class LANSyncTests: XCTestCase {
 
     private var defaults: UserDefaults!
+    private var suiteName: String!
+    private var keyStore: LANMemoryKeyStore!
     private var pairing: LANPairing!
-    private var store: FakeNoteStore!
+    private var sessions: LANSessionStore!
+    private var store: LANFakeNoteStore!
+    private var clock = Date(timeIntervalSince1970: 1_800_000_000)
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     override func setUp() {
         super.setUp()
-        defaults = UserDefaults(suiteName: "LANSyncTests-\(UUID().uuidString)")!
-        pairing = LANPairing(defaults: defaults)
-        store = FakeNoteStore()
+        suiteName = "LANSyncTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        keyStore = LANMemoryKeyStore()
+        pairing = LANPairing(defaults: defaults, keyStore: keyStore)
+        sessions = LANSessionStore()
+        store = LANFakeNoteStore()
+        clock = t0
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
     }
 
     private func router() -> LANSyncRouter {
-        LANSyncRouter(pairing: pairing, store: store, serverName: "Mac de test", now: { self.t0 })
+        LANSyncRouter(pairing: pairing, sessions: sessions, store: store, serverName: "Mac de test", now: { self.clock })
     }
 
-    private func request(_ method: String, _ path: String, token: String? = nil, body: Data = Data()) -> LANRequest {
-        var headers = ["content-length": String(body.count)]
-        if let token { headers["authorization"] = "Bearer \(token)" }
-        return LANRequest(method: method, path: path, headers: headers, body: body)
-    }
+    private func handle(_ request: LANRequest) -> LANResponse { router().handle(request) }
 
-    private func pairedToken() throws -> String {
+    private func pairedPhone() throws -> LANTestPhone {
+        var phone = LANTestPhone()
         let code = pairing.beginPairing(now: t0)
-        let body = try JSONSerialization.data(withJSONObject: ["code": code, "deviceId": "phone-1", "deviceName": "Pixel"])
-        let response = router().handle(request("POST", "/v1/pair", body: body))
-        XCTAssertEqual(response.status, 200)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
-        return try XCTUnwrap(object["token"] as? String)
+        XCTAssertEqual(try phone.pair(code: code, with: handle), 200)
+        return phone
     }
 
     private func dto(_ uuid: String, content: String, updatedAt: Date, device: String = "phone-1") -> CloudNoteDTO {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let json: [String: Any] = [
             "schemaVersion": 1, "uuid": uuid, "content": content, "keyword": "", "title": content,
             "position": 0, "isPinned": false, "archived": false, "isDeleted": false,
-            "createdAt": ISO8601DateFormatter().string(from: t0),
-            "updatedAt": ISO8601DateFormatter().string(from: updatedAt),
+            "createdAt": formatter.string(from: t0),
+            "updatedAt": formatter.string(from: updatedAt),
             "lastModifiedByDeviceId": device
         ]
         let data = try! JSONSerialization.data(withJSONObject: json)
@@ -66,121 +188,504 @@ final class LANSyncTests: XCTestCase {
     // MARK: HTTP
 
     func testParseWaitsForFullBody() {
-        let head = "PUT /v1/notes/x HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"
+        let head = "POST /v2/pair HTTP/1.1\r\nContent-Length: 5\r\n\r\nab"
         XCTAssertEqual(LANHTTP.parse(Data(head.utf8)), .incomplete)
         let full = head + "cde"
         guard case let .complete(parsed) = LANHTTP.parse(Data(full.utf8)) else { return XCTFail("requête attendue") }
-        XCTAssertEqual(parsed.method, "PUT")
+        XCTAssertEqual(parsed.method, "POST")
+        XCTAssertEqual(parsed.path, "/v2/pair")
         XCTAssertEqual(String(decoding: parsed.body, as: UTF8.self), "abcde")
     }
 
-    func testParseReadsBearerToken() {
-        let raw = "GET /v1/notes HTTP/1.1\r\nAuthorization: Bearer abc123\r\n\r\n"
-        guard case let .complete(parsed) = LANHTTP.parse(Data(raw.utf8)) else { return XCTFail() }
-        XCTAssertEqual(parsed.bearerToken, "abc123")
+    func testParseRejectsMalformed() {
+        for raw in [
+            "GET\r\n\r\n",
+            "GET /v2/info\r\n\r\n",
+            "GET v2/info HTTP/1.1\r\n\r\n",
+            "POST /v2/pair HTTP/1.1\r\nContent-Length: -4\r\n\r\n",
+            "POST /v2/pair HTTP/1.1\r\nContent-Length: 4x\r\n\r\nabcd",
+            "POST /v2/pair HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n",
+            "POST /v2/pair HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+            "GET /" + String(repeating: "a", count: LANHTTP.maxPathLength) + " HTTP/1.1\r\n\r\n"
+        ] {
+            XCTAssertEqual(LANHTTP.parse(Data(raw.utf8)), .invalid, raw)
+        }
     }
 
-    func testParseRejectsOversizedAndMalformed() {
-        XCTAssertEqual(LANHTTP.parse(Data("GET\r\n\r\n".utf8)), .invalid)
-        XCTAssertEqual(LANHTTP.parse(Data("PUT / HTTP/1.1\r\nContent-Length: -4\r\n\r\n".utf8)), .invalid)
+    /// Bornes : des en-têtes sans fin ou un gros corps hors requête chiffrée
+    /// sont refusés sans rien accumuler.
+    func testParseCapsHeadersAndBodies() {
+        let endless = "GET /v2/info HTTP/1.1\r\nX: " + String(repeating: "a", count: LANHTTP.maxHeaderBytes)
+        XCTAssertEqual(LANHTTP.parse(Data(endless.utf8)), .invalid)
+        XCTAssertEqual(LANHTTP.parse(Data((endless + "\r\n\r\n").utf8)), .invalid)
+
+        let bigPair = "POST /v2/pair HTTP/1.1\r\nContent-Length: \(LANHTTP.maxPlainBodyBytes + 1)\r\n\r\n"
+        XCTAssertEqual(LANHTTP.parse(Data(bigPair.utf8)), .tooLarge)
+        let bigSession = "POST /v2/session HTTP/1.1\r\nContent-Length: \(LANHTTP.maxPlainBodyBytes + 1)\r\n\r\n"
+        XCTAssertEqual(LANHTTP.parse(Data(bigSession.utf8)), .tooLarge)
+
+        let sealedOK = "POST /v2/call/00/1 HTTP/1.1\r\nContent-Length: \(LANHTTP.maxSealedBodyBytes)\r\n\r\n"
+        XCTAssertEqual(LANHTTP.parse(Data(sealedOK.utf8)), .incomplete)
+        let sealedTooBig = "POST /v2/call/00/1 HTTP/1.1\r\nContent-Length: \(LANHTTP.maxSealedBodyBytes + 1)\r\n\r\n"
+        XCTAssertEqual(LANHTTP.parse(Data(sealedTooBig.utf8)), .tooLarge)
+    }
+
+    // MARK: Code d'appairage
+
+    func testPairingCodeEncodingAndNormalization() {
+        XCTAssertEqual(LANPairingCode.encode(Data(repeating: 0, count: 10)), "0000000000000000")
+        XCTAssertEqual(LANPairingCode.encode(Data(repeating: 0xFF, count: 10)), "ZZZZZZZZZZZZZZZZ")
+        XCTAssertEqual(LANPairingCode.encode(Data([0x00, 0x44, 0x32, 0x14, 0xC7, 0x42, 0x54, 0xB6, 0x35, 0xCF])), "0123456789ABCDEF")
+        XCTAssertEqual(LANPairingCode.display("0123456789ABCDEF"), "0123-4567-89AB-CDEF")
+
+        XCTAssertEqual(LANPairingCode.normalize("0123-4567-89ab-cdef"), "0123456789ABCDEF")
+        XCTAssertEqual(LANPairingCode.normalize(" o1il 4567 89AB CDEF\n"), "01114567" + "89ABCDEF")
+        for bad in ["", "0123-4567-89AB-CDE", "0123-4567-89AB-CDEFG", "0123-4567-89AB-CDEU", "0123-4567-89AB-CDE!", "0123-4567-89AB-CDEé"] {
+            XCTAssertNil(LANPairingCode.normalize(bad), bad)
+        }
+    }
+
+    func testRandomCodesAreCanonicalAndDistinct() {
+        let codes = (0..<20).map { _ in LANPairingCode.random() }
+        XCTAssertEqual(Set(codes).count, 20)
+        for code in codes {
+            XCTAssertEqual(code.count, LANPairingCode.length)
+            XCTAssertEqual(LANPairingCode.normalize(LANPairingCode.display(code).lowercased()), code)
+        }
     }
 
     // MARK: Appairage
 
-    func testPairingIssuesTokenOnlyWithRightCode() throws {
-        let code = pairing.beginPairing(now: t0)
-        XCTAssertEqual(code.count, 6)
-        XCTAssertNil(pairing.complete(code: "000000x", deviceId: "p", name: "n", now: t0))
-        XCTAssertNotNil(pairing.complete(code: code, deviceId: "p", name: "n", now: t0))
+    func testPairingGivesBothSidesTheSameKey() throws {
+        let phone = try pairedPhone()
+        let key = try XCTUnwrap(phone.pairKey)
+        XCTAssertEqual(key.count, 32)
+        XCTAssertEqual(keyStore.keys[phone.deviceId], key)
+        XCTAssertEqual(try pairing.pairKey(for: phone.deviceId), key)
+        XCTAssertEqual(pairing.pairedDevices.map(\.deviceId), [phone.deviceId])
+        XCTAssertEqual(pairing.pairedDevices.first?.name, "Pixel")
         // Code à usage unique.
-        XCTAssertNil(pairing.complete(code: code, deviceId: "p2", name: "n", now: t0))
+        XCTAssertNil(pairing.activeCode(now: t0))
     }
 
-    func testPairingCodeExpires() {
-        let code = pairing.beginPairing(now: t0)
-        let later = t0.addingTimeInterval(LANPairing.codeLifetime + 1)
-        XCTAssertNil(pairing.complete(code: code, deviceId: "p", name: "n", now: later))
+    func testPairingKeyIsNeverInPreferences() throws {
+        let phone = try pairedPhone()
+        let key = try XCTUnwrap(phone.pairKey)
+        let stored = try XCTUnwrap(defaults.data(forKey: LANPairing.pairedDevicesKey))
+        let text = String(decoding: stored, as: UTF8.self)
+        XCTAssertFalse(text.contains(key.base64EncodedString()))
+        XCTAssertFalse(text.contains(LANCrypto.hex(key)))
+        XCTAssertNil(stored.range(of: key))
     }
 
-    func testPairingLocksAfterTooManyWrongAttempts() {
+    func testPairingRefusesWrongCodeThenLocks() throws {
         let code = pairing.beginPairing(now: t0)
-        let wrong = code == "111111" ? "222222" : "111111"
+        let wrong = code == "0000000000000000" ? "1111111111111111" : "0000000000000000"
         for _ in 0..<LANPairing.maxAttempts {
-            XCTAssertNil(pairing.complete(code: wrong, deviceId: "p", name: "n", now: t0))
+            var phone = LANTestPhone()
+            XCTAssertEqual(try phone.pair(code: wrong, with: handle), 403)
+            XCTAssertNil(phone.pairKey)
         }
         // Même le bon code ne passe plus : il faut générer un nouveau code.
-        XCTAssertNil(pairing.complete(code: code, deviceId: "p", name: "n", now: t0))
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: code, with: handle), 403)
+        XCTAssertTrue(pairing.pairedDevices.isEmpty)
+        XCTAssertTrue(keyStore.keys.isEmpty)
     }
 
-    func testStoredTokenIsHashed() throws {
-        let token = try pairedToken()
-        let stored = try XCTUnwrap(defaults.data(forKey: LANPairing.pairedDevicesKey))
-        XCTAssertFalse(String(decoding: stored, as: UTF8.self).contains(token))
-        XCTAssertTrue(pairing.isAuthorized(token: token))
-        XCTAssertFalse(pairing.isAuthorized(token: "faux"))
-        XCTAssertFalse(pairing.isAuthorized(token: nil))
+    func testPairingWithoutActiveCodeIsRefused() throws {
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: "0000000000000000", with: handle), 403)
     }
 
-    func testUnpairRevokesToken() throws {
-        let token = try pairedToken()
-        pairing.unpair(deviceId: "phone-1")
-        XCTAssertFalse(pairing.isAuthorized(token: token))
+    func testPairingCodeExpires() throws {
+        let code = pairing.beginPairing(now: t0)
+        clock = t0.addingTimeInterval(LANPairing.codeLifetime + 1)
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: code, with: handle), 403)
+        XCTAssertNil(pairing.activeCode(now: clock))
     }
 
-    // MARK: Routage
-
-    func testNotesRequireToken() {
-        XCTAssertEqual(router().handle(request("GET", "/v1/notes")).status, 401)
+    func testPairingCodeIsSingleUse() throws {
+        let code = pairing.beginPairing(now: t0)
+        var first = LANTestPhone()
+        XCTAssertEqual(try first.pair(code: code, with: handle), 200)
+        var second = LANTestPhone(deviceId: "android-autre")
+        XCTAssertEqual(try second.pair(code: code, with: handle), 403)
+        XCTAssertEqual(pairing.pairedDevices.map(\.deviceId), [first.deviceId])
     }
 
-    func testInfoIsPublicAndNamesTheMac() throws {
-        let response = router().handle(request("GET", "/v1/info"))
+    /// Quelqu'un sur le chemin remplace la clé publique ou le nom : l'étiquette
+    /// ne correspond plus, et sans le code il ne peut pas la refaire.
+    func testPairingRejectsTamperedRequest() throws {
+        let code = pairing.beginPairing(now: t0)
+        let phone = LANTestPhone()
+        let genuine = phone.pairBody(code: code, key: P256.KeyAgreement.PrivateKey(), nonce: LANCrypto.randomBytes(16))
+
+        var swappedKey = genuine
+        swappedKey["clientKey"] = P256.KeyAgreement.PrivateKey().publicKey.x963Representation.base64EncodedString()
+        var renamed = genuine
+        renamed["deviceName"] = "Autre"
+        var otherDevice = genuine
+        otherDevice["deviceId"] = "android-autre"
+        for body in [swappedKey, renamed, otherDevice] {
+            let response = handle(LANTestPhone.post("/v2/pair", try JSONSerialization.data(withJSONObject: body)))
+            XCTAssertEqual(response.status, 403)
+        }
+        XCTAssertTrue(pairing.pairedDevices.isEmpty)
+        // La demande intacte passe encore (3 essais sur 5 consommés).
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/pair", try JSONSerialization.data(withJSONObject: genuine))).status, 200)
+    }
+
+    func testPairingRejectsMalformedRequests() throws {
+        let code = pairing.beginPairing(now: t0)
+        let phone = LANTestPhone()
+        let genuine = phone.pairBody(code: code, key: P256.KeyAgreement.PrivateKey(), nonce: LANCrypto.randomBytes(16))
+
+        var oldVersion = genuine; oldVersion["v"] = 1
+        var badDevice = genuine; badDevice["deviceId"] = "../../x"
+        var badName = genuine; badName["deviceName"] = "a\u{0007}b"
+        var longName = genuine; longName["deviceName"] = String(repeating: "a", count: 101)
+        var shortKey = genuine; shortKey["clientKey"] = Data(repeating: 4, count: 64).base64EncodedString()
+        var noTag = genuine; noTag["tag"] = nil
+        for body in [oldVersion, badDevice, badName, longName, shortKey, noTag] {
+            XCTAssertEqual(handle(LANTestPhone.post("/v2/pair", try JSONSerialization.data(withJSONObject: body))).status, 400)
+        }
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/pair", Data("pas du json".utf8))).status, 400)
+        // Aucune de ces demandes n'a consommé d'essai ni le code.
+        XCTAssertEqual(pairing.activeCode(now: t0), code)
+    }
+
+    /// Clé publique qui n'est pas un point de la courbe, avec une étiquette juste.
+    func testPairingRejectsInvalidPublicKey() throws {
+        let code = pairing.beginPairing(now: t0)
+        let phone = LANTestPhone()
+        let bogusKey = Data([0x04]) + Data(repeating: 0x01, count: 64)
+        let nonce = LANCrypto.randomBytes(16)
+        let transcript = LANCrypto.pairTranscript(deviceId: phone.deviceId, deviceName: phone.deviceName, clientKey: bogusKey, clientNonce: nonce)
+        let tag = LANCrypto.hmac(key: LANCrypto.pairRequestTagKey(codeKey: LANCrypto.codeKey(code: code)), transcript)
+        let body: [String: Any] = [
+            "v": 2, "deviceId": phone.deviceId, "deviceName": phone.deviceName,
+            "clientKey": bogusKey.base64EncodedString(), "clientNonce": nonce.base64EncodedString(), "tag": tag.base64EncodedString()
+        ]
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/pair", try JSONSerialization.data(withJSONObject: body))).status, 400)
+        XCTAssertTrue(pairing.pairedDevices.isEmpty)
+        XCTAssertTrue(keyStore.keys.isEmpty)
+    }
+
+    func testPairingFailsCleanlyWhenTheKeychainRefuses() throws {
+        keyStore.failure = KeychainServiceError.osStatus(-25293)
+        let code = pairing.beginPairing(now: t0)
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: code, with: handle), 503)
+        XCTAssertTrue(pairing.pairedDevices.isEmpty)
+    }
+
+    func testRepairingReplacesTheKeyAndDropsOldSessions() throws {
+        var phone = try pairedPhone()
+        let firstKey = try XCTUnwrap(phone.pairKey)
+        var session = try phone.openSession(with: handle)
+
+        let code = pairing.beginPairing(now: t0)
+        XCTAssertEqual(try phone.pair(code: code, with: handle), 200)
+        XCTAssertNotEqual(phone.pairKey, firstKey)
+        XCTAssertEqual(pairing.pairedDevices.count, 1)
+
+        session.counter += 1
+        let stale = try LANTestPhone.sealedRequest(session, counter: session.counter, method: "GET", path: "/notes")
+        XCTAssertEqual(handle(stale).status, 401)
+    }
+
+    func testUnpairRevokesKeyAndSessions() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        XCTAssertEqual(try LANTestPhone.call(&session, "GET", "/notes", with: handle).status, 200)
+
+        pairing.unpair(deviceId: phone.deviceId)
+        XCTAssertTrue(keyStore.keys.isEmpty)
+        XCTAssertFalse(pairing.isPaired(phone.deviceId))
+
+        // La session ouverte avant le retrait ne vaut plus rien…
+        session.counter += 1
+        let request = try LANTestPhone.sealedRequest(session, counter: session.counter, method: "GET", path: "/notes")
+        XCTAssertEqual(handle(request).status, 401)
+        XCTAssertEqual(sessions.count, 0)
+        // … et le téléphone ne peut plus en ouvrir.
+        let hello = phone.sessionBody(key: P256.KeyAgreement.PrivateKey(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey))
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: hello))).status, 401)
+    }
+
+    // MARK: Ancien protocole
+
+    /// Les appairages du protocole 1 (jeton en clair) sont effacés, et ses
+    /// routes ne répondent plus, quel que soit le jeton présenté.
+    func testLegacyPairingsAndRoutesAreGone() throws {
+        defaults.set(Data("[{\"deviceId\":\"p\",\"name\":\"n\",\"tokenHash\":\"abc\",\"pairedAt\":0}]".utf8), forKey: LANPairing.legacyPairedDevicesKey)
+        XCTAssertTrue(pairing.revokeLegacyPairings())
+        XCTAssertNil(defaults.object(forKey: LANPairing.legacyPairedDevicesKey))
+        XCTAssertTrue(pairing.needsRepairingNotice)
+        XCTAssertFalse(pairing.revokeLegacyPairings())
+
+        for (method, path) in [("GET", "/v1/info"), ("POST", "/v1/pair"), ("GET", "/v1/notes"), ("PUT", "/v1/notes/note-1")] {
+            let request = LANRequest(method: method, path: path, headers: ["authorization": "Bearer abc"], body: Data())
+            XCTAssertEqual(handle(request).status, 410, path)
+        }
+
+        _ = try pairedPhone()
+        XCTAssertFalse(pairing.needsRepairingNotice)
+    }
+
+    func testNotesAreNotReachableOutsideASession() {
+        for (method, path) in [("GET", "/notes"), ("GET", "/v2/notes"), ("PUT", "/v2/notes/note-1"), ("GET", "/v2/call/00/1"), ("GET", "/")] {
+            let response = handle(LANRequest(method: method, path: path, headers: [:], body: Data()))
+            XCTAssertEqual(response.status, 404, path)
+        }
+    }
+
+    func testInfoSaysOnlyTheProtocolVersion() throws {
+        let response = handle(LANRequest(method: "GET", path: "/v2/info", headers: [:], body: Data()))
         XCTAssertEqual(response.status, 200)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: response.body) as? [String: Any])
-        XCTAssertEqual(object["name"] as? String, "Mac de test")
+        let object = LANTestPhone.json(response)
+        XCTAssertEqual(object["protocol"] as? Int, 2)
+        XCTAssertEqual(object.count, 1)
     }
+
+    // MARK: Session
+
+    func testSessionRequiresThePairingKey() throws {
+        let phone = try pairedPhone()
+        let key = P256.KeyAgreement.PrivateKey()
+        let nonce = LANCrypto.randomBytes(16)
+
+        // Mauvaise clé d'appairage, téléphone inconnu : même refus.
+        let forged = phone.sessionBody(key: key, nonce: nonce, pairKey: Data(repeating: 7, count: 32))
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: forged))).status, 401)
+        let stranger = LANTestPhone(deviceId: "android-inconnu")
+        let unknown = stranger.sessionBody(key: key, nonce: nonce, pairKey: try XCTUnwrap(phone.pairKey))
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: unknown))).status, 401)
+        XCTAssertEqual(sessions.count, 0)
+
+        var malformed = phone.sessionBody(key: key, nonce: nonce, pairKey: try XCTUnwrap(phone.pairKey))
+        malformed["clientNonce"] = "AAAA"
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: malformed))).status, 400)
+
+        _ = try phone.openSession(with: handle)
+        XCTAssertEqual(sessions.count, 1)
+    }
+
+    func testSessionFailsWhenTheKeychainIsUnavailable() throws {
+        let phone = try pairedPhone()
+        // Clés pas encore relues depuis le trousseau, qui refuse l'accès.
+        let reopened = LANPairing(defaults: defaults, keyStore: keyStore)
+        keyStore.failure = KeychainServiceError.osStatus(-25293)
+        let router = LANSyncRouter(pairing: reopened, sessions: sessions, store: store, serverName: "Mac de test")
+        let hello = phone.sessionBody(key: P256.KeyAgreement.PrivateKey(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey))
+        XCTAssertEqual(router.handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: hello))).status, 503)
+        // Le téléphone reste appairé : l'accès reviendra avec le trousseau.
+        XCTAssertTrue(reopened.isPaired(phone.deviceId))
+    }
+
+    func testEachSessionHasItsOwnKeys() throws {
+        let phone = try pairedPhone()
+        let first = try phone.openSession(with: handle)
+        let second = try phone.openSession(with: handle)
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertNotEqual(first.keys.clientToServer, second.keys.clientToServer)
+        XCTAssertNotEqual(first.keys.clientToServer, first.keys.serverToClient)
+
+        // Une requête d'une session ne vaut pas dans l'autre.
+        let request = try LANTestPhone.sealedRequest(first, counter: 1, method: "GET", path: "/notes")
+        let moved = LANTestPhone.post("/v2/call/\(LANCrypto.hex(second.id))/1", request.body)
+        XCTAssertEqual(handle(moved).status, 401)
+        XCTAssertEqual(handle(request).status, 200)
+    }
+
+    func testSessionExpires() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        XCTAssertEqual(try LANTestPhone.call(&session, "GET", "/notes", with: handle).status, 200)
+
+        clock = t0.addingTimeInterval(LANSessionStore.lifetime + 1)
+        session.counter += 1
+        let late = try LANTestPhone.sealedRequest(session, counter: session.counter, method: "GET", path: "/notes")
+        XCTAssertEqual(handle(late).status, 401)
+        XCTAssertEqual(sessions.count, 0)
+    }
+
+    func testSessionCountIsCappedPerPhone() throws {
+        let phone = try pairedPhone()
+        var opened: [LANTestPhone.Session] = []
+        for index in 0..<(LANSessionStore.maxSessionsPerDevice + 2) {
+            clock = t0.addingTimeInterval(Double(index))
+            opened.append(try phone.openSession(with: handle))
+        }
+        XCTAssertEqual(sessions.count, LANSessionStore.maxSessionsPerDevice)
+        // Les plus anciennes ont cédé la place ; la dernière fonctionne.
+        XCTAssertEqual(handle(try LANTestPhone.sealedRequest(opened[0], counter: 1, method: "GET", path: "/notes")).status, 401)
+        XCTAssertEqual(handle(try LANTestPhone.sealedRequest(opened[opened.count - 1], counter: 1, method: "GET", path: "/notes")).status, 200)
+    }
+
+    // MARK: Requêtes chiffrées
 
     func testPushThenPullRoundTripsANote() throws {
-        let token = try pairedToken()
-        let note = dto("note-1", content: "courses", updatedAt: t0)
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        let note = dto("note-1", content: "courses", updatedAt: t0.addingTimeInterval(0.25))
         let body = try LANSyncRouter.encoder.encode(note)
 
-        let put = router().handle(request("PUT", "/v1/notes/note-1", token: token, body: body))
+        let put = try LANTestPhone.call(&session, "PUT", "/notes/note-1", body: body, with: handle)
         XCTAssertEqual(put.status, 200)
+        XCTAssertEqual(try LANSyncRouter.decoder.decode(CloudNoteDTO.self, from: put.body), note)
         XCTAssertEqual(store.notes["note-1"], note)
 
-        let list = router().handle(request("GET", "/v1/notes", token: token))
-        let notes = try LANSyncRouter.decoder.decode([CloudNoteDTO].self, from: list.body)
-        XCTAssertEqual(notes, [note])
+        let list = try LANTestPhone.call(&session, "GET", "/notes", with: handle)
+        XCTAssertEqual(list.status, 200)
+        XCTAssertEqual(try LANSyncRouter.decoder.decode([CloudNoteDTO].self, from: list.body), [note])
+    }
+
+    /// Ce qui passe sur le réseau ne contient ni le texte des notes, ni leur
+    /// identifiant, ni la route demandée.
+    func testNothingReadableOnTheWire() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        let secret = "le-code-du-coffre-est-4812"
+        let note = dto("note-secrete", content: secret, updatedAt: t0)
+
+        session.counter += 1
+        let request = try LANTestPhone.sealedRequest(session, counter: session.counter, method: "PUT", path: "/notes/note-secrete",
+                                                    body: try LANSyncRouter.encoder.encode(note))
+        let response = handle(request)
+        XCTAssertEqual(response.status, 200)
+        XCTAssertEqual(response.contentType, "application/octet-stream")
+        let wire = LANHTTP.serialize(response) + Data(request.path.utf8) + request.body
+        for needle in [secret, "note-secrete", "/notes", "PUT", "content"] {
+            XCTAssertNil(wire.range(of: Data(needle.utf8)), needle)
+        }
+        XCTAssertEqual(try LANTestPhone.openResponse(response, session: session, counter: session.counter).status, 200)
     }
 
     func testPutKeepsMoreRecentLocalVersion() throws {
-        let token = try pairedToken()
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
         store.notes["note-1"] = dto("note-1", content: "version Mac", updatedAt: t0.addingTimeInterval(60))
         let older = dto("note-1", content: "version téléphone", updatedAt: t0)
-        let body = try LANSyncRouter.encoder.encode(older)
 
-        let response = router().handle(request("PUT", "/v1/notes/note-1", token: token, body: body))
+        let response = try LANTestPhone.call(&session, "PUT", "/notes/note-1", body: try LANSyncRouter.encoder.encode(older), with: handle)
         let winner = try LANSyncRouter.decoder.decode(CloudNoteDTO.self, from: response.body)
         XCTAssertEqual(winner.content, "version Mac")
         XCTAssertEqual(store.notes["note-1"]?.content, "version Mac")
     }
 
     func testPutRejectsMismatchedUUID() throws {
-        let token = try pairedToken()
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
         let body = try LANSyncRouter.encoder.encode(dto("autre", content: "x", updatedAt: t0))
-        XCTAssertEqual(router().handle(request("PUT", "/v1/notes/note-1", token: token, body: body)).status, 400)
+        XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/note-1", body: body, with: handle).status, 400)
+        XCTAssertTrue(store.notes.isEmpty)
     }
 
     /// Faille N1 : un UUID qui est un chemin (`../../../../Movies`) était accepté
     /// puis servait de nom de dossier à la suppression de la note.
     func testPutRejectsUUIDThatIsNotAnIdentifier() throws {
-        let token = try pairedToken()
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
         for uuid in ["../../../../Movies", "..", "a.b", "a b", String(repeating: "a", count: 101)] {
             let body = try LANSyncRouter.encoder.encode(dto(uuid, content: "", updatedAt: t0))
-            let response = router().handle(request("PUT", "/v1/notes/\(uuid)", token: token, body: body))
-            XCTAssertEqual(response.status, 400, uuid)
+            XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/\(uuid)", body: body, with: handle).status, 400, uuid)
         }
         XCTAssertTrue(store.notes.isEmpty)
+    }
+
+    func testUnknownInnerRouteAndGarbageInside() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        XCTAssertEqual(try LANTestPhone.call(&session, "DELETE", "/notes/note-1", with: handle).status, 404)
+        XCTAssertEqual(try LANTestPhone.call(&session, "GET", "/v2/pair", with: handle).status, 404)
+
+        // Contenu authentique mais qui n'est pas une requête.
+        session.counter += 1
+        let sealed = try LANCrypto.seal(Data("n'importe quoi".utf8), key: session.keys.clientToServer, counter: session.counter,
+                                        aad: LANCrypto.requestAAD(sessionId: session.id, counter: session.counter))
+        let response = handle(LANTestPhone.post("/v2/call/\(LANCrypto.hex(session.id))/\(session.counter)", sealed))
+        XCTAssertEqual(try LANTestPhone.openResponse(response, session: session, counter: session.counter).status, 400)
+    }
+
+    // MARK: Rejeu et falsification
+
+    func testReplayedRequestIsRejected() throws {
+        let phone = try pairedPhone()
+        let session = try phone.openSession(with: handle)
+        let note = dto("note-1", content: "v1", updatedAt: t0)
+        let first = try LANTestPhone.sealedRequest(session, counter: 1, method: "PUT", path: "/notes/note-1", body: try LANSyncRouter.encoder.encode(note))
+        let second = try LANTestPhone.sealedRequest(session, counter: 2, method: "GET", path: "/notes")
+
+        XCTAssertEqual(handle(first).status, 200)
+        XCTAssertEqual(handle(second).status, 200)
+        // La même requête, ou une plus ancienne, rejouée par qui écoute le réseau.
+        XCTAssertEqual(handle(second).status, 401)
+        XCTAssertEqual(handle(first).status, 401)
+        // La session continue pour son propriétaire.
+        XCTAssertEqual(handle(try LANTestPhone.sealedRequest(session, counter: 3, method: "GET", path: "/notes")).status, 200)
+    }
+
+    func testReplayAcrossSessionsIsRejected() throws {
+        let phone = try pairedPhone()
+        let old = try phone.openSession(with: handle)
+        let recorded = try LANTestPhone.sealedRequest(old, counter: 1, method: "GET", path: "/notes")
+        XCTAssertEqual(handle(recorded).status, 200)
+
+        // Le serveur redémarre (sessions perdues) ; l'ancien échange est rejoué en entier.
+        sessions.removeAll()
+        XCTAssertEqual(handle(recorded).status, 401)
+        let fresh = try phone.openSession(with: handle)
+        let moved = LANTestPhone.post("/v2/call/\(LANCrypto.hex(fresh.id))/1", recorded.body)
+        XCTAssertEqual(handle(moved).status, 401)
+    }
+
+    func testTamperedRequestIsRejectedAndDoesNotBurnTheCounter() throws {
+        let phone = try pairedPhone()
+        let session = try phone.openSession(with: handle)
+        let genuine = try LANTestPhone.sealedRequest(session, counter: 1, method: "PUT", path: "/notes/note-1",
+                                                    body: try LANSyncRouter.encoder.encode(dto("note-1", content: "v1", updatedAt: t0)))
+
+        for index in [0, genuine.body.count / 2, genuine.body.count - 1] {
+            var body = genuine.body
+            body[index] ^= 0x01
+            XCTAssertEqual(handle(LANTestPhone.post(genuine.path, body)).status, 401)
+        }
+        XCTAssertEqual(handle(LANTestPhone.post(genuine.path, genuine.body.dropLast())).status, 401)
+        XCTAssertEqual(handle(LANTestPhone.post(genuine.path, Data())).status, 401)
+        // Compteur changé dans le chemin : les données associées ne correspondent plus.
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/call/\(LANCrypto.hex(session.id))/2", genuine.body)).status, 401)
+        XCTAssertTrue(store.notes.isEmpty)
+
+        // La requête intacte passe toujours.
+        XCTAssertEqual(handle(genuine).status, 200)
+        XCTAssertEqual(store.notes["note-1"]?.content, "v1")
+    }
+
+    func testMalformedCallPaths() throws {
+        let phone = try pairedPhone()
+        let session = try phone.openSession(with: handle)
+        let sid = LANCrypto.hex(session.id)
+        for path in ["/v2/call/", "/v2/call/\(sid)", "/v2/call/\(sid)/", "/v2/call/\(sid)/0", "/v2/call/\(sid)/-1", "/v2/call/\(sid)/1x",
+                     "/v2/call/\(sid)/99999999999", "/v2/call/\(sid.uppercased())/1/2", "/v2/call/zz/1", "/v2/call/\(sid.dropLast(2))/1"] {
+            XCTAssertEqual(handle(LANTestPhone.post(path, Data(repeating: 0, count: 32))).status, 400, path)
+        }
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/call/\(String(repeating: "0", count: 32))/1", Data(repeating: 0, count: 32))).status, 401)
+    }
+
+    /// Une réponse ne peut pas être resservie pour une autre requête, ni
+    /// renvoyée au Mac comme si c'était une requête.
+    func testResponseIsBoundToItsRequest() throws {
+        let phone = try pairedPhone()
+        let session = try phone.openSession(with: handle)
+        let response = handle(try LANTestPhone.sealedRequest(session, counter: 1, method: "GET", path: "/notes"))
+        XCTAssertEqual(response.status, 200)
+        XCTAssertNoThrow(try LANTestPhone.openResponse(response, session: session, counter: 1))
+        XCTAssertThrowsError(try LANTestPhone.openResponse(response, session: session, counter: 2))
+        XCTAssertThrowsError(try LANCrypto.open(response.body, key: session.keys.clientToServer, counter: 1,
+                                                aad: LANCrypto.responseAAD(sessionId: session.id, counter: 1)))
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/call/\(LANCrypto.hex(session.id))/2", response.body)).status, 401)
     }
 }

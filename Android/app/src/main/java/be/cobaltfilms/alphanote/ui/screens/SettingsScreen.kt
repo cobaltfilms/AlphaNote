@@ -66,6 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -75,6 +78,7 @@ import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.sync.SyncRunState
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
+import be.cobaltfilms.alphanote.sync.LanPairingCode
 import be.cobaltfilms.alphanote.sync.LanSyncCoordinator
 import be.cobaltfilms.alphanote.update.UpdateManager
 import kotlinx.coroutines.launch
@@ -112,6 +116,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
     val lanEnabled by viewModel.lanSync.enabled.collectAsState()
     val lanPaired by viewModel.lanSync.pairedName.collectAsState()
     val lanState by viewModel.lanSync.state.collectAsState()
+    val lanNeedsRepairing by viewModel.lanSync.needsRepairing.collectAsState()
     var lanCode by remember { mutableStateOf("") }
     var lanMessage by remember { mutableStateOf("") }
 
@@ -185,6 +190,9 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 SwitchSetting("Synchroniser avec mon Mac", "Sur le même Wi-Fi, les notes passent directement, sans Nextcloud. Côté Mac : Réglages › Synchronisation › Réseau local.", lanEnabled, viewModel::setLanEnabled)
                 if (lanEnabled) {
                     val paired = lanPaired
+                    if (lanNeedsRepairing) {
+                        Text("La synchro Wi-Fi est maintenant chiffrée. L'ancien appairage, qui ne l'était pas, a été effacé : appairez de nouveau, avec AlphaNote à jour sur le Mac.", style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                    }
                     if (paired != null) {
                         Text("Appairé avec $paired", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -192,14 +200,35 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                             OutlinedButton(modifier = Modifier.weight(1f), onClick = { lanMessage = ""; viewModel.forgetLan() }) { Text("Oublier") }
                         }
                     } else {
-                        Text("Sur le Mac, ouvrez Réglages › Synchronisation › Réseau local et appuyez sur « Appairer un téléphone ».", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-                        OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = lanCode, onValueChange = { lanCode = it.filter(Char::isDigit).take(6) }, singleLine = true, label = { Text("Code affiché sur le Mac") })
-                        Button(modifier = Modifier.fillMaxWidth(), enabled = lanCode.length == 6, onClick = {
+                        Text("Sur le Mac, ouvrez Réglages › Synchronisation › Réseau local et appuyez sur « Appairer un téléphone ». Recopiez ici le code de 16 caractères : il sert une seule fois.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        OutlinedTextField(
+                            modifier = Modifier.fillMaxWidth(),
+                            value = lanCode,
+                            // Lettres et chiffres seulement ; les tirets de l'affichage du Mac sont facultatifs.
+                            onValueChange = { typed -> lanCode = typed.uppercase().filter { it.isLetterOrDigit() || it == '-' || it == ' ' }.take(LanPairingCode.LENGTH + 3) },
+                            singleLine = true,
+                            // Pas de correction automatique sur un code.
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrect = false, keyboardType = KeyboardType.Ascii),
+                            label = { Text("Code affiché sur le Mac") },
+                            placeholder = { Text("XXXX-XXXX-XXXX-XXXX") }
+                        )
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = LanPairingCode.normalize(lanCode) != null, onClick = {
                             viewModel.pairLan(lanCode) { message -> lanMessage = message; if (message.startsWith("Appairé")) lanCode = "" }
                         }) { Text("Appairer") }
                     }
                     Text(lanStatusText(lanState, dateFormat), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                     if (lanMessage.isNotBlank()) Text(lanMessage, style = MaterialTheme.typography.bodySmall, color = palette.accent)
+                    // Ce qui est protégé, et ce qui ne l'est pas (docs/SYNC-LAN.md).
+                    Text(
+                        "Protégé : le texte des notes voyage chiffré et authentifié entre ce téléphone et le Mac appairé (AES-256-GCM). " +
+                            "Un appareil qui se fait passer pour le Mac ne reçoit rien de lisible. " +
+                            "Visible sur le Wi-Fi : qu'une synchro a lieu, quand, et son volume. " +
+                            "Non couvert : les pièces jointes (elles passent par Nextcloud), et un téléphone ou un Mac déjà compromis.",
+                        style = MaterialTheme.typography.bodySmall, color = palette.secondary
+                    )
+                    if (paired != null && !viewModel.lanSync.store.keyIsHardwareProtected) {
+                        Text("Attention : le Keystore d'Android est indisponible sur cet appareil ; la clé d'appairage est gardée dans le stockage privé de l'app, sans protection matérielle.", style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                    }
                 }
             }
 
@@ -427,7 +456,8 @@ private fun lanStatusText(state: LanSyncCoordinator.State, dateFormat: SimpleDat
     LanSyncCoordinator.State.Searching -> "Recherche du Mac sur le Wi-Fi…"
     LanSyncCoordinator.State.Syncing -> "Synchronisation avec le Mac…"
     LanSyncCoordinator.State.NotFound -> "Mac introuvable sur ce Wi-Fi : est-il allumé, sur le même réseau ?"
-    is LanSyncCoordinator.State.Done -> "Dernière synchro : ${dateFormat.format(Date(state.at))} — ${state.applied} reçue(s), ${state.pushed} envoyée(s)."
+    is LanSyncCoordinator.State.Done -> "Dernière synchro : ${dateFormat.format(Date(state.at))} — ${state.applied} reçue(s), ${state.pushed} envoyée(s)." +
+        if (state.refused > 0) " ${state.refused} note(s) trop lourde(s) ou refusée(s) par le Mac." else ""
     is LanSyncCoordinator.State.Failed -> state.message
 }
 

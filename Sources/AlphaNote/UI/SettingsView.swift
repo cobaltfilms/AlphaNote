@@ -235,36 +235,46 @@ struct AppearanceSettingsView: View {
 
 // MARK: - Synchronisation
 
-/// Synchro directe avec un téléphone sur le même réseau (0.3.0).
+/// Synchro directe avec un téléphone sur le même réseau (chiffrée : protocole 2,
+/// voir docs/SYNC-LAN.md).
 struct LANSyncSettingsSection: View {
     @AppStorage(LANSyncServer.enabledKey) private var lanEnabled = false
     @State private var pairingCode: String?
     @State private var devices: [LANPairedDevice] = []
+    @State private var needsRepairing = false
 
     var body: some View {
         Section {
             HelpToggle("Synchroniser sur le réseau local", isOn: $lanEnabled,
-                       help: "Annonce ce Mac sur le Wi-Fi. Un téléphone appairé synchronise directement, sans Nextcloud.")
+                       help: "Annonce ce Mac sur le Wi-Fi. Un téléphone appairé synchronise directement, sans Nextcloud. Les échanges sont chiffrés.")
                 .onChange(of: lanEnabled) {
-                    if lanEnabled { LANSyncServer.shared.start() } else { LANSyncServer.shared.stop(); pairingCode = nil }
+                    if lanEnabled { LANSyncServer.shared.start() } else { LANSyncServer.shared.stop() }
+                    refresh()
                 }
 
             if lanEnabled {
+                if needsRepairing {
+                    Label("La synchro Wi-Fi est maintenant chiffrée. Les téléphones appairés avec une version précédente doivent être appairés de nouveau, avec AlphaNote à jour sur le téléphone.",
+                          systemImage: "lock.shield")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
+
                 HStack {
-                    Button("Appairer un téléphone") {
+                    Button(pairingCode == nil ? "Appairer un téléphone" : "Nouveau code") {
                         pairingCode = LANSyncServer.shared.pairing.beginPairing()
                     }
                     Spacer()
                     if let pairingCode {
-                        Text(pairingCode)
-                            .font(.system(.title2, design: .monospaced).weight(.semibold))
-                            .textSelection(.enabled)
+                        Text(LANPairingCode.display(pairingCode))
+                            .font(.system(.title3, design: .monospaced).weight(.semibold))
                     }
                 }
                 if pairingCode != nil {
-                    Text("Saisissez ce code dans AlphaNote sur le téléphone. Valable 5 minutes.")
+                    Text("Saisissez ce code dans AlphaNote sur le téléphone (Réglages › Mac sur le Wi-Fi). Il sert une seule fois et reste valable 5 minutes. Ne le communiquez à personne : il ouvre l'accès à vos notes.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 ForEach(devices, id: \.deviceId) { device in
@@ -272,8 +282,8 @@ struct LANSyncSettingsSection: View {
                         Text(device.name)
                         Spacer()
                         Button("Retirer", role: .destructive) {
-                            LANSyncServer.shared.pairing.unpair(deviceId: device.deviceId)
-                            refreshDevices()
+                            LANSyncServer.shared.unpair(deviceId: device.deviceId)
+                            refresh()
                         }
                     }
                 }
@@ -281,13 +291,19 @@ struct LANSyncSettingsSection: View {
         } header: {
             Text("Réseau local")
         } footer: {
-            HelpNote("Échange en HTTP sur le Wi-Fi, protégé par un jeton propre à chaque téléphone. Le trafic n'est pas chiffré (TLS) dans cette version : à utiliser sur un réseau de confiance.")
+            HelpNote("Les notes voyagent chiffrées et authentifiées entre le téléphone et ce Mac (AES-256-GCM ; la clé est créée à l'appairage et gardée dans le trousseau). Quelqu'un sur le même Wi-Fi voit qu'une synchro a lieu et son volume, pas son contenu. Les pièces jointes ne passent pas par le Wi-Fi.")
         }
-        .onAppear(perform: refreshDevices)
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: .alphaNoteLANPairingDidChange)) { _ in refresh() }
     }
 
-    private func refreshDevices() {
-        devices = LANSyncServer.shared.pairing.pairedDevices
+    /// Relit l'état de l'appairage : un téléphone vient peut-être de s'appairer
+    /// (le code, à usage unique, disparaît alors).
+    private func refresh() {
+        let pairing = LANSyncServer.shared.pairing
+        devices = pairing.pairedDevices
+        pairingCode = pairing.activeCode
+        needsRepairing = pairing.needsRepairingNotice
     }
 }
 
