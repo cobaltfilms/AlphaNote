@@ -4,7 +4,8 @@
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
 Packages/
-Package.resolved
+# Package.resolved est versionné (versions exactes de GRDB et swift-collections,
+# comme AlphaSUB et AlphaDCP) : une release ne change pas de dépendance en silence.
 *.swp
 .swiftpm/
 *~

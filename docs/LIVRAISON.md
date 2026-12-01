@@ -7,7 +7,7 @@ dans `scripts/test.sh`, réutilisés par la validation, la CI et la livraison.
 |--------|----------|
 | Build + tests rapides en local | `scripts/test.sh` |
 | Validation pré-fusion (build+tests, build release, `.app`+zip ad hoc, garde-fou secrets) | `scripts/validate.sh` |
-| CI (PR + push `main`) | `.gitea/workflows/ci.yml` → appelle `scripts/test.sh` |
+| CI (push `main`, PR dont la branche est dans le dépôt ; jamais le code d'un fork) | `.gitea/workflows/ci.yml` → appelle `scripts/test.sh` |
 | `.app` local (signature ad hoc) | `scripts/build-app.sh <version> [--zip]` |
 | `.app` publiable (Developer ID, notarisé, agrafé) | `scripts/build-app.sh <version> --zip --release` |
 | Contrôler un `.app` ou un zip avant publication | `scripts/check-macos-signature.sh <app|zip>` |
