@@ -1,11 +1,14 @@
 package be.cobaltfilms.alphanote.ai
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import be.cobaltfilms.alphanote.data.alphaNoteSettingsDataStore
+import be.cobaltfilms.alphanote.services.PasswordSlot
 import be.cobaltfilms.alphanote.services.SecurePasswordStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -35,10 +38,15 @@ data class AISettings(
         }
 }
 
-class AISettingsRepository(context: Context) {
-    private val dataStore = context.applicationContext.alphaNoteSettingsDataStore
+class AISettingsRepository internal constructor(
+    private val dataStore: DataStore<Preferences>,
     // Le secret du jeton reste dans le Keystore, comme le mot de passe Nextcloud.
-    private val accessSecretStore = SecurePasswordStore(context, slot = "jev_access")
+    private val accessSecretStore: PasswordSlot
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.alphaNoteSettingsDataStore,
+        SecurePasswordStore(context, slot = "jev_access")
+    )
 
     val settings: Flow<AISettings> = dataStore.data.map { prefs ->
         AISettings(
@@ -55,9 +63,20 @@ class AISettingsRepository(context: Context) {
     suspend fun setEnabled(enabled: Boolean) { dataStore.edit { it[ENABLED] = enabled } }
     suspend fun setJevUrl(url: String) { dataStore.edit { it[JEV_URL] = url.trim() } }
     suspend fun setJevDelaiMs(ms: Int) { dataStore.edit { it[JEV_DELAI] = ms.coerceIn(1000, 120_000) } }
-    suspend fun setAccessToken(clientId: String, secret: String) {
-        if (secret.isBlank()) accessSecretStore.clearPassword() else accessSecretStore.savePassword(secret.trim())
+    /**
+     * Jeton Cloudflare Access : le secret d'abord (Keystore), puis l'identifiant.
+     * Si le Keystore refuse le secret, rien ne change — ni secret ni identifiant,
+     * l'ancien jeton reste entier — et le résultat est false
+     * ([ACCESS_SECRET_REFUSED] pour l'utilisateur). Un secret vide efface le jeton.
+     */
+    suspend fun setAccessToken(clientId: String, secret: String): Boolean {
+        if (secret.isBlank()) {
+            accessSecretStore.clearPassword()
+        } else if (!accessSecretStore.savePassword(secret.trim())) {
+            return false
+        }
         dataStore.edit { it[ACCESS_CLIENT_ID] = clientId.trim() }
+        return true
     }
     suspend fun setFormulaDraftEnabled(enabled: Boolean) { dataStore.edit { it[FORMULA_DRAFT] = enabled } }
 
@@ -67,6 +86,8 @@ class AISettingsRepository(context: Context) {
         // machine qui porte cette adresse sur le réseau local.
         const val JEV_URL_DEFAULT = ""
         const val JEV_DELAI_DEFAULT = 20_000
+        const val ACCESS_SECRET_REFUSED = "Le Keystore d'Android refuse de chiffrer le secret du jeton Cloudflare Access : il n'est pas enregistré (jamais en clair), " +
+            "et le jeton précédent reste en place. Réessayez après un redémarrage."
         private val ENABLED = booleanPreferencesKey("jev_enabled")
         private val JEV_URL = stringPreferencesKey("jev_url")
         private val JEV_DELAI = intPreferencesKey("jev_delai_ms")

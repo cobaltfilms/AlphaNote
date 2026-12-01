@@ -1,7 +1,7 @@
 package be.cobaltfilms.alphanote.sync
 
 import be.cobaltfilms.alphanote.services.FakeSharedPreferences
-import be.cobaltfilms.alphanote.services.PasswordSlot
+import be.cobaltfilms.alphanote.services.MemoryPasswordSlot
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,23 +9,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-
-/** Emplacement de clé en mémoire ; `works = false` : le Keystore refuse, rien n'est écrit. */
-private class MemorySlot(var works: Boolean = true, var legacyClearCopy: Boolean = false) : PasswordSlot {
-    var value: String? = null
-
-    override fun savePassword(password: String): Boolean {
-        if (!works) return false
-        value = password
-        return true
-    }
-    override fun readPassword(): String? = value
-    override fun clearPassword() {
-        value = null
-        legacyClearCopy = false
-    }
-    override fun isUsingFallback(): Boolean = legacyClearCopy
-}
 
 /**
  * L'appairage n'est enregistré que si la clé l'est : un Keystore qui refuse ne
@@ -37,8 +20,8 @@ class LanSyncStoreTest {
     @Test
     fun refusedKeyLeavesThePhoneUnpaired() {
         val prefs = FakeSharedPreferences()
-        val keys = MemorySlot(works = false)
-        val store = LanSyncStore(prefs, keys, MemorySlot())
+        val keys = MemoryPasswordSlot(works = false)
+        val store = LanSyncStore(prefs, keys, MemoryPasswordSlot())
 
         assertFalse(store.savePairing(mac))
         assertFalse(store.isPaired)
@@ -52,8 +35,8 @@ class LanSyncStoreTest {
     @Test
     fun refusedKeyKeepsTheRepairingPrompt() {
         val prefs = FakeSharedPreferences(mapOf("paired_name" to "Ancien Mac"))
-        val legacy = MemorySlot().apply { value = "ancien jeton" }
-        val store = LanSyncStore(prefs, MemorySlot(works = false), legacy)
+        val legacy = MemoryPasswordSlot().apply { value = "ancien jeton" }
+        val store = LanSyncStore(prefs, MemoryPasswordSlot(works = false), legacy)
         assertTrue(store.revokeLegacyPairing())
         assertNull(legacy.value)
         assertTrue(store.needsRepairing)
@@ -66,8 +49,8 @@ class LanSyncStoreTest {
     @Test
     fun storedKeyMakesThePairingUsable() {
         val prefs = FakeSharedPreferences(mapOf("paired_name" to "Ancien Mac"))
-        val keys = MemorySlot()
-        val store = LanSyncStore(prefs, keys, MemorySlot())
+        val keys = MemoryPasswordSlot()
+        val store = LanSyncStore(prefs, keys, MemoryPasswordSlot())
         store.revokeLegacyPairing()
 
         assertTrue(store.savePairing(mac))
@@ -84,8 +67,8 @@ class LanSyncStoreTest {
     /** Le Keystore répond de nouveau : le même appairage, refait avec un nouveau code, aboutit. */
     @Test
     fun pairingSucceedsOnceTheKeystoreAnswersAgain() {
-        val keys = MemorySlot(works = false)
-        val store = LanSyncStore(FakeSharedPreferences(), keys, MemorySlot())
+        val keys = MemoryPasswordSlot(works = false)
+        val store = LanSyncStore(FakeSharedPreferences(), keys, MemoryPasswordSlot())
         assertFalse(store.savePairing(mac))
         keys.works = true
         assertTrue(store.savePairing(mac))
@@ -94,8 +77,8 @@ class LanSyncStoreTest {
 
     @Test
     fun forgetDropsKeyAndPairing() {
-        val keys = MemorySlot()
-        val store = LanSyncStore(FakeSharedPreferences(), keys, MemorySlot())
+        val keys = MemoryPasswordSlot()
+        val store = LanSyncStore(FakeSharedPreferences(), keys, MemoryPasswordSlot())
         store.savePairing(mac)
         store.forget()
         assertFalse(store.isPaired)
@@ -105,7 +88,7 @@ class LanSyncStoreTest {
 
     @Test
     fun hardwareProtectionFollowsTheSlotsLegacyClearCopy() {
-        assertTrue(LanSyncStore(FakeSharedPreferences(), MemorySlot(), MemorySlot()).keyIsHardwareProtected)
-        assertFalse(LanSyncStore(FakeSharedPreferences(), MemorySlot(legacyClearCopy = true), MemorySlot()).keyIsHardwareProtected)
+        assertTrue(LanSyncStore(FakeSharedPreferences(), MemoryPasswordSlot(), MemoryPasswordSlot()).keyIsHardwareProtected)
+        assertFalse(LanSyncStore(FakeSharedPreferences(), MemoryPasswordSlot(legacyClearCopy = true), MemoryPasswordSlot()).keyIsHardwareProtected)
     }
 }

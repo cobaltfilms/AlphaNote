@@ -870,7 +870,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun setAiEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setEnabled(enabled) }
     fun setFormulaDraftEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setFormulaDraftEnabled(enabled) }
     fun setJevUrl(url: String) = viewModelScope.launch { aiSettingsRepository.setJevUrl(url) }
-    fun setJevAccessToken(clientId: String, secret: String) = viewModelScope.launch { aiSettingsRepository.setAccessToken(clientId, secret) }
+    fun setJevAccessToken(clientId: String, secret: String) = viewModelScope.launch {
+        val refused = AISettingsRepository.ACCESS_SECRET_REFUSED
+        if (!aiSettingsRepository.setAccessToken(clientId, secret)) _aiTestResult.value = refused
+        else if (_aiTestResult.value == refused) _aiTestResult.value = ""
+    }
     fun setJevDelaiMs(ms: Int) = viewModelScope.launch { aiSettingsRepository.setJevDelaiMs(ms) }
 
     fun testJev() {
