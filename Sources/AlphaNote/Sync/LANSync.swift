@@ -278,6 +278,7 @@ final class LANPairing {
     /// Nil tant que le trousseau n'a pas été lu.
     private var keys: [String: Data]?
     private var keysFailedAt: Date?
+    private var keychainRefusedPairing = false
 
     init(defaults: UserDefaults = .standard, keyStore: LANKeyStore = LANKeychainKeyStore()) {
         self.defaults = defaults
@@ -345,7 +346,15 @@ final class LANPairing {
         codeKey = newKey
         expiresAt = now.addingTimeInterval(Self.codeLifetime)
         attempts = 0
+        keychainRefusedPairing = false
         return newCode
+    }
+
+    /// Le dernier appairage a échoué parce que le trousseau a refusé la clé
+    /// (le code est consommé, rien n'est enregistré) ; jusqu'au prochain code.
+    var pairingRefusedByKeychain: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keychainRefusedPairing
     }
 
     func cancelPairing() {
@@ -472,9 +481,13 @@ final class LANPairing {
             keyLock.unlock()
         } catch {
             keyLock.unlock()
+            lock.lock()
+            keychainRefusedPairing = true
+            lock.unlock()
             return .storageFailed
         }
         lock.lock()
+        keychainRefusedPairing = false
         devices.removeAll { $0.deviceId == request.deviceId }
         devices.append(LANPairedDevice(deviceId: request.deviceId, name: request.deviceName, pairedAt: now))
         storeDevices()
@@ -705,6 +718,10 @@ struct LANSyncRouter {
         case .invalidKey:
             return .error(400, "invalid")
         case .storageFailed:
+            // Les réglages le disent aussi, pas seulement le téléphone.
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .alphaNoteLANPairingDidChange, object: nil)
+            }
             return .error(503, "storage")
         }
     }

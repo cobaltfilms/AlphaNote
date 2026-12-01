@@ -254,6 +254,10 @@ Déclenchement : 3 s après une modification, au retour de l'app au premier plan
 - **Pas de synchro à l'initiative du Mac** : le téléphone tire et pousse. Si le
   téléphone est éteint, rien ne part.
 - **macOS seul** : l'iOS n'a pas de serveur.
-- **Trousseau** : tant que l'app n'est pas signée avec une identité stable, macOS
-  peut redemander l'accès au trousseau après une mise à jour ; refuser rend la
-  synchro Wi-Fi indisponible (`503`) sans effacer l'appairage.
+- **Trousseau** : les versions publiées après la 0.6.2 sont signées Developer ID,
+  une identité stable : macOS ne redemande l'accès au trousseau qu'une fois, au
+  passage d'une version signée ad hoc (0.6.2 et avant) à la première version
+  Developer ID, puis plus aux mises à jour. Un build local (ad hoc) change
+  d'identité à chaque build et le redemande. Refuser rend la synchro Wi-Fi
+  indisponible (`503`) sans effacer l'appairage ; refuser pendant un appairage
+  le fait échouer sans rien enregistrer, et le Mac comme le téléphone le disent.

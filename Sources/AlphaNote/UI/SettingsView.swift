@@ -242,6 +242,7 @@ struct LANSyncSettingsSection: View {
     @State private var pairingCode: String?
     @State private var devices: [LANPairedDevice] = []
     @State private var needsRepairing = false
+    @State private var keychainRefused = false
 
     var body: some View {
         Section {
@@ -263,12 +264,20 @@ struct LANSyncSettingsSection: View {
                 HStack {
                     Button(pairingCode == nil ? "Appairer un téléphone" : "Nouveau code") {
                         pairingCode = LANSyncServer.shared.pairing.beginPairing()
+                        keychainRefused = false
                     }
                     Spacer()
                     if let pairingCode {
                         Text(LANPairingCode.display(pairingCode))
                             .font(.system(.title3, design: .monospaced).weight(.semibold))
                     }
+                }
+                if keychainRefused {
+                    Label("Le trousseau a refusé d'enregistrer la clé du téléphone : rien n'est appairé, et le code ne vaut plus. Autorisez AlphaNote à utiliser le trousseau, puis appairez de nouveau.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if pairingCode != nil {
                     Text("Saisissez ce code dans AlphaNote sur le téléphone (Réglages › Mac sur le Wi-Fi). Il sert une seule fois et reste valable 5 minutes. Ne le communiquez à personne : il ouvre l'accès à vos notes.")
@@ -297,13 +306,14 @@ struct LANSyncSettingsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: .alphaNoteLANPairingDidChange)) { _ in refresh() }
     }
 
-    /// Relit l'état de l'appairage : un téléphone vient peut-être de s'appairer
-    /// (le code, à usage unique, disparaît alors).
+    /// Relit l'état de l'appairage : un téléphone vient peut-être de s'appairer,
+    /// ou le trousseau de refuser sa clé (le code, à usage unique, disparaît alors).
     private func refresh() {
         let pairing = LANSyncServer.shared.pairing
         devices = pairing.pairedDevices
         pairingCode = pairing.activeCode
         needsRepairing = pairing.needsRepairingNotice
+        keychainRefused = pairing.pairingRefusedByKeychain
     }
 }
 

@@ -454,8 +454,20 @@ final class LANSyncTests: XCTestCase {
         keyStore.failure = KeychainServiceError.osStatus(-25293)
         let code = pairing.beginPairing(now: t0)
         var phone = LANTestPhone()
+        XCTAssertFalse(pairing.pairingRefusedByKeychain)
         XCTAssertEqual(try phone.pair(code: code, with: handle), 503)
         XCTAssertTrue(pairing.pairedDevices.isEmpty)
+        // Les réglages du Mac le disent aussi ; le code est consommé.
+        XCTAssertTrue(pairing.pairingRefusedByKeychain)
+        XCTAssertNil(pairing.activeCode(now: t0))
+
+        // Un nouveau code efface l'avertissement ; l'appairage aboutit quand le trousseau répond.
+        keyStore.failure = nil
+        let retry = pairing.beginPairing(now: t0)
+        XCTAssertFalse(pairing.pairingRefusedByKeychain)
+        XCTAssertEqual(try phone.pair(code: retry, with: handle), 200)
+        XCTAssertFalse(pairing.pairingRefusedByKeychain)
+        XCTAssertEqual(pairing.pairedDevices.count, 1)
     }
 
     func testRepairingReplacesTheKeyAndDropsOldSessions() throws {
