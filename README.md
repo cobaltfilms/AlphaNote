@@ -91,4 +91,6 @@ applied upstream and come back through the mirror.
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Cobalt Films.
+Licensed under the [GNU General Public License v3.0](LICENSE), like every app of the
+Alpha suite (since 2026-12-01; versions published before were Apache-2.0).
+Copyright 2026 Cobalt Films.
