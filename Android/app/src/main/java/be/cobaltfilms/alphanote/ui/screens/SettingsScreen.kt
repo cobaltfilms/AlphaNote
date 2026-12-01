@@ -297,7 +297,8 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             if (page == "ia") SettingsCard("Serveur JEV (facultatif)") {
                 SwitchSetting("Utiliser un serveur JEV", "Pour classer les demandes avec votre propre serveur et rédiger les formules.", aiSettings.enabled, viewModel::setAiEnabled)
                 if (aiSettings.enabled) {
-                    OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") })
+                    OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") },
+                        placeholder = { Text("https://jev.exemple.com") })
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessId, onValueChange = { localAccessId = it }, singleLine = true,
                         label = { Text("Jeton d'accès — Client ID") }, supportingText = { Text("Cloudflare Access ; vide pour un serveur local ou Tailscale.") })
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessSecret, onValueChange = { localAccessSecret = it }, singleLine = true,

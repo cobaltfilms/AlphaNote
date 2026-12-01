@@ -45,7 +45,7 @@
 - `Sources/AlphaNote/Services/URLDetector.swift` — extrait de
   RemoteContextFeature (conservé, testé par AlphaNoteTests).
 - `Sources/AlphaNote/AI/AISettingsKeys.swift` — nouveaux clés : `aiEnabled`,
-  `jevURL` (défaut suggéré `http://192.168.3.169:8096`), `jevDelaiMs` (20 000).
+  `jevURL` (vide par défaut : chacun saisit son serveur), `jevDelaiMs` (20 000).
 - `Sources/AlphaNote/AI/JEVClient.swift` — port Swift fidèle de jev.ts :
   `JEVField` (string/enum, boolean, integer/number bornés), `JEVSchema`,
   `JEVValue`, `JEVOutcome`, `JEVConfig` (lu depuis UserDefaults à chaque appel),

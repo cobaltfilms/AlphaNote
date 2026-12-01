@@ -8,6 +8,8 @@ enum AISettingsKeys {
     static let formulaDraftEnabled = "aiFormulaDraftEnabled"
     static let updateAppcastURL = "updateAppcastURL"
 
-    static let jevURLDefault = "http://192.168.3.169:8096"
+    /// Aucun serveur par défaut : l'utilisateur saisit le sien (une adresse
+    /// privée par défaut viserait n'importe quelle machine qui la porte).
+    static let jevURLDefault = ""
     static let jevDelaiMsDefault = 20_000
 }
