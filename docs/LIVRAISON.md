@@ -12,6 +12,7 @@ dans `scripts/test.sh`, réutilisés par la validation, la CI et la livraison.
 | `.app` publiable (Developer ID, notarisé, agrafé) | `scripts/build-app.sh <version> --zip --release` |
 | Contrôler un `.app` ou un zip avant publication | `scripts/check-macos-signature.sh <app|zip>` |
 | Livrer une version macOS (tag + release GitHub + appcast) | `scripts/release.sh <version> "notes"` |
+| Livrer une version Android (APK signé par la clé de release, contrôlé) | `scripts/release-android.sh <version> "notes"` — voir `docs/ANDROID-SIGNING.md` |
 
 ## Chaîne de livraison macOS
 

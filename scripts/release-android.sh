@@ -1,11 +1,22 @@
 #!/usr/bin/env bash
 #
-# Livraison Android : APK release signé -> release GitHub v<version> (créée si
+# Livraison Android : APK release signé par la clé de release d'AlphaNote ->
+# contrôle du certificat (check-android-signature.sh, empreinte attendue dans
+# Android/release-signing-cert.sha256) -> release GitHub v<version> (créée si
 # besoin, voir publish-github.sh) -> appcast-android.json publié sur GitHub.
+# Rien n'est tagué ni publié si l'APK n'est pas signé par ce certificat : jamais
+# la clé de debug (le build Gradle de release échoue d'ailleurs sans clé).
 #
 # Usage :
 #   scripts/release-android.sh 0.2.1 "Notes de version…"
 # Requiert `gh` connecté au compte cobaltfilms.
+#
+# Rotation de clé (docs/ANDROID-SIGNING.md) : avec ALPHANOTE_SIGNING_LINEAGE,
+# l'APK est re-signé par l'ancienne clé puis la nouvelle avec la preuve de
+# rotation, pour que les installations existantes continuent de se mettre à
+# jour. Variables : ALPHANOTE_OLD_KS / ALPHANOTE_OLD_KS_ALIAS (ancienne clé),
+# ALPHANOTE_NEW_KS / ALPHANOTE_NEW_KS_ALIAS (clé de release) ; apksigner
+# demande les mots de passe au terminal.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -22,12 +33,29 @@ VERSION_CODE="$(grep -E '^ *versionCode = [0-9]' Android/app/build.gradle.kts | 
 
 echo "› tests unitaires + APK release"
 (cd Android && ./gradlew --no-daemon -q :app:testDebugUnitTest :app:assembleRelease)
+# Jamais d'APK non signé : seul app-release.apk (signé par la clé de release).
 APK_SRC="Android/app/build/outputs/apk/release/app-release.apk"
-[[ -f "$APK_SRC" ]] || APK_SRC="Android/app/build/outputs/apk/release/app-release-unsigned.apk"
+[[ -f "$APK_SRC" ]] || { echo "✗ $APK_SRC absent (APK de release non signé ?)" >&2; exit 1; }
 mkdir -p dist
 APK="dist/AlphaNote-$VERSION.apk"
-cp "$APK_SRC" "$APK"
+rm -f "$APK"
+if [[ -n "${ALPHANOTE_SIGNING_LINEAGE:-}" ]]; then
+    SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+    APKSIGNER="${APKSIGNER:-$SDK/build-tools/$(ls -1 "$SDK/build-tools" | sort -V | tail -1)/apksigner}"
+    echo "› re-signature avec la lignée de rotation $ALPHANOTE_SIGNING_LINEAGE"
+    "$APKSIGNER" sign \
+        --ks "${ALPHANOTE_OLD_KS:?ancien keystore requis}" --ks-key-alias "${ALPHANOTE_OLD_KS_ALIAS:?}" \
+        --next-signer \
+        --ks "${ALPHANOTE_NEW_KS:?keystore de release requis}" --ks-key-alias "${ALPHANOTE_NEW_KS_ALIAS:?}" \
+        --lineage "$ALPHANOTE_SIGNING_LINEAGE" --rotation-min-sdk-version 28 \
+        --out "$APK" "$APK_SRC"
+else
+    cp "$APK_SRC" "$APK"
+fi
 echo "  $APK ($(du -h "$APK" | cut -f1))"
+
+echo "› contrôle du certificat de signature"
+bash scripts/check-android-signature.sh "$APK"
 
 json_escape() { python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1"; }
 source scripts/publish-github.sh
