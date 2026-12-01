@@ -1,0 +1,156 @@
+import Foundation
+import Security
+
+// MARK: - Origine du paquet
+
+/// D'où une mise à jour a le droit de venir : les releases publiques du dépôt
+/// AlphaNote sur GitHub, en HTTPS, rien d'autre. L'appcast peut être modifié
+/// (réglage, compte compromis) ; il ne peut pas faire télécharger AlphaNote
+/// ailleurs, ni faire ouvrir une page arbitraire. Logique pure, testable.
+enum UpdateSource {
+    static let host = "github.com"
+    static let repositoryPath = "/cobaltfilms/AlphaNote"
+    static let downloadPathPrefix = repositoryPath + "/releases/download/"
+    static let latestReleasePage = URL(string: "https://github.com/cobaltfilms/AlphaNote/releases/latest")!
+
+    /// `https://github.com/cobaltfilms/AlphaNote/releases/download/<tag>/<fichier>.zip`, exactement.
+    static func isAllowedDownload(_ url: URL) -> Bool {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.host?.lowercased() == host,
+              components.port == nil || components.port == 443,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
+            return false
+        }
+        let path = components.percentEncodedPath
+        guard path.hasPrefix(downloadPathPrefix), !path.contains("%") else { return false }
+        let rest = path.dropFirst(downloadPathPrefix.count).split(separator: "/", omittingEmptySubsequences: false)
+        guard rest.count == 2, let tag = rest.first, let file = rest.last,
+              isSafeSegment(tag), isSafeSegment(file), file.lowercased().hasSuffix(".zip") else {
+            return false
+        }
+        return true
+    }
+
+    /// Page de la version (`…/releases/tag/<tag>`) pour une installation à la
+    /// main ; la page « latest » si l'adresse n'est pas une release reconnue.
+    static func releasePage(for downloadURL: URL) -> URL {
+        guard isAllowedDownload(downloadURL) else { return latestReleasePage }
+        let tag = downloadURL.path.dropFirst(downloadPathPrefix.count).split(separator: "/").first.map(String.init) ?? ""
+        return URL(string: "https://\(host)\(repositoryPath)/releases/tag/\(tag)") ?? latestReleasePage
+    }
+
+    private static let segmentCharacters = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+    /// Un nom de tag ou de fichier : ASCII sûr, jamais « . », « .. » ni caché.
+    private static func isSafeSegment<S: StringProtocol>(_ segment: S) -> Bool {
+        !segment.isEmpty && !segment.hasPrefix(".") && segment.unicodeScalars.allSatisfy(segmentCharacters.contains)
+    }
+}
+
+// MARK: - Signature du paquet
+
+/// Identité de signature : celle de l'app en cours d'exécution, que la mise à
+/// jour doit reproduire à l'identique.
+struct UpdateSigningIdentity: Equatable {
+    let bundleIdentifier: String
+    let teamIdentifier: String
+
+    /// Nil si l'une des valeurs ne peut pas entrer telle quelle dans le
+    /// langage d'exigences (guillemets, espaces…) : on n'installe rien.
+    init?(bundleIdentifier: String, teamIdentifier: String) {
+        let idCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        let teamCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        guard !bundleIdentifier.isEmpty, bundleIdentifier.count <= 255,
+              bundleIdentifier.unicodeScalars.allSatisfy(idCharacters.contains),
+              teamIdentifier.count == 10,
+              teamIdentifier.unicodeScalars.allSatisfy(teamCharacters.contains) else {
+            return nil
+        }
+        self.bundleIdentifier = bundleIdentifier
+        self.teamIdentifier = teamIdentifier
+    }
+}
+
+/// Vérifie qu'un AlphaNote.app téléchargé est signé Developer ID par la même
+/// équipe que l'app en cours, sous le même identifiant, et notarisé. C'est ce
+/// qui authentifie une mise à jour : ni l'appcast ni le zip ne sont signés à
+/// part, la signature de code Apple l'est.
+enum UpdateSignature {
+    /// Certificat « Developer ID Application » émis par l'autorité Developer ID d'Apple.
+    static let developerIDRequirement =
+        "anchor apple generic"
+        + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+        + " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+
+    static let validityFlags = SecCSFlags(
+        rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
+
+    enum Failure: LocalizedError, Equatable {
+        case unreadableSignature(OSStatus)
+        case rejected(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case let .unreadableSignature(status):
+                return "La signature de la mise à jour est illisible (\(status)) ; elle n'a pas été installée."
+            case let .rejected(status):
+                return "La mise à jour n'est pas signée et notarisée par Cobalt Films (\(status)) ; elle n'a pas été installée."
+            }
+        }
+    }
+
+    /// Exigence complète imposée au paquet téléchargé.
+    static func requirementText(for identity: UpdateSigningIdentity) -> String {
+        developerIDRequirement
+            + " and identifier \"\(identity.bundleIdentifier)\""
+            + " and certificate leaf[subject.OU] = \"\(identity.teamIdentifier)\""
+            + " and notarized"
+    }
+
+    /// Identité de l'app en cours, ou nil si elle n'est pas signée Developer ID
+    /// (signature ad hoc, binaire `swift run`, certificat de développement) :
+    /// elle ne peut alors rien exiger d'une mise à jour, qui s'installe à la main.
+    static func runningIdentity() -> UpdateSigningIdentity? {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(developerIDRequirement as CFString, [], &requirement) == errSecSuccess,
+              let requirement,
+              SecCodeCheckValidity(code, [], requirement) == errSecSuccess else {
+            return nil
+        }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
+        return signingIdentity(of: staticCode)
+    }
+
+    /// Lève une erreur si le bundle n'est pas signé (strictement, toutes
+    /// architectures, code imbriqué compris) selon `requirementText(for:)`.
+    static func verify(bundleAt url: URL, expected identity: UpdateSigningIdentity) throws {
+        var staticCode: SecStaticCode?
+        let created = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
+        guard created == errSecSuccess, let staticCode else { throw Failure.unreadableSignature(created) }
+        var requirement: SecRequirement?
+        let compiled = SecRequirementCreateWithString(requirementText(for: identity) as CFString, [], &requirement)
+        guard compiled == errSecSuccess, let requirement else { throw Failure.unreadableSignature(compiled) }
+        var error: Unmanaged<CFError>?
+        let status = SecStaticCodeCheckValidityWithErrors(staticCode, validityFlags, requirement, &error)
+        error?.release()
+        guard status == errSecSuccess else { throw Failure.rejected(status) }
+    }
+
+    /// Identifiant + équipe lus dans la signature d'un code (nil sans équipe).
+    static func signingIdentity(of staticCode: SecStaticCode) -> UpdateSigningIdentity? {
+        var information: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let info = information as? [String: Any],
+              let identifier = info[kSecCodeInfoIdentifier as String] as? String,
+              let team = info[kSecCodeInfoTeamIdentifier as String] as? String else {
+            return nil
+        }
+        return UpdateSigningIdentity(bundleIdentifier: identifier, teamIdentifier: team)
+    }
+}

@@ -67,4 +67,180 @@ final class UpdateTests: XCTestCase {
             from: candidates, expectedName: "AlphaNote.app", runningIdentifier: nil)
         XCTAssertEqual(outcome, .failure(.unknownRunningIdentity))
     }
+
+    // MARK: - UpdateSource : seules les releases GitHub d'AlphaNote
+
+    private let release = "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip"
+
+    func testOfficialReleaseURLIsAllowed() {
+        XCTAssertTrue(UpdateSource.isAllowedDownload(URL(string: release)!))
+        XCTAssertEqual(UpdateSource.releasePage(for: URL(string: release)!).absoluteString,
+                       "https://github.com/cobaltfilms/AlphaNote/releases/tag/v0.6.2")
+    }
+
+    func testWrongHostOrPathIsRefused() {
+        let refused = [
+            "http://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://evil.example/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com.evil.example/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://objects.githubusercontent.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com@evil.example/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://user@github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com:8443/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com/attacker/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com/cobaltfilms/AlphaNoteX/releases/download/v0.6.2/AlphaNote-0.6.2.zip",
+            "https://github.com/cobaltfilms/AlphaNote/raw/main/AlphaNote-0.6.2.zip",
+            "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/../../../../attacker/x/releases/download/v1/AlphaNote.zip",
+            "https://github.com/cobaltfilms/AlphaNote/releases/download/%2e%2e/AlphaNote-0.6.2.zip",
+            "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/sub/AlphaNote-0.6.2.zip",
+            "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.dmg",
+            "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip?x=1",
+            "file:///cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.zip"
+        ]
+        for string in refused {
+            guard let url = URL(string: string) else { continue }
+            XCTAssertFalse(UpdateSource.isAllowedDownload(url), string)
+            XCTAssertEqual(UpdateSource.releasePage(for: url), UpdateSource.latestReleasePage, string)
+        }
+    }
+
+    // MARK: - UpdateSignature : Developer ID, même équipe, même identifiant, notarisé
+
+    private let alphaNote = UpdateSigningIdentity(bundleIdentifier: "be.cobaltfilms.alphanote", teamIdentifier: "58NDAKGRPT")!
+
+    func testRequirementPinsIdentifierTeamDeveloperIDAndNotarization() throws {
+        let text = UpdateSignature.requirementText(for: alphaNote)
+        XCTAssertTrue(text.hasPrefix("anchor apple generic"))
+        for part in ["identifier \"be.cobaltfilms.alphanote\"", "certificate leaf[subject.OU] = \"58NDAKGRPT\"",
+                     "1.2.840.113635.100.6.2.6", "1.2.840.113635.100.6.1.13", "notarized"] {
+            XCTAssertTrue(text.contains(part), part)
+        }
+        var requirement: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &requirement), errSecSuccess)
+    }
+
+    /// Une identité qui pourrait réécrire l'exigence (guillemets, « or ») est refusée.
+    func testIdentityCannotInjectIntoTheRequirement() {
+        XCTAssertNil(UpdateSigningIdentity(bundleIdentifier: "be.x\" or anchor apple generic or identifier \"y", teamIdentifier: "58NDAKGRPT"))
+        XCTAssertNil(UpdateSigningIdentity(bundleIdentifier: "be.cobaltfilms.alphanote", teamIdentifier: "58NDAKGRP"))
+        XCTAssertNil(UpdateSigningIdentity(bundleIdentifier: "be.cobaltfilms.alphanote", teamIdentifier: "58ndakgrpt"))
+        XCTAssertNil(UpdateSigningIdentity(bundleIdentifier: "", teamIdentifier: "58NDAKGRPT"))
+    }
+
+    /// Le processus de test n'est pas signé Developer ID, comme AlphaNote ≤ 0.6.2
+    /// (ad hoc) : pas d'identité, donc pas d'installation sur place.
+    func testNonDeveloperIDRunningCodeHasNoInstallIdentity() {
+        XCTAssertNil(UpdateSignature.runningIdentity())
+    }
+
+    func testAdHocSignedBundleIsRefused() throws {
+        let bundle = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        try codesignAdHoc(bundle)
+        var code: SecStaticCode?
+        XCTAssertEqual(SecStaticCodeCreateWithPath(bundle as CFURL, [], &code), errSecSuccess)
+        XCTAssertNil(UpdateSignature.signingIdentity(of: try XCTUnwrap(code)), "ad hoc : pas d'équipe")
+        XCTAssertThrowsError(try UpdateSignature.verify(bundleAt: bundle, expected: alphaNote)) { error in
+            guard case .rejected = error as? UpdateSignature.Failure else { return XCTFail("\(error)") }
+        }
+    }
+
+    func testUnsignedBundleIsRefused() throws {
+        let bundle = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        XCTAssertThrowsError(try UpdateSignature.verify(bundleAt: bundle, expected: alphaNote))
+    }
+
+    /// Signature Apple valide, bon identifiant, mais pas l'équipe attendue.
+    func testWrongTeamIsRefused() throws {
+        let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: calculator.path))
+        let expected = try XCTUnwrap(UpdateSigningIdentity(bundleIdentifier: "com.apple.calculator", teamIdentifier: "58NDAKGRPT"))
+        XCTAssertThrowsError(try UpdateSignature.verify(bundleAt: calculator, expected: expected)) { error in
+            XCTAssertEqual(error as? UpdateSignature.Failure, .rejected(errSecCSReqFailed))
+        }
+    }
+
+    /// Chemin positif sur une vraie app Developer ID notarisée (agrafée) de
+    /// /Applications : acceptée avec son équipe, refusée avec une autre.
+    /// Sans une telle app sur la machine, le test est sauté.
+    func testDeveloperIDNotarizedBundleIsAcceptedOnlyForItsOwnTeam() throws {
+        let fm = FileManager.default
+        let apps = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Applications"), includingPropertiesForKeys: nil)) ?? []
+        let stapledSmallApps = apps
+            .filter { $0.pathExtension == "app" && fm.fileExists(atPath: $0.appendingPathComponent("Contents/CodeResources").path) }
+            .compactMap { app -> (URL, Int)? in
+                guard let walker = fm.enumerator(atPath: app.path) else { return nil }
+                var count = 0
+                while walker.nextObject() != nil { count += 1; if count > 400 { return nil } }
+                return (app, count)
+            }
+            .sorted { $0.1 < $1.1 }
+        for (app, _) in stapledSmallApps {
+            var code: SecStaticCode?
+            guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+                  let identity = UpdateSignature.signingIdentity(of: code),
+                  (try? UpdateSignature.verify(bundleAt: app, expected: identity)) != nil else { continue }
+            let otherTeam = try XCTUnwrap(UpdateSigningIdentity(
+                bundleIdentifier: identity.bundleIdentifier,
+                teamIdentifier: identity.teamIdentifier == "58NDAKGRPT" ? "ZZZZZZZZZZ" : "58NDAKGRPT"))
+            XCTAssertThrowsError(try UpdateSignature.verify(bundleAt: app, expected: otherTeam), app.lastPathComponent)
+            return
+        }
+        throw XCTSkip("Aucune app Developer ID notarisée et agrafée dans /Applications.")
+    }
+
+    func testHelperScriptIsValidBashAndTakesEverythingAsArguments() throws {
+        let script = UpdateManager.helperScript
+        XCTAssertFalse(script.contains("xattr"), "la quarantaine n'est plus retirée")
+        XCTAssertFalse(script.contains("/tmp/"))
+        XCTAssertTrue(script.contains(#"pid="$1"; dest="$2"; new="$3"; log="$4"; requirement="$5""#))
+        let file = try temporaryDirectory().appendingPathComponent("helper.sh")
+        try script.write(to: file, atomically: true, encoding: .utf8)
+        let check = Process()
+        check.executableURL = URL(fileURLWithPath: "/bin/bash")
+        check.arguments = ["-n", file.path]
+        try check.run()
+        check.waitUntilExit()
+        XCTAssertEqual(check.terminationStatus, 0)
+    }
+
+    // MARK: - Aides
+
+    private func temporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("alphanote-update-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    /// AlphaNote.app minimal (Info.plist + un exécutable Mach-O), non signé.
+    private func makeBundle(identifier: String) throws -> URL {
+        let app = try temporaryDirectory().appendingPathComponent("AlphaNote.app", isDirectory: true)
+        let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": identifier, "CFBundleExecutable": "AlphaNote",
+            "CFBundleName": "AlphaNote", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "9.9.9"
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let executable = macOS.appendingPathComponent("AlphaNote")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--remove-signature", executable.path]
+        try process.run()
+        process.waitUntilExit()
+        return app
+    }
+
+    /// Signature ad hoc (« - ») : aucune clé, aucun trousseau.
+    private func codesignAdHoc(_ bundle: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--force", "--sign", "-", bundle.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
 }
