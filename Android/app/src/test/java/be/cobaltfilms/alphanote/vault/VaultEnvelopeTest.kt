@@ -44,6 +44,22 @@ class VaultEnvelopeTest {
         assertNull(VaultEnvelope.parse("vaul: A\n${VaultEnvelope.PREFIX}x.600000.y"))
     }
 
+    /** Mêmes bornes que VaultTests.swift : 100 000…5 000 000, sinon enveloppe refusée. */
+    @Test
+    fun iterationCountOutsideBoundsIsRejected() {
+        val sealed = VaultEnvelope.seal("vault: A\nsecret", key, salt)
+        val standard = "." + VaultEnvelope.ITERATIONS + "."
+        assertTrue(VaultEnvelope.isSealed(sealed))
+        for (iterations in listOf("99999", "5000001", "2147483647", "4294967297", "99999999999999999999", "-600000", "0")) {
+            val forged = sealed.replace(standard, ".$iterations.")
+            assertFalse(forged == sealed)
+            assertNull(iterations, VaultEnvelope.parse(forged))
+        }
+        for (iterations in listOf(100_000, 5_000_000)) {
+            assertEquals(iterations, VaultEnvelope.parse(sealed.replace(standard, ".$iterations."))?.iterations)
+        }
+    }
+
     companion object {
         const val KNOWN_VECTOR = "vault: Test\nANVAULT1.AQIDBAUGBwgJCgsMDQ4PEA.600000.oKCgoKCgoKCgoKCgcVqJJRyNtY6SrGhcHrIrn-vtCtYcRbzau0G83lB4PPgOyZc"
     }
