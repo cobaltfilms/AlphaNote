@@ -56,7 +56,11 @@ object VaultKeyring {
         val secure = SecurePasswordStore(context, slot = "vault_master")
         store = object : PasswordHolder {
             override fun read() = secure.readPassword()
-            override fun save(password: String) = secure.savePassword(password)
+            override fun save(password: String) {
+                // Jamais en clair : si le Keystore refuse, le coffre reste ouvert
+                // pour la session et le mot de passe sera redemandé au prochain lancement.
+                secure.savePassword(password)
+            }
             override fun clear() = secure.clearPassword()
         }
         prefs = context.applicationContext.getSharedPreferences("alphanote_vault", Context.MODE_PRIVATE)

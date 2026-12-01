@@ -20,6 +20,7 @@ struct RemoteTextFile {
 
 enum NextcloudClientError: LocalizedError {
     case invalidServerURL
+    case insecureServerURL
     case unauthorized
     case forbidden
     case httpStatus(Int)
@@ -30,6 +31,8 @@ enum NextcloudClientError: LocalizedError {
         switch self {
         case .invalidServerURL:
             return "Invalid server URL."
+        case .insecureServerURL:
+            return "Nextcloud doit être en https:// : en http://, le mot de passe d'application et les notes circuleraient en clair."
         case .unauthorized:
             return "Invalid Nextcloud credentials (401)."
         case .forbidden:
@@ -58,10 +61,31 @@ final class NextcloudWebDAVClient {
     /// une durée totale bien plus longue (une note vocale peut peser lourd).
     private let transferSession: URLSession
 
+    /// Adresse que `init` refusera parce qu'elle est en http:// hors boucle
+    /// locale (pour l'afficher dans les réglages avant même un essai).
+    static func refusesCleartext(_ serverURL: String) -> Bool {
+        guard let url = URL(string: serverURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "http" else { return false }
+        return !isLoopback(host: url.host)
+    }
+
+    /// `localhost`, 127.0.0.0/8 ou ::1.
+    static func isLoopback(host: String?) -> Bool {
+        guard let host = host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else { return false }
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.first == "127" && parts.allSatisfy { UInt8($0) != nil }
+    }
+
     init(serverURL: String, username: String, password: String) throws {
         guard let baseURL = URL(string: serverURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-              baseURL.scheme?.hasPrefix("http") == true else {
+              let scheme = baseURL.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             throw NextcloudClientError.invalidServerURL
+        }
+        // Identifiants (Basic) et notes ne circulent jamais en clair : http://
+        // seulement vers la boucle locale (serveur de test sur ce Mac).
+        guard scheme == "https" || Self.isLoopback(host: baseURL.host) else {
+            throw NextcloudClientError.insecureServerURL
         }
 
         self.username = username

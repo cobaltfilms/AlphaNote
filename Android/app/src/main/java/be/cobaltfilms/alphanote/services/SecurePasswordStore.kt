@@ -10,8 +10,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stockage de mot de passe avec fallback robuste.
- * Essaye Android Keystore (AES/GCM), si ça échoue utilise SharedPreferences en clair avec warning.
+ * Mot de passe chiffré (AES-GCM) par une clé de l'Android Keystore, jamais en
+ * clair. Si le Keystore refuse, rien n'est enregistré : [savePassword] rend
+ * false et l'utilisateur ressaisit le mot de passe. Une copie en clair laissée
+ * par une ancienne version (≤ 0.6.2, « fallback ») est chiffrée à la première
+ * lecture si le Keystore répond, puis effacée dans tous les cas.
  */
 class SecurePasswordStore(context: Context, slot: String? = null) {
     private val appContext = context.applicationContext
@@ -21,7 +24,6 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
     private val ivKey = slot?.let { "${it}_password_iv" } ?: IV_KEY
     private val keyAlias = slot?.let { "AlphaNote${it.replaceFirstChar { c -> c.uppercase() }}PasswordKey" } ?: KEY_ALIAS
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private var keystoreFailed = false
 
     companion object {
         private const val TAG = "SecurePasswordStore"
@@ -33,41 +35,39 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
+        /** Drapeau des anciennes versions, qui passaient alors en clair. */
+        private const val LEGACY_KEYSTORE_FAILED = "keystore_failed"
     }
 
-    init {
-        keystoreFailed = prefs.getBoolean("keystore_failed", false)
-    }
-
-    fun savePassword(password: String) {
+    /** true si le mot de passe est chiffré et enregistré ; false sinon, et rien n'est écrit. */
+    fun savePassword(password: String): Boolean {
         if (password.isBlank()) {
             clearPassword()
-            return
+            return true
         }
-
-        if (!keystoreFailed) {
-            try {
-                saveWithKeystore(password)
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "Keystore failed, falling back to plain storage", e)
-                keystoreFailed = true
-                prefs.edit().putBoolean("keystore_failed", true).apply()
-            }
+        return try {
+            saveWithKeystore(password)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore indisponible : mot de passe non enregistré (jamais en clair)", e)
+            false
         }
-
-        saveFallback(password)
     }
 
     fun readPassword(): String? {
-        if (!keystoreFailed) {
-            try {
-                return readWithKeystore()
-            } catch (e: Exception) {
-                Log.w(TAG, "Keystore read failed, trying fallback", e)
-            }
+        val legacy = prefs.getString(fallbackKey, null)
+        if (legacy != null) {
+            // commit (synchrone) : la copie en clair doit avoir quitté le disque.
+            prefs.edit().remove(fallbackKey).remove(LEGACY_KEYSTORE_FAILED).commit()
+            if (legacy.isNotBlank()) savePassword(legacy)
+            return legacy.ifBlank { null }
         }
-        return readFallback()
+        return try {
+            readWithKeystore()
+        } catch (e: Exception) {
+            Log.w(TAG, "Keystore read failed", e)
+            null
+        }
     }
 
     fun clearPassword() {
@@ -75,11 +75,9 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
             .remove(ivKey)
             .remove(passwordKey)
             .remove(fallbackKey)
-            .remove("keystore_failed")
+            .remove(LEGACY_KEYSTORE_FAILED)
             .apply()
     }
-
-    fun isUsingFallback(): Boolean = keystoreFailed
 
     private fun saveWithKeystore(password: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -100,18 +98,6 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(encrypted), Charsets.UTF_8)
-    }
-
-    private fun saveFallback(password: String) {
-        prefs.edit()
-            .putString(fallbackKey, password)
-            .remove(ivKey)
-            .remove(passwordKey)
-            .apply()
-    }
-
-    private fun readFallback(): String? {
-        return prefs.getString(fallbackKey, null)
     }
 
     @Suppress("DEPRECATION")

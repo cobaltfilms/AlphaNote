@@ -1,7 +1,9 @@
 package be.cobaltfilms.alphanote.ai
 
+import be.cobaltfilms.alphanote.services.CleartextPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,10 +61,17 @@ class JEVHttpError(val status: Int) : Exception("HTTP $status") {
         else "${serveur.replaceFirstChar { it.uppercase() }} a répondu $status."
 }
 
+/** Serveur JEV en http:// hors réseau local : refusé avant tout envoi (CleartextPolicy). */
+class JEVCleartextRefused : Exception(CleartextPolicy.JEV_HTTP_REFUSED)
+
 object OkHttpJEVTransport : JEVTransport {
     private val json = "application/json; charset=utf-8".toMediaType()
 
     override suspend fun post(url: String, body: String, delaiMs: Int, headers: Map<String, String>): String = withContext(Dispatchers.IO) {
+        // La demande et le jeton Cloudflare Access ne partent jamais en clair
+        // vers Internet : http:// seulement sur le réseau local ou Tailscale.
+        val target = url.toHttpUrlOrNull() ?: throw IllegalArgumentException("URL JEV invalide")
+        if (!target.isHttps && !CleartextPolicy.isLocalNetwork(target.host)) throw JEVCleartextRefused()
         val client = OkHttpClient.Builder()
             .connectTimeout(delaiMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(delaiMs.toLong(), TimeUnit.MILLISECONDS)
@@ -125,6 +134,8 @@ object JEVClient {
             }
         } catch (error: JEVHttpError) {
             JEVOutcome.Erreur(error.message("le serveur de décision"))
+        } catch (_: JEVCleartextRefused) {
+            JEVOutcome.Erreur(CleartextPolicy.JEV_HTTP_REFUSED)
         } catch (_: Exception) {
             JEVOutcome.Erreur("Le serveur de décision n'a pas répondu.")
         }
