@@ -31,7 +31,7 @@ struct AISettingsView: View {
             } header: {
                 Text("Moteurs en service")
             } footer: {
-                HelpNote("Seule la phrase de la demande quitte l'appareil, et seulement vers un serveur JEV si vous en utilisez un : jamais le contenu des notes. La recherche reste locale.")
+                HelpNote("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale d'Apple. La recherche reste locale.")
             }
 
             Section {

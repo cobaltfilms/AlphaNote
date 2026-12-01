@@ -158,8 +158,9 @@ transcrit en même temps.
   cherchable, synchronisé). L'enregistrement s'écoute dans la barre sous
   l'éditeur ; le supprimer laisse le texte.
 - La transcription utilise la reconnaissance vocale du système, sur l'appareil
-  quand la langue le permet. Si elle est refusée ou indisponible, l'audio est
-  gardé quand même et le bandeau dit pourquoi le texte manque.
+  quand la langue le permet, sinon par les serveurs d'Apple (ou de Google sur
+  Android). Si elle est refusée ou indisponible, l'audio est gardé quand même
+  et le bandeau dit pourquoi le texte manque.
 - Avec la synchronisation Nextcloud, le fichier audio suit la note (comme les
   images) : il s'écoute sur tes autres appareils après leur synchro. Tant qu'il
   n'est pas arrivé, la barre indique « Enregistrée sur un autre appareil ».
@@ -322,10 +323,36 @@ locale (embeddings hash-64, aucun réseau).
 
 ## 10. Confidentialité
 
-- Local-first. Réseau uniquement pour : Nextcloud (si activé), taux de change en
-  mode math (Frankfurter / open.er-api), serveur JEV (si activé), appcast (si configuré).
-- L'IA ne reçoit que la phrase de la demande, jamais le contenu des notes.
-- La recherche sémantique est entièrement locale.
+Les notes vivent dans la base locale. Voici **tout** ce qui quitte l'appareil,
+et quand. Pas de statistiques d'usage, pas de rapport de plantage, pas de
+publicité.
+
+- **Synchronisation Nextcloud** (si activée) : toutes les notes (un JSON par
+  note), les images et les notes vocales, vers votre serveur Nextcloud, en
+  HTTPS uniquement. Les notes sécurisées n'y partent que chiffrées.
+- **Synchronisation Wi-Fi directe** (si activée et appairée) : le texte des
+  notes entre le Mac et le téléphone, sur le réseau local, aujourd'hui en HTTP
+  **non chiffré** (jeton d'appairage compris) : à n'activer que sur un réseau
+  de confiance.
+- **Dictée** (`⌘K`, barre de commande) : le son passe par la reconnaissance
+  vocale du système, qui **peut l'envoyer aux serveurs d'Apple** (Mac, iPhone)
+  **ou de Google** (Android). Les **notes vocales** sont transcrites sur
+  l'appareil quand la langue le permet, sinon de la même façon.
+- **Serveur JEV** (si activé, votre serveur) : la phrase de chaque demande
+  `⌘K` ; en mode math, la phrase d'une formule à rédiger. **Ranger avec JEV**
+  (à votre demande, après une fenêtre qui dit combien de notes et vers quel
+  serveur) : le titre et les 700 premiers caractères de chaque note sans
+  thème. Les notes sécurisées ne partent jamais.
+- **Lien de recette** (mode list) : la page est téléchargée depuis son site,
+  qui voit alors votre adresse IP.
+- **Taux de change** (mode math, devises) : le code de la devise, vers
+  Frankfurter puis open.er-api.com en repli ; aucun contenu de note.
+- **Mises à jour** : au lancement et à la demande, lecture de `appcast.json`
+  sur GitHub (raw.githubusercontent.com), puis téléchargement de la version
+  depuis github.com si vous l'acceptez. GitHub voit votre adresse IP.
+- Restent sur l'appareil : la recherche (sémantique comprise), le classement
+  des demandes par le modèle local, les rayons proposés, la rédaction de
+  formules par Apple Intelligence.
 
 ## 11. Support
 

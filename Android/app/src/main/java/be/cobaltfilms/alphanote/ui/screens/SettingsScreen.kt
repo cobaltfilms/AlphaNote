@@ -291,7 +291,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         else -> "Il faut un serveur JEV : le téléphone n'a pas de modèle capable de rédiger."
                     }
                 )
-                Text("Seule la phrase de la demande quitte le téléphone, et seulement vers un serveur JEV si vous en utilisez un : jamais le contenu des notes.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                Text("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale du téléphone (Google, éventuellement en ligne).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
 
             if (page == "ia") SettingsCard("Rédaction des formules") {
