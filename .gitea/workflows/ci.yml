@@ -4,32 +4,30 @@
 # pas dans un conteneur Linux.
 #
 # Sécurité : en mode hôte, le job s'exécute sans isolation sur le Mac du
-# runner. Le code d'une Pull Request venue d'un fork n'y tourne donc JAMAIS :
-# seuls les commits sur main, les PR dont la branche est dans ce dépôt (leurs
-# auteurs ont déjà le droit d'y écrire) et le lancement manuel déclenchent le
-# job. Une PR externe se relit, puis sa branche est poussée dans le dépôt
-# pour être testée. Le runner ne doit pas avoir accès aux clés de signature,
-# à `gh` ni à ~/.alphanote : voir docs/CI.md.
+# runner. Il ne se déclenche donc QUE sur un push dans ce dépôt (toute
+# branche) ou à la main : seul du code poussé par quelqu'un qui a le droit
+# d'écrire ici y tourne. Pas de déclencheur `pull_request` : ce workflow
+# serait alors lu depuis la branche de la PR, et un fork pourrait le réécrire
+# (retirer toute garde) et exécuter son code sur le Mac. Une PR externe se
+# relit, puis sa branche est poussée dans le dépôt pour être testée ; le
+# statut du commit s'affiche alors sur la PR. Le runner ne doit pas avoir
+# accès aux clés de signature, à `gh` ni à ~/.alphanote : voir docs/CI.md.
 name: CI
 
 on:
-  pull_request:
   push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   verifier:
     name: Build et tests (macOS)
-    # Fork : head.repo est un autre dépôt (ou absent) → job sauté.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos
     steps:
       - uses: actions/checkout@v4

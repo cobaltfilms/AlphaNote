@@ -1,11 +1,11 @@
 # CI d'AlphaNote (Gitea Actions)
 
-La CI est calquée sur celle de cockpit : chaque **commit sur `main`**, chaque
-**Pull Request dont la branche est dans ce dépôt** et le lancement manuel
-déclenchent `.gitea/workflows/ci.yml`, qui lance `swift build` puis
-`swift test`. Le code d'une PR venue d'un **fork** n'est jamais exécuté (voir
-« Note sécurité ») : on la relit, puis on pousse sa branche dans le dépôt pour
-la tester.
+La CI est calquée sur celle de cockpit : chaque **push dans ce dépôt** (toute
+branche) et le lancement manuel déclenchent `.gitea/workflows/ci.yml`, qui
+lance `swift build` puis `swift test`. Il n'y a **pas** de déclencheur
+`pull_request` : le code d'une PR venue d'un **fork** n'est jamais exécuté
+(voir « Note sécurité »). On la relit, puis on pousse sa branche dans le dépôt
+pour la tester ; le statut du commit apparaît alors sur la PR.
 
 ## Pourquoi un runner macOS
 
@@ -64,8 +64,8 @@ re-enregistrer : `./act_runner daemon --labels macos:host`.
 ## 5. Vérifier
 
 **AlphaNote → Actions → Runners** : le runner `alphanote-mac` doit apparaître
-**en ligne**. Pousser une branche et ouvrir une PR : le job *Build et tests
-(macOS)* s'exécute dessus.
+**en ligne**. Pousser une branche : le job *Build et tests (macOS)* s'exécute
+dessus, et son statut s'affiche sur la PR qui part de cette branche.
 
 ## 6. (Optionnel) Bloquer la fusion tant que la CI est rouge
 
@@ -79,9 +79,10 @@ Le mode hôte exécute les jobs **sans isolation** sur le Mac, avec les droits d
 compte qui lance `act_runner`. Le dépôt est public : n'importe qui peut ouvrir
 une PR. D'où trois règles :
 
-1. **Pas de code de fork** : le job est sauté pour une PR dont la branche vient
-   d'un autre dépôt (`if:` du workflow). Ne pas retirer cette condition ; ne
-   jamais utiliser `pull_request_target`.
+1. **Pas de code de fork** : le workflow ne se déclenche que sur `push` (et à
+   la main). Ne jamais ajouter `pull_request` ni `pull_request_target` : pour
+   une PR, Gitea lit le workflow dans la branche de la PR, qu'un fork peut
+   modifier à volonté (une condition `if:` n'y protège de rien).
 2. **Runner sans secrets** : ne pas lancer `act_runner` depuis la session qui
    signe et publie. Créer un compte macOS dédié (ex. `ci`, standard, sans
    trousseau de signature) ou une autre machine : pas d'identité Developer ID,
@@ -89,7 +90,7 @@ une PR. D'où trois règles :
    pas de `~/.alphanote` (clés Android). Une PR qui passerait quand même ne
    trouverait rien à voler.
 3. Côté Gitea, protéger `main` (pas de push direct sans revue) et activer la
-   2FA des comptes qui peuvent écrire : une branche du dépôt peut lancer la CI.
+   2FA des comptes qui peuvent écrire : tout push dans le dépôt lance la CI.
 
 `Package.resolved` est versionné : la CI et les releases construisent les
 mêmes versions de GRDB et swift-collections ; une mise à jour de dépendance est
