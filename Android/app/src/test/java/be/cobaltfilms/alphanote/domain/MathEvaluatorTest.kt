@@ -33,4 +33,20 @@ class MathEvaluatorTest {
     @Test fun unknownWordsAreIgnored() = assertEquals(8.0, eval("5 pommes + 3"), 1e-9)
     @Test fun unknownFunctionFails() = assertNull(evaluator.evaluate("foo(3)"))
     @Test fun divisionByZeroFails() = assertNull(evaluator.evaluate("1/0"))
+
+    /** Imbrication bornée à 64 : 20 000 « ( » faisaient planter l'app (StackOverflowError). */
+    @Test fun nestingDepthIsBoundedInsteadOfCrashing() {
+        fun nested(n: Int, open: String = "(") = open.repeat(n) + "1" + ")".repeat(n)
+        val max = MathEvaluator.MAX_DEPTH
+        assertEquals(1.0, eval(nested(max)), 1e-9)
+        assertNull(evaluator.evaluate(nested(max + 1)))
+        assertNull(evaluator.evaluate(nested(20_000)))
+        assertNull(evaluator.evaluate(nested(20_000, "sqrt(")))
+        assertEquals(1.0, eval("-".repeat(max) + "1"), 1e-9)
+        assertNull(evaluator.evaluate("-".repeat(20_000) + "1"))
+        assertNull(evaluator.evaluate("1^".repeat(20_000) + "1"))
+        assertEquals(1.0, eval("1^".repeat(max) + "1"), 1e-9)
+        // Long mais plat : pas concerné par la borne.
+        assertEquals(500.0, eval(List(500) { "(1)" }.joinToString("+")), 1e-9)
+    }
 }
