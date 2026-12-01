@@ -84,9 +84,10 @@ class OkHttpLanTransport(
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
-        // Jamais de redirection : la requête ne part que vers l'adresse trouvée sur le Wi-Fi.
+        // Jamais de redirection ni de proxy : la requête ne part que vers l'adresse trouvée sur le Wi-Fi.
         .followRedirects(false)
         .followSslRedirects(false)
+        .proxy(java.net.Proxy.NO_PROXY)
         .build()
 ) : LanTransport {
     override suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse =
@@ -640,7 +641,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         } catch (error: LanAuthenticationException) {
             State.Failed("Une réponse du Mac a été modifiée en route ou ne vient pas de lui : synchro interrompue, rien d'autre n'a été envoyé.")
         } catch (error: LanSyncException) {
-            if (error.status == 401) State.Failed("Le Mac ne reconnaît plus ce téléphone : oubliez-le ici, puis appairez de nouveau.")
+            if (error.status == 401) State.Failed("Le Mac, ou un appareil qui répond à sa place, refuse ce téléphone. Si vous l'avez retiré dans les réglages du Mac, oubliez-le ici puis appairez de nouveau ; sinon, réessayez sur votre Wi-Fi habituel.")
             else State.Failed("Le Mac a répondu par une erreur (${error.status}).")
         } catch (error: IOException) {
             State.Failed("Mac injoignable sur le réseau.")
@@ -703,7 +704,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
 
         fun failure(): State = when {
             !found -> State.NotFound
-            unpaired -> State.Failed("Le Mac ne reconnaît plus ce téléphone : oubliez-le ici, puis appairez de nouveau.")
+            unpaired -> State.Failed("Le Mac, ou un appareil qui répond à sa place, refuse ce téléphone. Si vous l'avez retiré dans les réglages du Mac, oubliez-le ici puis appairez de nouveau ; sinon, réessayez sur votre Wi-Fi habituel.")
             outdated -> State.Failed("Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour, puis appairez de nouveau.")
             impostor -> State.Failed("Un appareil se présente comme votre Mac sans en avoir la clé : rien ne lui a été envoyé. Vérifiez sur quel Wi-Fi vous êtes.")
             else -> State.Failed("Mac injoignable sur le réseau.")

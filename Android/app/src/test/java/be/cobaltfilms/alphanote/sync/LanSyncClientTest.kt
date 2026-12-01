@@ -273,6 +273,48 @@ class LanSyncClientTest {
         assertThrows(LanAuthenticationException::class.java) { runBlocking { LanSyncClient(garbage).pair(peer, code, deviceId, "Pixel") } }
     }
 
+    /**
+     * Les réponses viennent d'un appareil non authentifié : quoi qu'il envoie,
+     * le téléphone les refuse proprement (jamais une autre exception, jamais
+     * un appairage ou une session acceptés).
+     */
+    @Test fun garbageAnswersAreRefusedCleanly() {
+        val mac = FakeMac().apply { activeCode = code }
+        var pairAnswer = ByteArray(0)
+        var sessionAnswer = ByteArray(0)
+        val recorder = Tampering(mac) { path, response ->
+            if (path == "/v2/pair") pairAnswer = response.body
+            if (path == "/v2/session") sessionAnswer = response.body
+            response
+        }
+        val paired = runBlocking {
+            LanSyncClient(recorder).pair(peer, code, deviceId, "Pixel").also { LanSyncClient(recorder).channel(peer, deviceId, it.pairKey).open() }
+        }
+        val random = java.util.Random(20261201) // mêmes cas à chaque exécution
+        fun mutate(seed: ByteArray): ByteArray = when (random.nextInt(5)) {
+            0 -> flip(seed, random.nextInt(seed.size))
+            1 -> seed.copyOf(random.nextInt(seed.size + 1))
+            2 -> ByteArray(random.nextInt(200)).also(random::nextBytes)
+            3 -> seed + seed
+            else -> String(seed).replace(Regex("[A-Za-z0-9+/]{8}"), "AAAAAAAA").toByteArray()
+        }
+        // Une demande neuve : même la vraie réponse d'avant, intacte, ne lui répond pas.
+        // (Une seule demande d'appairage pour tout le test : l'étirement du code est lent.)
+        val pairRequest = LanHandshake.pairRequest(code, deviceId, "Pixel")
+        val sessionRequest = LanHandshake.sessionRequest(deviceId, paired.pairKey)
+        assertThrows(LanAuthenticationException::class.java) { LanHandshake.completePairing(pairRequest, String(pairAnswer)) }
+        assertThrows(LanAuthenticationException::class.java) { LanHandshake.completeSession(sessionRequest, paired.pairKey, String(sessionAnswer)) }
+        repeat(600) {
+            assertThrows(LanAuthenticationException::class.java) { LanHandshake.completePairing(pairRequest, String(mutate(pairAnswer))) }
+            assertThrows(LanAuthenticationException::class.java) { LanHandshake.completeSession(sessionRequest, paired.pairKey, String(mutate(sessionAnswer))) }
+        }
+        val session = LanSession(ByteArray(16) { 7 }, LanSessionKeys(ByteArray(32) { 1 }, ByteArray(32) { 2 }, ByteArray(32) { 3 }))
+        val (counter, _) = session.seal("GET", "/notes", ByteArray(0))
+        repeat(600) {
+            assertThrows(LanAuthenticationException::class.java) { session.open(counter, ByteArray(random.nextInt(120)).also(random::nextBytes)) }
+        }
+    }
+
     @Test fun deviceNameIsMadeAcceptable() {
         assertEquals("Pixel 9", LanHandshake.deviceName("  Pixel\u0007 9\n"))
         assertEquals("Téléphone", LanHandshake.deviceName(null))

@@ -222,6 +222,9 @@ Déclenchement : 3 s après une modification, au retour de l'app au premier plan
   l'appareil photo et une bibliothèque de lecture côté Android ; le protocole
   n'y changerait rien (le QR porterait le même code).
 - **Un seul Mac par téléphone** : l'appairage garde le dernier Mac.
+- **Même sous-réseau** : le Mac n'accepte que les connexions du lien local. Un
+  téléphone sur un autre réseau routé vers le Mac (VLAN séparé, VPN) n'est pas
+  servi, même s'il voit l'annonce Bonjour.
 - **Les pièces jointes ne passent pas par le Wi-Fi** (Nextcloud seulement).
 - **Pas de synchro à l'initiative du Mac** : le téléphone tire et pousse. Si le
   téléphone est éteint, rien ne part.

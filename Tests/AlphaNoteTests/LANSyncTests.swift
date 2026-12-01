@@ -230,6 +230,62 @@ final class LANSyncTests: XCTestCase {
         XCTAssertEqual(LANHTTP.parse(Data(sealedTooBig.utf8)), .tooLarge)
     }
 
+    /// Tout ce qui précède l'authentification est joignable par n'importe quel
+    /// appareil du Wi-Fi : des octets quelconques ne doivent jamais faire
+    /// tomber l'app (un piège Swift arrêterait ce test), ni être acceptés.
+    func testParserAndRouterSurviveGarbage() throws {
+        let phone = try pairedPhone()
+        let session = try phone.openSession(with: handle)
+        let sid = LANCrypto.hex(session.id)
+        let genuine = try LANTestPhone.sealedRequest(session, counter: 1, method: "GET", path: "/notes")
+        let pairBody = try JSONSerialization.data(withJSONObject: phone.pairBody(code: "0000000000000000", key: .init(), nonce: LANCrypto.randomBytes(16)))
+        let seeds: [Data] = [
+            Data("POST /v2/pair HTTP/1.1\r\nContent-Length: \(pairBody.count)\r\n\r\n".utf8) + pairBody,
+            Data("POST /v2/session HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: \(pairBody.count)\r\n\r\n".utf8) + pairBody,
+            Data("POST \(genuine.path) HTTP/1.1\r\nContent-Length: \(genuine.body.count)\r\n\r\n".utf8) + genuine.body,
+            Data("GET /v2/info HTTP/1.1\r\nHost: mac.local\r\n\r\n".utf8),
+            Data("PUT /v1/notes/../../x HTTP/1.1\r\nAuthorization: Bearer abc\r\nContent-Length: 2\r\n\r\n{}".utf8)
+        ]
+        // Générateur déterministe (SplitMix64) : mêmes cas à chaque exécution.
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+
+        var accepted = 0
+        for round in 0..<4000 {
+            var bytes = seeds[round % seeds.count]
+            switch next() % 6 {
+            case 0: // octets retournés
+                for _ in 0..<(1 + next() % 4) where !bytes.isEmpty { bytes[Int(next() % UInt64(bytes.count))] ^= UInt8(truncatingIfNeeded: next() | 1) }
+            case 1: // tronquée
+                bytes = bytes.prefix(Int(next() % UInt64(bytes.count + 1)))
+            case 2: // octets insérés
+                let at = Int(next() % UInt64(bytes.count + 1))
+                bytes.insert(contentsOf: (0..<Int(next() % 9)).map { _ in UInt8(truncatingIfNeeded: next()) }, at: at)
+            case 3: // bruit pur
+                bytes = Data((0..<Int(next() % 300)).map { _ in UInt8(truncatingIfNeeded: next()) })
+            case 4: // tranche aux indices décalés
+                bytes = (Data([0x47, 0x45]) + bytes).dropFirst(2)
+            default: // doublée
+                bytes += bytes
+            }
+            guard case let .complete(request) = LANHTTP.parse(bytes) else { continue }
+            let response = handle(request)
+            XCTAssertNotEqual(response.status, 500)
+            if response.status == 200, request.path != "/v2/info" { accepted += 1 }
+        }
+        // Seule la requête authentique (rejouée telle quelle ou doublée) est jamais acceptée, une fois.
+        XCTAssertLessThanOrEqual(accepted, 1)
+        XCTAssertEqual(pairing.pairedDevices.count, 1)
+        XCTAssertTrue(store.notes.isEmpty)
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/call/\(sid)/2", try LANTestPhone.sealedRequest(session, counter: 2, method: "GET", path: "/notes").body)).status, 200)
+    }
+
     // MARK: Code d'appairage
 
     func testPairingCodeEncodingAndNormalization() {
