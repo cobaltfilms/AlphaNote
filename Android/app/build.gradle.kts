@@ -9,6 +9,25 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Signature de release : clé « release » d'AlphaNote décrite par
+// ~/.alphanote/keystore.properties (hors dépôt) ou ALPHANOTE_KEYSTORE_PROPS.
+// Jamais la clé de debug : sans clé de release valable, toute tâche qui
+// produit ou installe un APK/AAB de release échoue (docs/ANDROID-SIGNING.md).
+val keystorePropsFile = file(System.getenv("ALPHANOTE_KEYSTORE_PROPS") ?: "${System.getProperty("user.home")}/.alphanote/keystore.properties")
+val keystoreProps = Properties().apply { if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) } }
+val releaseStoreFile = keystoreProps.getProperty("storeFile")?.let { file(it) }
+val releaseKeyProblem: String? = when {
+    !keystorePropsFile.exists() -> "aucun fichier $keystorePropsFile"
+    releaseStoreFile == null -> "storeFile absent de $keystorePropsFile"
+    !releaseStoreFile.isFile -> "keystore introuvable : $releaseStoreFile"
+    releaseStoreFile.name == "debug.keystore" || keystoreProps.getProperty("keyAlias") == "androiddebugkey" ->
+        "$keystorePropsFile désigne la clé de debug Android ; une release exige la clé de release d'AlphaNote"
+    listOf("storePassword", "keyAlias", "keyPassword").any { keystoreProps.getProperty(it).isNullOrBlank() } ->
+        "storePassword, keyAlias ou keyPassword manquant dans $keystorePropsFile"
+    else -> null
+}
+val hasReleaseKey = releaseKeyProblem == null
+
 android {
     namespace = "be.cobaltfilms.alphanote"
     compileSdk = 34
@@ -26,13 +45,6 @@ android {
             useSupportLibrary = true
         }
     }
-
-    // Signature de release : ~/.alphanote/keystore.properties (hors dépôt), ou la
-    // variable ALPHANOTE_KEYSTORE_PROPS. Sans fichier, la release est signée en
-    // debug (installable, mais les mises à jour in-app exigent une clé stable).
-    val keystorePropsFile = file(System.getenv("ALPHANOTE_KEYSTORE_PROPS") ?: "${System.getProperty("user.home")}/.alphanote/keystore.properties")
-    val keystoreProps = Properties().apply { if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) } }
-    val hasReleaseKey = keystoreProps.getProperty("storeFile") != null
 
     signingConfigs {
         if (hasReleaseKey) {
@@ -52,7 +64,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            // Pas de repli sur la clé de debug : sans clé de release, la tâche
+            // échoue avant l'emballage (voir gradle.taskGraph.whenReady plus bas).
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else null
         }
         debug {
             isMinifyEnabled = false
@@ -90,6 +104,24 @@ android {
         unitTests {
             isIncludeAndroidResources = false
         }
+    }
+}
+
+// Un APK/AAB de release n'est produit, signé ou installé qu'avec la clé de
+// release : jamais de repli silencieux sur la clé de debug, jamais d'APK non
+// signé pris pour une release. Les tests (testReleaseUnitTest, lint) passent.
+gradle.taskGraph.whenReady {
+    val problem = releaseKeyProblem ?: return@whenReady
+    val packaging = setOf(
+        "assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle",
+        "packageReleaseUniversalApk", "signReleaseBundle", "installRelease"
+    )
+    val wanted = allTasks.filter { it.project == project && it.name in packaging }.map { it.name }
+    if (wanted.isNotEmpty()) {
+        throw GradleException(
+            "Release Android refusée (${wanted.joinToString()}) : $problem. " +
+                "Voir docs/ANDROID-SIGNING.md."
+        )
     }
 }
 

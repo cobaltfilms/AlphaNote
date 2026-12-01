@@ -25,6 +25,12 @@ object VaultEnvelope {
     const val KEYWORD = "vault"
     const val PREFIX = "ANVAULT1."
     const val ITERATIONS = 600_000
+    /**
+     * Itérations acceptées dans une enveloppe reçue. Le nombre voyage dans la
+     * note synchronisée : sans borne, une note forgée figeait le téléphone
+     * (PBKDF2 à deux milliards de tours). Même plage que VaultEnvelope.swift.
+     */
+    val ITERATION_RANGE = 100_000..5_000_000
     const val SALT_LENGTH = 16
     private val ASSOCIATED_DATA = "alphanote-vault-v1".toByteArray()
     private val random = SecureRandom()
@@ -48,11 +54,13 @@ object VaultEnvelope {
         val salt = decode(parts[0]) ?: return null
         val iterations = parts[1].toIntOrNull() ?: return null
         val sealed = decode(parts[2]) ?: return null
-        if (salt.size != SALT_LENGTH || iterations < 100_000 || sealed.size < 12 + 16) return null
+        if (salt.size != SALT_LENGTH || iterations !in ITERATION_RANGE || sealed.size < 12 + 16) return null
         return Parsed(header, salt, iterations, sealed)
     }
 
+    /** `iterations` doit être dans [ITERATION_RANGE] (garanti par [parse] pour une enveloppe reçue). */
     fun deriveKey(password: String, salt: ByteArray, iterations: Int = ITERATIONS): ByteArray {
+        require(iterations in ITERATION_RANGE) { "PBKDF2 : nombre d'itérations hors plage ($iterations)" }
         // Même normalisation qu'Apple (precomposedStringWithCanonicalMapping = NFC).
         val normalized = Normalizer.normalize(password, Normalizer.Form.NFC)
         val spec = PBEKeySpec(normalized.toCharArray(), salt, iterations, 256)

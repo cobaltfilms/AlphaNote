@@ -50,6 +50,24 @@ final class EvaluationTests: XCTestCase {
         XCTAssertNil(evaluator.evaluate("1 / 0"))
     }
 
+    /// Analyse récursive bornée à 64 niveaux : 20 000 « ( » (note synchronisée
+    /// ou collée) faisaient déborder la pile et planter l'app.
+    func testNestingDepthIsBoundedInsteadOfCrashing() {
+        func nested(_ n: Int, _ open: String = "(") -> String {
+            String(repeating: open, count: n) + "1" + String(repeating: ")", count: n)
+        }
+        XCTAssertEqual(evaluator.evaluate(nested(MathEvaluator.maxDepth)), 1)
+        XCTAssertNil(evaluator.evaluate(nested(MathEvaluator.maxDepth + 1)))
+        XCTAssertNil(evaluator.evaluate(nested(20_000)))
+        XCTAssertNil(evaluator.evaluate(nested(20_000, "sqrt(")))
+        XCTAssertEqual(evaluator.evaluate(String(repeating: "-", count: MathEvaluator.maxDepth) + "1"), 1)
+        XCTAssertNil(evaluator.evaluate(String(repeating: "-", count: 20_000) + "1"))
+        XCTAssertNil(evaluator.evaluate(String(repeating: "1^", count: 20_000) + "1"))
+        XCTAssertEqual(evaluator.evaluate(String(repeating: "1^", count: MathEvaluator.maxDepth) + "1"), 1)
+        // Long mais plat : pas concerné par la borne.
+        XCTAssertEqual(evaluator.evaluate(Array(repeating: "(1)", count: 500).joined(separator: "+")), 500)
+    }
+
     // MARK: - MathDocumentEvaluator
 
     func testDocumentVariablesAndInlineResults() {

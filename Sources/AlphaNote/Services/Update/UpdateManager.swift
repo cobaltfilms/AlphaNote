@@ -79,6 +79,10 @@ final class UpdateManager: ObservableObject {
         case available(UpdateInfo)
         case downloading(Double)
         case installing
+        /// Installation à la main : la page de la version est ouverte dans le
+        /// navigateur, et la raison est affichée (app en cours non signée
+        /// Developer ID, ou impossible à remplacer là où elle tourne).
+        case manualInstall(URL, reason: String)
         case failed(String)
     }
 
@@ -87,6 +91,31 @@ final class UpdateManager: ObservableObject {
     @Published var feedConfigurationError: String?
 
     private var didAutoCheck = false
+
+    /// Identité Developer ID de l'app en cours, que toute mise à jour doit
+    /// reproduire. Nil pour un build signé ad hoc ou lancé par `swift run` :
+    /// il ne peut rien vérifier, donc n'installe rien lui-même et ouvre la
+    /// page de la version. (Les 0.6.2 et antérieures, ad hoc elles aussi,
+    /// n'ont pas ce code : leur ancien updater installe sans vérifier.)
+    private lazy var runningIdentity: UpdateSigningIdentity? = UpdateSignature.runningIdentity()
+
+    static let notDeveloperIDReason = "Cette copie d'AlphaNote n'est pas signée Developer ID : elle ne peut pas vérifier une mise à jour ni l'installer elle-même. Téléchargez le zip sur la page de la version, puis remplacez AlphaNote dans le dossier Applications ; les versions signées Developer ID se mettent ensuite à jour seules, après vérification de leur signature."
+
+    /// Pourquoi la mise à jour doit s'installer à la main, ou nil si l'app
+    /// peut se remplacer et se relancer elle-même.
+    var manualInstallReason: String? {
+        if runningIdentity == nil { return Self.notDeveloperIDReason }
+        return UpdateInstallLocation.problem(bundlePath: Bundle.main.bundlePath)?.message
+    }
+
+    /// La mise à jour peut-elle s'installer et relancer l'app d'elle-même ?
+    var installsInPlace: Bool { manualInstallReason == nil }
+
+    private func openReleasePage(for url: URL, reason: String) {
+        let page = UpdateSource.releasePage(for: url)
+        NSWorkspace.shared.open(page)
+        phase = .manualInstall(page, reason: reason)
+    }
 
     private init() {
         refreshFeedConfiguration()
@@ -165,19 +194,47 @@ final class UpdateManager: ObservableObject {
 
     // MARK: Download + install
 
+    /// Télécharge, vérifie la signature, remplace l'app et relance. Seules les
+    /// releases de github.com/cobaltfilms/AlphaNote sont acceptées, et seul un
+    /// paquet signé Developer ID par la même équipe, sous le même identifiant,
+    /// et notarisé, est installé (UpdateSignature), s'il est plus récent que
+    /// l'app en cours (UpdateVersionGate).
     func downloadAndInstall(_ info: UpdateInfo) {
-        guard let url = URL(string: info.url) else {
-            phase = .failed("L'URL de la mise à jour est invalide.")
+        guard let url = URL(string: info.url), UpdateSource.isAllowedDownload(url) else {
+            phase = .failed("Adresse de mise à jour refusée : AlphaNote ne s'installe que depuis les versions publiées sur github.com/cobaltfilms/AlphaNote.")
             return
         }
+        if let reason = manualInstallReason {
+            openReleasePage(for: url, reason: reason)
+            return
+        }
+        guard let identity = runningIdentity else { return }  // couvert par manualInstallReason
         phase = .downloading(0)
 
         Task {
             do {
                 let zipURL = try await download(from: url)
                 phase = .installing
-                let appURL = try unzipApp(at: zipURL)
-                try relaunch(replacingWith: appURL)
+                let unzipped = Result { try unzipApp(at: zipURL) }
+                try? FileManager.default.removeItem(at: zipURL)
+                let appURL = try unzipped.get()
+                do {
+                    try UpdateSignature.verify(bundleAt: appURL, expected: identity)
+                    // Signé par nous ne suffit pas : pas de retour à une version antérieure.
+                    try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: appURL),
+                                                runningVersion: currentVersion)
+                } catch {
+                    try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
+                    throw error
+                }
+                // Dernier contrôle avant de quitter : si l'app ne peut plus être
+                // remplacée là où elle est, on ne quitte pas.
+                if let problem = UpdateInstallLocation.problem(bundlePath: Bundle.main.bundlePath) {
+                    try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
+                    openReleasePage(for: url, reason: problem.message)
+                    return
+                }
+                try relaunch(replacingWith: appURL, requirement: UpdateSignature.requirementText(for: identity))
             } catch {
                 phase = .failed("Échec de la mise à jour : \(error.localizedDescription)")
             }
@@ -255,40 +312,75 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    /// Remplace le bundle en cours par le nouveau et relance, via un script
-    /// détaché qui attend la fin de ce processus avant d'agir.
-    private func relaunch(replacingWith newApp: URL) throws {
+    /// Script détaché qui attend la fin de ce processus, remplace le bundle,
+    /// revérifie la copie installée et relance. Texte constant : les chemins et
+    /// l'exigence de signature arrivent en arguments, jamais dans le code bash.
+    /// Quoi qu'il arrive, une app est relancée : la nouvelle si tout passe,
+    /// sinon celle qui était installée. La quarantaine éventuelle n'est pas
+    /// retirée : le paquet est signé Developer ID et notarisé, Gatekeeper le
+    /// laisse ouvrir.
+    nonisolated static let helperScript = #"""
+    #!/bin/bash
+    # Arguments : <pid> <app installée> <nouvelle app vérifiée> <journal> <exigence de signature> [commande d'ouverture]
+    set -u
+    pid="$1"; dest="$2"; new="$3"; log="$4"; requirement="$5"; opener="${6:-/usr/bin/open}"
+    # Journal inaccessible : on continue sans lui plutôt que de ne rien relancer.
+    if ! : >>"$log" 2>/dev/null; then log=/dev/null; fi
+    exec >>"$log" 2>&1
+    relaunch_installed() {
+        echo "$1: relaunching the installed version"
+        "$opener" "$dest"
+        exit 1
+    }
+    case "$pid" in ''|*[!0-9]*) relaunch_installed "invalid pid" ;; esac
+    echo "$(date): update helper started, waiting for PID $pid"
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5
+        waited=$((waited + 1))
+        if [ "$waited" -ge 60 ]; then kill -9 "$pid" 2>/dev/null; sleep 1; break; fi
+    done
+    sleep 1
+    old="$dest.old"
+    rm -rf -- "$old"
+    mv -- "$dest" "$old" || relaunch_installed "could not move the installed bundle aside"
+    restore() {
+        echo "$1: restoring the previous version"
+        rm -rf -- "$dest"
+        if mv -- "$old" "$dest"; then "$opener" "$dest"; else echo "could not restore"; "$opener" "$old"; fi
+        exit 1
+    }
+    /usr/bin/ditto "$new" "$dest" || restore "copy failed"
+    # Même exigence que la vérification faite par l'app, sur la copie installée.
+    /usr/bin/codesign --verify --strict --deep -R "=$requirement" "$dest" || restore "signature check failed"
+    "$opener" "$dest" || restore "relaunch failed"
+    rm -rf -- "$old" "$new"
+    rm -f -- "$0"
+    """#
+
+    /// Remplace le bundle en cours par `newApp` (déjà vérifié) et relance.
+    private func relaunch(replacingWith newApp: URL, requirement: String) throws {
         let dest = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
-        let log = "/tmp/alphanote-update-\(pid).log"
+        // Dossier temporaire de l'utilisateur ($TMPDIR, 0700), noms aléatoires.
+        let temporary = FileManager.default.temporaryDirectory
+        let token = UUID().uuidString
+        let log = temporary.appendingPathComponent("alphanote-update-\(token).log")
+        let scriptURL = temporary.appendingPathComponent("alphanote-update-\(token).sh")
 
-        let script = """
-        #!/bin/bash
-        exec >> "\(log)" 2>&1
-        echo "$(date): update helper started, waiting for PID \(pid)"
-        waited=0
-        while kill -0 \(pid) 2>/dev/null; do
-            sleep 0.5
-            waited=$((waited + 1))
-            if [ $waited -ge 60 ]; then kill -9 \(pid) 2>/dev/null; sleep 1; break; fi
-        done
-        sleep 1
-        mv "\(dest.path)" "\(dest.path).old" || { echo "could not move old bundle aside"; exit 1; }
-        /usr/bin/ditto "\(newApp.path)" "\(dest.path)" || { mv "\(dest.path).old" "\(dest.path)"; exit 1; }
-        /usr/bin/xattr -dr com.apple.quarantine "\(dest.path)" 2>/dev/null
-        /usr/bin/open "\(dest.path)"
-        rm -rf "\(dest.path).old"
-        rm -f "$0"
-        """
-
-        let scriptURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("alphanote-update-\(UUID().uuidString).sh")
-        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              FileManager.default.createFile(atPath: scriptURL.path, contents: Data(Self.helperScript.utf8),
+                                             attributes: [.posixPermissions: 0o700]) else {
+            throw UpdateError.message("Impossible de préparer l'installation.")
+        }
 
         let launcher = Process()
         launcher.executableURL = URL(fileURLWithPath: "/bin/bash")
-        launcher.arguments = ["-c", "(\(scriptURL.path) &)"]
+        // Sous-shell en arrière-plan : le script survit à la fin d'AlphaNote.
+        launcher.arguments = [
+            "-c", #"(/bin/bash "$0" "$@" </dev/null >/dev/null 2>&1 &)"#,
+            scriptURL.path, String(pid), dest.path, newApp.path, log.path, requirement, "/usr/bin/open"
+        ]
         try launcher.run()
 
         Thread.sleep(forTimeInterval: 0.5)

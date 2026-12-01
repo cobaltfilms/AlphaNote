@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ : rien d'AlphaNote ne part dans la sauvegarde Google ni dans un
+  transfert d'appareil à appareil (allowBackup="false" ne couvre pas ce
+  dernier pour une app qui cible l'API 31+). Raisons :
+  - la base des notes et les pièces jointes sont le contenu de l'utilisateur ;
+    leur copie passe par la synchro Nextcloud ou l'export, qu'il choisit ;
+  - les secrets (mot de passe Nextcloud, jeton Wi-Fi, mot de passe du coffre)
+    sont chiffrés par une clé du Keystore qui ne quitte pas l'appareil : une
+    copie restaurée serait illisible ;
+  - l'identifiant d'appareil, les ETags et l'appairage Wi-Fi ne doivent jamais
+    être clonés sur un autre téléphone (conflits de synchro, jeton partagé).
+  « . » désigne tout le domaine.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Réseau : taux de change, synchro Nextcloud, serveur JEV, mises à jour -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -23,14 +24,24 @@
         </intent>
     </queries>
 
+    <!-- Sauvegarde : aucune (Google ni transfert d'appareil), voir
+         res/xml/data_extraction_rules.xml ; la copie des notes passe par
+         Nextcloud ou l'export.
+         Trafic en clair : nécessaire à la synchro Wi-Fi avec le Mac et à un
+         serveur JEV local/Tailscale, qu'Android ne sait pas autoriser par
+         plage d'adresses. L'app le borne elle-même (services/CleartextPolicy.kt) :
+         Nextcloud jamais en http://, JEV en http:// seulement en local. -->
     <application
         android:name=".AlphaNoteApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="AlphaNote"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
+        tools:targetApi="31"
         android:theme="@style/Theme.AlphaNote"
         android:enableOnBackInvokedCallback="true">
 

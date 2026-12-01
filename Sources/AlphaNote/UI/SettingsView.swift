@@ -337,6 +337,12 @@ struct SyncSettingsView: View {
 
                 HelpTextField("Serveur", text: $nextcloudServerURL, prompt: "https://cloud.exemple.be",
                               help: "Adresse de votre instance Nextcloud.")
+                if NextcloudWebDAVClient.refusesCleartext(nextcloudServerURL) {
+                    Label(NextcloudClientError.insecureServerURL.errorDescription ?? "", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HelpTextField("Utilisateur", text: $nextcloudUsername, help: "Identifiant Nextcloud.")
 
                 LabeledContent {

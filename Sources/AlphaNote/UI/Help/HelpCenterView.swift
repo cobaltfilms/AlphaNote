@@ -326,7 +326,7 @@ private enum HelpSection: String, CaseIterable, Identifiable {
             ## Sécurité
 
             - Le mot de passe est dans le trousseau macOS, jamais dans la base.
-            - Une app signée ad-hoc change d'identité à chaque build : macOS peut redemander l'accès au trousseau après une mise à jour. Une identité de signature stable (`CODESIGN_IDENTITY`) évite cela.
+            - Les versions publiées après la 0.6.2 sont signées Developer ID et notarisées ; un build local reste ad hoc, change d'identité à chaque build, et macOS redemande alors l'accès au trousseau.
             """
         case .settings:
             return """
@@ -356,7 +356,9 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             ## Mises à jour
 
-            - Canal appcast, vérification et installation.
+            - Canal appcast, vérification au lancement et à la demande.
+            - Installation seulement depuis les versions publiées sur github.com/cobaltfilms/AlphaNote, et seulement si l'app téléchargée est signée Developer ID par Cobalt Films (même équipe, même identifiant) et notarisée par Apple.
+            - Un build local signé ad hoc ne peut rien vérifier : il ouvre la page de la version, à installer à la main. Les versions jusqu'à la 0.6.2 installaient la mise à jour sans contrôler sa signature.
 
             ## Avancé
 

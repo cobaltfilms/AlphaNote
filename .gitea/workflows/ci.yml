@@ -1,16 +1,28 @@
-# Contrôle automatique de chaque Pull Request et de chaque commit sur main :
-# build + tests. Calqué sur la CI de cockpit (Gitea Actions), mais AlphaNote est
-# macOS-only (SwiftUI/AppKit/Security) : le job tourne sur un runner self-hosted
-# macOS en mode hôte (label « macos:host »), pas dans un conteneur Linux.
+# Contrôle automatique : build + tests. Calqué sur la CI de cockpit (Gitea
+# Actions), mais AlphaNote est macOS-only (SwiftUI/AppKit/Security) : le job
+# tourne sur un runner self-hosted macOS en mode hôte (label « macos:host »),
+# pas dans un conteneur Linux.
+#
+# Sécurité : en mode hôte, le job s'exécute sans isolation sur le Mac du
+# runner. Il ne se déclenche donc QUE sur un push dans ce dépôt (toute
+# branche) ou à la main : seul du code poussé par quelqu'un qui a le droit
+# d'écrire ici y tourne. Pas de déclencheur `pull_request` : ce workflow
+# serait alors lu depuis la branche de la PR, et un fork pourrait le réécrire
+# (retirer toute garde) et exécuter son code sur le Mac. Une PR externe se
+# relit, puis sa branche est poussée dans le dépôt pour être testée ; le
+# statut du commit s'affiche alors sur la PR. Le runner ne doit pas avoir
+# accès aux clés de signature, à `gh` ni à ~/.alphanote : voir docs/CI.md.
 name: CI
 
 on:
-  pull_request:
   push:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,6 +31,8 @@ jobs:
     runs-on: macos
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Chaîne d'outils
         run: swift --version

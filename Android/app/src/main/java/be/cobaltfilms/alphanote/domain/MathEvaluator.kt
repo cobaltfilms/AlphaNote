@@ -137,14 +137,15 @@ class MathEvaluator {
 
     // ---- Analyse ----
 
-    private fun parseExpression(tokens: List<Token>, pos: IntRef): Double {
-        var result = parseTerm(tokens, pos)
+    private fun parseExpression(tokens: List<Token>, pos: IntRef, depth: Int = 0): Double {
+        if (depth > MAX_DEPTH) throw ParseException()
+        var result = parseTerm(tokens, pos, depth)
         while (pos.value < tokens.size) {
             val t = tokens[pos.value]
             if (t is Token.Operator && (t.op == "+" || t.op == "-")) {
                 pos.value++
                 val rhsStart = pos.value
-                val rhs = parseTerm(tokens, pos)
+                val rhs = parseTerm(tokens, pos, depth)
                 // « 100 - 20% » : un pourcentage seul à droite de + / - est relatif.
                 val relative = pos.value == rhsStart + 1 && (tokens[rhsStart] as? Token.Number)?.percent == true
                 val delta = if (relative) result * rhs else rhs
@@ -154,44 +155,46 @@ class MathEvaluator {
         return result
     }
 
-    private fun parseTerm(tokens: List<Token>, pos: IntRef): Double {
-        var result = parsePower(tokens, pos)
+    private fun parseTerm(tokens: List<Token>, pos: IntRef, depth: Int): Double {
+        var result = parsePower(tokens, pos, depth)
         while (pos.value < tokens.size) {
             val t = tokens[pos.value]
             if (t is Token.Operator && (t.op == "*" || t.op == "/")) {
                 pos.value++
-                val rhs = parsePower(tokens, pos)
+                val rhs = parsePower(tokens, pos, depth)
                 result = if (t.op == "*") result * rhs else result / rhs
             } else if (t == Token.LParen || t is Token.Identifier) {
-                result *= parsePower(tokens, pos) // multiplication implicite
+                result *= parsePower(tokens, pos, depth) // multiplication implicite
             } else break
         }
         return result
     }
 
-    private fun parsePower(tokens: List<Token>, pos: IntRef): Double {
-        val base = parseUnary(tokens, pos)
+    private fun parsePower(tokens: List<Token>, pos: IntRef, depth: Int): Double {
+        if (depth > MAX_DEPTH) throw ParseException()
+        val base = parseUnary(tokens, pos, depth)
         if (pos.value < tokens.size) {
             val t = tokens[pos.value]
             if (t is Token.Operator && t.op == "^") {
                 pos.value++
-                return base.pow(parsePower(tokens, pos))
+                return base.pow(parsePower(tokens, pos, depth + 1))
             }
         }
         return base
     }
 
-    private fun parseUnary(tokens: List<Token>, pos: IntRef): Double {
+    private fun parseUnary(tokens: List<Token>, pos: IntRef, depth: Int): Double {
+        if (depth > MAX_DEPTH) throw ParseException()
         if (pos.value < tokens.size) {
             val t = tokens[pos.value]
-            if (t is Token.Operator && t.op == "-") { pos.value++; return -parseUnary(tokens, pos) }
-            if (t is Token.Operator && t.op == "+") { pos.value++; return parseUnary(tokens, pos) }
+            if (t is Token.Operator && t.op == "-") { pos.value++; return -parseUnary(tokens, pos, depth + 1) }
+            if (t is Token.Operator && t.op == "+") { pos.value++; return parseUnary(tokens, pos, depth + 1) }
         }
-        return parsePostfix(tokens, pos)
+        return parsePostfix(tokens, pos, depth)
     }
 
-    private fun parsePostfix(tokens: List<Token>, pos: IntRef): Double {
-        var value = parsePrimary(tokens, pos)
+    private fun parsePostfix(tokens: List<Token>, pos: IntRef, depth: Int): Double {
+        var value = parsePrimary(tokens, pos, depth)
         while (pos.value < tokens.size && tokens[pos.value] == Token.Factorial) {
             pos.value++
             value = factorial(value)
@@ -199,13 +202,13 @@ class MathEvaluator {
         return value
     }
 
-    private fun parsePrimary(tokens: List<Token>, pos: IntRef): Double {
+    private fun parsePrimary(tokens: List<Token>, pos: IntRef, depth: Int): Double {
         if (pos.value >= tokens.size) throw ParseException()
         return when (val t = tokens[pos.value]) {
             is Token.Number -> { pos.value++; t.value }
             Token.LParen -> {
                 pos.value++
-                val result = parseExpression(tokens, pos)
+                val result = parseExpression(tokens, pos, depth + 1)
                 if (pos.value >= tokens.size || tokens[pos.value] != Token.RParen) throw ParseException()
                 pos.value++
                 result
@@ -220,7 +223,7 @@ class MathEvaluator {
                     pos.value++
                 } else {
                     while (true) {
-                        arguments.add(parseExpression(tokens, pos))
+                        arguments.add(parseExpression(tokens, pos, depth + 1))
                         if (pos.value >= tokens.size) throw ParseException()
                         if (tokens[pos.value] == Token.Comma) { pos.value++; continue }
                         if (tokens[pos.value] == Token.RParen) { pos.value++; break }
@@ -243,6 +246,13 @@ class MathEvaluator {
     }
 
     companion object {
+        /**
+         * Imbrication maximale (parenthèses, arguments, signes unaires, puissances
+         * en chaîne) : l'analyse est récursive, et 20 000 « ( » faisaient
+         * déborder la pile (StackOverflowError, app fermée). Comme MathEvaluator.swift.
+         */
+        const val MAX_DEPTH = 64
+
         /** Nom de fonction ou de constante que l'évaluateur connaît. */
         fun isKnownName(name: String): Boolean =
             name.lowercase().let { FUNCTIONS.containsKey(it) || CONSTANTS.containsKey(it) }

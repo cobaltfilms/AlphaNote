@@ -63,7 +63,9 @@ class SyncSettingsRepository(context: Context) {
     }
 
     suspend fun savePassword(password: String) {
-        passwordStore.savePassword(password)
+        check(passwordStore.savePassword(password)) {
+            "Le Keystore Android refuse de chiffrer le mot de passe : il n'est pas enregistré (jamais en clair). Réessayez après un redémarrage."
+        }
         dataStore.edit { it[Keys.NEXTCLOUD_PASSWORD_SAVED] = password.isNotBlank() }
     }
 

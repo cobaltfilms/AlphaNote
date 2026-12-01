@@ -13,6 +13,11 @@ import Foundation
 /// est une fonction inconnue → l'expression est rejetée.
 final class MathEvaluator {
 
+    /// Imbrication maximale (parenthèses, arguments de fonction, signes
+    /// unaires, puissances en chaîne). L'analyse est récursive : sans borne,
+    /// une note de 20 000 « ( » faisait déborder la pile et planter l'app.
+    static let maxDepth = 64
+
     // MARK: - API
 
     /// Évalue une expression. Retourne nil si elle n'est pas analysable.
@@ -197,12 +202,13 @@ final class MathEvaluator {
 
     // MARK: - Analyse
 
-    private func parseExpression(_ tokens: [Token], _ pos: inout Int) throws -> Double {
-        var result = try parseTerm(tokens, &pos)
+    private func parseExpression(_ tokens: [Token], _ pos: inout Int, depth: Int = 0) throws -> Double {
+        guard depth <= Self.maxDepth else { throw ParseError.tooDeep }
+        var result = try parseTerm(tokens, &pos, depth: depth)
         while pos < tokens.count, case let .operator(op) = tokens[pos], op == "+" || op == "-" {
             pos += 1
             let rhsStart = pos
-            let rhs = try parseTerm(tokens, &pos)
+            let rhs = try parseTerm(tokens, &pos, depth: depth)
             var relative = false
             if pos == rhsStart + 1, case .percentNumber = tokens[rhsStart] { relative = true }
             let delta = relative ? result * rhs : rhs
@@ -211,16 +217,16 @@ final class MathEvaluator {
         return result
     }
 
-    private func parseTerm(_ tokens: [Token], _ pos: inout Int) throws -> Double {
-        var result = try parsePower(tokens, &pos)
+    private func parseTerm(_ tokens: [Token], _ pos: inout Int, depth: Int) throws -> Double {
+        var result = try parsePower(tokens, &pos, depth: depth)
         while pos < tokens.count {
             if case let .operator(op) = tokens[pos], op == "*" || op == "/" {
                 pos += 1
-                let rhs = try parsePower(tokens, &pos)
+                let rhs = try parsePower(tokens, &pos, depth: depth)
                 result = op == "*" ? result * rhs : result / rhs
             } else if tokens[pos] == .lparen || isIdentifier(tokens[pos]) {
                 // Multiplication implicite : « 2(3+4) », « 3 pi ».
-                let rhs = try parsePower(tokens, &pos)
+                let rhs = try parsePower(tokens, &pos, depth: depth)
                 result *= rhs
             } else {
                 break
@@ -229,30 +235,32 @@ final class MathEvaluator {
         return result
     }
 
-    private func parsePower(_ tokens: [Token], _ pos: inout Int) throws -> Double {
-        let base = try parseUnary(tokens, &pos)
+    private func parsePower(_ tokens: [Token], _ pos: inout Int, depth: Int) throws -> Double {
+        guard depth <= Self.maxDepth else { throw ParseError.tooDeep }
+        let base = try parseUnary(tokens, &pos, depth: depth)
         if pos < tokens.count, case .operator("^") = tokens[pos] {
             pos += 1
-            let exponent = try parsePower(tokens, &pos) // associatif à droite
+            let exponent = try parsePower(tokens, &pos, depth: depth + 1) // associatif à droite
             return Foundation.pow(base, exponent)
         }
         return base
     }
 
-    private func parseUnary(_ tokens: [Token], _ pos: inout Int) throws -> Double {
+    private func parseUnary(_ tokens: [Token], _ pos: inout Int, depth: Int) throws -> Double {
+        guard depth <= Self.maxDepth else { throw ParseError.tooDeep }
         if pos < tokens.count, case .operator("-") = tokens[pos] {
             pos += 1
-            return -(try parseUnary(tokens, &pos))
+            return -(try parseUnary(tokens, &pos, depth: depth + 1))
         }
         if pos < tokens.count, case .operator("+") = tokens[pos] {
             pos += 1
-            return try parseUnary(tokens, &pos)
+            return try parseUnary(tokens, &pos, depth: depth + 1)
         }
-        return try parsePostfix(tokens, &pos)
+        return try parsePostfix(tokens, &pos, depth: depth)
     }
 
-    private func parsePostfix(_ tokens: [Token], _ pos: inout Int) throws -> Double {
-        var value = try parsePrimary(tokens, &pos)
+    private func parsePostfix(_ tokens: [Token], _ pos: inout Int, depth: Int) throws -> Double {
+        var value = try parsePrimary(tokens, &pos, depth: depth)
         while pos < tokens.count, tokens[pos] == .factorial {
             pos += 1
             value = try factorial(value)
@@ -260,7 +268,7 @@ final class MathEvaluator {
         return value
     }
 
-    private func parsePrimary(_ tokens: [Token], _ pos: inout Int) throws -> Double {
+    private func parsePrimary(_ tokens: [Token], _ pos: inout Int, depth: Int) throws -> Double {
         guard pos < tokens.count else { throw ParseError.unexpectedEnd }
 
         switch tokens[pos] {
@@ -274,7 +282,7 @@ final class MathEvaluator {
 
         case .lparen:
             pos += 1
-            let result = try parseExpression(tokens, &pos)
+            let result = try parseExpression(tokens, &pos, depth: depth + 1)
             guard pos < tokens.count, tokens[pos] == .rparen else { throw ParseError.missingParen }
             pos += 1
             return result
@@ -291,7 +299,7 @@ final class MathEvaluator {
                 pos += 1
             } else {
                 while true {
-                    arguments.append(try parseExpression(tokens, &pos))
+                    arguments.append(try parseExpression(tokens, &pos, depth: depth + 1))
                     guard pos < tokens.count else { throw ParseError.missingParen }
                     if tokens[pos] == .comma {
                         pos += 1
@@ -335,5 +343,6 @@ final class MathEvaluator {
         case missingParen
         case unexpectedToken
         case unknownIdentifier
+        case tooDeep
     }
 }

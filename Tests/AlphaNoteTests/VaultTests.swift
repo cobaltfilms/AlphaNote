@@ -56,7 +56,46 @@ final class VaultTests: XCTestCase {
         XCTAssertFalse(NoteMode.routable.contains(.vault))
     }
 
+    /// Le nombre d'itérations voyage dans la note synchronisée : hors de
+    /// 100 000…5 000 000 (ou trop grand pour un entier), l'enveloppe est refusée
+    /// au lieu de figer l'appareil ou de planter dans PBKDF2.
+    func testIterationCountOutsideBoundsIsRejected() throws {
+        let key = VaultEnvelope.deriveKey(password: "correct horse", salt: salt)
+        let sealed = try VaultEnvelope.seal("vault: A\nsecret", key: key, salt: salt)
+        let standard = "." + String(VaultEnvelope.iterations) + "."
+        XCTAssertNotNil(VaultEnvelope.parse(sealed))
+        for iterations in ["99999", "5000001", "4294967297", "99999999999999999999", "-600000", "0"] {
+            let forged = sealed.replacingOccurrences(of: standard, with: "." + iterations + ".")
+            XCTAssertNotEqual(forged, sealed)
+            XCTAssertNil(VaultEnvelope.parse(forged), iterations)
+        }
+        for iterations in ["100000", "5000000"] {
+            let edge = sealed.replacingOccurrences(of: standard, with: "." + iterations + ".")
+            XCTAssertEqual(VaultEnvelope.parse(edge)?.iterations, Int(iterations))
+        }
+    }
+
     // MARK: - Coffre
+
+    /// Une note reçue avec le même sel mais d'autres itérations : sa clé est
+    /// dérivée à part, et les notes scellées ensuite gardent la clé à 600 000.
+    @MainActor
+    func testKeyCacheIsKeyedBySaltAndIterations() throws {
+        let keyring = VaultKeyring(defaults: UserDefaults(suiteName: "vault-iter-\(UUID().uuidString)")!, storesSecrets: false)
+        try keyring.setUp(password: "correct horse", existingSealed: [])
+        let first = try XCTUnwrap(keyring.seal("vault: A\nsecret"))
+        let primarySalt = try XCTUnwrap(VaultEnvelope.parse(first)).salt
+
+        let fewer = VaultEnvelope.deriveKey(password: "correct horse", salt: primarySalt, iterations: 100_000)
+        let received = try VaultEnvelope.seal("vault: B\nreçue", key: fewer, salt: primarySalt, iterations: 100_000)
+        XCTAssertEqual(keyring.open(received), "vault: B\nreçue")
+
+        let next = try XCTUnwrap(keyring.seal("vault: C\nencore"))
+        XCTAssertEqual(VaultEnvelope.parse(next)?.iterations, VaultEnvelope.iterations)
+        let standardKey = VaultEnvelope.deriveKey(password: "correct horse", salt: primarySalt)
+        XCTAssertEqual(try VaultEnvelope.open(next, key: standardKey), "vault: C\nencore")
+        XCTAssertEqual(keyring.open(first), "vault: A\nsecret")
+    }
 
     @MainActor
     func testKeyringSealsOnlyWhenUnlocked() throws {

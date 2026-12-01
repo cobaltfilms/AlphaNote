@@ -2,6 +2,7 @@ package be.cobaltfilms.alphanote.sync
 
 import android.util.Xml
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
+import be.cobaltfilms.alphanote.services.CleartextPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -32,6 +33,7 @@ data class RemoteNotePayload(
 
 sealed class NextcloudClientException(message: String) : Exception(message) {
     object InvalidServerUrl : NextcloudClientException("URL Nextcloud invalide.")
+    object InsecureServerUrl : NextcloudClientException(CleartextPolicy.NEXTCLOUD_HTTP_REFUSED)
     object MissingBackup : NextcloudClientException("Aucun backup AlphaNote trouvé sur Nextcloud.")
     object Unauthorized : NextcloudClientException("Identifiants Nextcloud invalides (401).")
     object Forbidden : NextcloudClientException("Accès refusé par Nextcloud (403).")
@@ -51,6 +53,7 @@ class NextcloudWebDavClient(
         .build()
 
     private val serverBaseUrl: HttpUrl = serverUrl.trim().removeSuffix("/").toHttpUrlOrNull()
+        ?.also { if (!it.isHttps && !CleartextPolicy.isLoopback(it.host)) throw NextcloudClientException.InsecureServerUrl }
         ?: throw NextcloudClientException.InvalidServerUrl
     private val webDavRootUrl: HttpUrl = serverBaseUrl.newBuilder()
         .addPathSegment("remote.php")

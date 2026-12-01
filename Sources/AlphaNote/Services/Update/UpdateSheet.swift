@@ -35,6 +35,7 @@ struct UpdateSheet: View {
     private var iconName: String {
         switch updater.phase {
         case .available: return "arrow.down.circle.fill"
+        case .manualInstall: return "safari"
         case .failed: return "exclamationmark.triangle.fill"
         case .upToDate: return "checkmark.circle.fill"
         default: return "arrow.triangle.2.circlepath"
@@ -48,6 +49,7 @@ struct UpdateSheet: View {
         case .available(let info): return "AlphaNote \(info.version) est disponible"
         case .downloading: return "Téléchargement…"
         case .installing: return "Installation…"
+        case .manualInstall: return "À installer depuis la page de la version"
         case .failed: return "Problème de mise à jour"
         case .idle: return "Mises à jour"
         }
@@ -65,6 +67,11 @@ struct UpdateSheet: View {
                 let buildSuffix = info.build.map { " (\($0))" } ?? ""
                 Text("Vous avez \(updater.currentVersion). Mise à jour vers \(info.version)\(buildSuffix).")
                     .font(.callout).foregroundStyle(.secondary)
+                if let reason = updater.manualInstallReason {
+                    Text(reason.replacingOccurrences(of: "la page qui vient de s'ouvrir", with: "la page de la version (elle s'ouvrira dans le navigateur)"))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let notes = info.notes, !notes.isEmpty {
                     ScrollView {
                         Text(LocalizedStringKey(notes))
@@ -84,6 +91,10 @@ struct UpdateSheet: View {
                 ProgressView().controlSize(.small)
                 Text("Installation et relance…").font(.callout)
             }
+        case .manualInstall(_, let reason):
+            Text(reason)
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         case .failed(let message):
             Text(message).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -96,10 +107,15 @@ struct UpdateSheet: View {
         switch updater.phase {
         case .available(let info):
             Button("Plus tard") { dismiss() }
-            Button("Télécharger et installer") { updater.downloadAndInstall(info) }
-                .keyboardShortcut(.defaultAction)
+            Button(updater.installsInPlace ? "Télécharger et installer" : "Ouvrir la page de la version") {
+                updater.downloadAndInstall(info)
+            }
+            .keyboardShortcut(.defaultAction)
         case .downloading, .installing:
             Button("Annuler") { dismiss() }.disabled(true)
+        case .manualInstall(let page, _):
+            Button("Rouvrir la page") { NSWorkspace.shared.open(page) }
+            Button("Fermer") { dismiss() }.keyboardShortcut(.defaultAction)
         case .failed:
             Button("Fermer") { dismiss() }
             Button("Réessayer") { updater.check(userInitiated: true) }

@@ -45,7 +45,14 @@ final class VaultKeyring: ObservableObject {
     private var password: String?
     /// Mot de passe « enregistré » quand rien ne va au trousseau (tests).
     private var memoryStoredPassword: String?
-    private var keysBySalt: [Data: SymmetricKey] = [:]
+    /// Clés dérivées, par sel ET nombre d'itérations : une note reçue avec le
+    /// même sel mais d'autres itérations ne doit ni réutiliser ni remplacer la
+    /// clé qui scelle les notes de cet appareil.
+    private struct KeyID: Hashable {
+        let salt: Data
+        let iterations: Int
+    }
+    private var keys: [KeyID: SymmetricKey] = [:]
     private var lockTask: Task<Void, Never>?
     private let defaults: UserDefaults
     private let storesSecrets: Bool
@@ -131,7 +138,7 @@ final class VaultKeyring: ObservableObject {
         lockTask?.cancel()
         lockTask = nil
         password = nil
-        keysBySalt.removeAll()
+        keys.removeAll()
         isUnlocked = false
     }
 
@@ -170,10 +177,11 @@ final class VaultKeyring: ObservableObject {
     }
 
     private func key(for salt: Data, iterations: Int) -> SymmetricKey? {
-        if let key = keysBySalt[salt] { return key }
-        guard let password else { return nil }
+        let id = KeyID(salt: salt, iterations: iterations)
+        if let key = keys[id] { return key }
+        guard let password, VaultEnvelope.iterationRange.contains(iterations) else { return nil }
         let key = VaultEnvelope.deriveKey(password: password, salt: salt, iterations: iterations)
-        keysBySalt[salt] = key
+        keys[id] = key
         return key
     }
 

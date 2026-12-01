@@ -17,6 +17,10 @@ enum VaultEnvelope {
     static let keyword = "vault"
     static let prefix = "ANVAULT1."
     static let iterations = 600_000
+    /// Itérations acceptées dans une enveloppe reçue. Le nombre voyage dans la
+    /// note synchronisée : sans borne, une note forgée (« …4000000000… »)
+    /// figeait l'appareil des heures ou faisait planter la conversion en UInt32.
+    static let iterationRange = 100_000...5_000_000
     static let saltLength = 16
     /// Données associées : une enveloppe d'une autre application ou d'un autre
     /// format ne s'ouvre pas par erreur.
@@ -60,7 +64,7 @@ enum VaultEnvelope {
         let parts = token.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3,
               let salt = Data(base64URL: String(parts[0])), salt.count == saltLength,
-              let iterations = Int(parts[1]), iterations >= 100_000,
+              let iterations = Int(parts[1]), iterationRange.contains(iterations),
               let sealed = Data(base64URL: String(parts[2])), sealed.count >= 12 + 16 else {
             return nil
         }
@@ -69,7 +73,12 @@ enum VaultEnvelope {
 
     // MARK: - Clés
 
+    /// `iterations` doit être dans `iterationRange` (garanti par `parse` pour une
+    /// enveloppe reçue) ; hors de cette plage, c'est une erreur de programmation.
     static func deriveKey(password: String, salt: Data, iterations: Int = iterations) -> SymmetricKey {
+        guard iterationRange.contains(iterations), let rounds = UInt32(exactly: iterations) else {
+            preconditionFailure("PBKDF2 : nombre d'itérations hors plage (\(iterations))")
+        }
         let passwordData = Data(password.precomposedStringWithCanonicalMapping.utf8)
         var derived = Data(count: 32)
         let status = derived.withUnsafeMutableBytes { derivedBytes in
@@ -79,7 +88,7 @@ enum VaultEnvelope {
                         CCPBKDFAlgorithm(kCCPBKDF2),
                         passwordBytes.baseAddress?.assumingMemoryBound(to: Int8.self), passwordData.count,
                         saltBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), salt.count,
-                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations),
+                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), rounds,
                         derivedBytes.baseAddress?.assumingMemoryBound(to: UInt8.self), 32
                     )
                 }

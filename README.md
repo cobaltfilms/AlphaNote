@@ -39,8 +39,13 @@ between thoughts.
 
 ```bash
 swift build                      # debug binary (.build/debug/AlphaNote)
-scripts/build-app.sh 1.2.0 --zip # AlphaNote.app + zip; CODESIGN_IDENTITY=... for a stable signature
+scripts/build-app.sh 1.2.0 --zip # AlphaNote.app + zip, ad hoc signature (local testing only)
+scripts/build-app.sh 1.2.0 --zip --release  # Developer ID + hardened runtime + notarized + stapled
 ```
+
+`scripts/release.sh` only publishes a macOS build that passes
+`scripts/check-macos-signature.sh` (Developer ID of team 58NDAKGRPT, hardened
+runtime, notarized, stapled); it refuses an ad hoc build.
 
 ## Test
 
@@ -81,10 +86,22 @@ on-device classifier and the keyword fallback. See `RESUME-IA.md` and `ml/`.
 
 ## Downloads & updates
 
-Signed builds for macOS and Android are published in
+Builds for macOS and Android are published in
 [Releases](https://github.com/cobaltfilms/AlphaNote/releases). The apps check
 `appcast.json` (macOS) and `appcast-android.json` (Android) on the `main`
 branch of this repository — please keep these files at the root.
+
+Signing: macOS releases up to **0.6.2 are ad hoc signed** (not Developer ID,
+not notarized). From the next release, macOS builds are signed with Cobalt
+Films' Developer ID, hardened and notarized, and the in-app updater installs
+an update only if it carries that same signature (same team, same bundle id,
+notarized) and is newer than the running version; a local ad hoc build opens
+the release page instead. Releases up to 0.6.2 do not contain that check:
+their updater installs the zip named by the appcast without verifying it,
+which is also how they move to the first Developer ID release. Android APKs up to **0.6.2 are signed with a debug key**; release
+builds now require AlphaNote's release key, and `scripts/release-android.sh`
+publishes an APK only if its certificate matches
+`Android/release-signing-cert.sha256` (see `docs/ANDROID-SIGNING.md`).
 
 ## Contributing
 

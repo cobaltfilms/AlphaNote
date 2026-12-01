@@ -1,18 +1,40 @@
 #!/usr/bin/env bash
 #
-# Emballe le binaire SPM d'AlphaNote en AlphaNote.app (Info.plist + signature
-# ad-hoc), seul format sur lequel le système de mise à jour peut remplacer
-# l'app elle-même.
+# Emballe le binaire SPM d'AlphaNote en AlphaNote.app (Info.plist, icône,
+# signature sous runtime renforcé), seul format que l'updater sait remplacer.
 #
 # Usage:
-#   scripts/build-app.sh                 # version 0.1.0
-#   scripts/build-app.sh 1.2.0           # version explicite
-#   scripts/build-app.sh 1.2.0 --zip     # + AlphaNote-1.2.0.zip pour l'appcast
+#   scripts/build-app.sh                            # version 0.1.0, ad hoc
+#   scripts/build-app.sh 1.2.0                      # version explicite
+#   scripts/build-app.sh 1.2.0 --zip                # + AlphaNote-1.2.0.zip
+#   scripts/build-app.sh 1.2.0 --zip --release      # build publiable (voir plus bas)
 #
+# Sans --release : signature ad hoc ("-") sauf CODESIGN_IDENTITY. Bon pour
+# tester en local, jamais pour publier : l'updater n'installe qu'une app signée
+# Developer ID par la même équipe et notarisée.
+#
+# --release : identité « Developer ID Application » obligatoire (CODESIGN_IDENTITY,
+# sinon celle de l'équipe TEAM_ID trouvée dans le trousseau), runtime renforcé,
+# horodatage, code imbriqué signé d'abord (jamais --deep), notarisation
+# (profil notarytool NOTARY_PROFILE) et agrafage, puis contrôle complet par
+# scripts/check-macos-signature.sh. Toute étape qui échoue arrête le build :
+# une release ad hoc ou non notarisée ne sort jamais d'ici.
+#
+# Environnement : CODESIGN_IDENTITY, TEAM_ID (58NDAKGRPT), NOTARY_PROFILE
+# (AlphaSub-notary : un seul profil pour toute la suite, comme AlphaDCP).
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
-MAKE_ZIP="${2:-}"
+VERSION="0.1.0"
+MAKE_ZIP=0
+RELEASE=0
+for arg in "$@"; do
+    case "$arg" in
+        --zip) MAKE_ZIP=1 ;;
+        --release) RELEASE=1 ;;
+        -*) echo "✗ option inconnue : $arg" >&2; exit 2 ;;
+        *) VERSION="$arg" ;;
+    esac
+done
 
 APP_NAME="AlphaNote"
 BUNDLE_ID="be.cobaltfilms.alphanote"
@@ -21,6 +43,26 @@ MIN_MACOS="14.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
+ENTITLEMENTS="$ROOT/scripts/AlphaNote.entitlements"
+TEAM_ID="${TEAM_ID:-58NDAKGRPT}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-AlphaSub-notary}"
+
+# Identité de signature, vérifiée AVANT de compiler : une release sans
+# Developer ID s'arrête tout de suite.
+if [[ "$RELEASE" == 1 ]]; then
+    if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+        CODESIGN_IDENTITY="$(security find-identity -v -p codesigning \
+            | sed -n "s/.*\"\(Developer ID Application: .* ($TEAM_ID)\)\"\$/\1/p" | head -1)"
+    fi
+    if [[ "${CODESIGN_IDENTITY:-}" != "Developer ID Application: "* ]]; then
+        echo "✗ --release exige une identité « Developer ID Application » (équipe $TEAM_ID) :" >&2
+        echo "  CODESIGN_IDENTITY=\"Developer ID Application: … ($TEAM_ID)\", ou le certificat dans le trousseau." >&2
+        echo "  Une release n'est jamais signée ad hoc." >&2
+        exit 1
+    fi
+else
+    CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+fi
 
 echo "› swift build -c release"
 swift build -c release
@@ -81,18 +123,62 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Identité de signature : ad-hoc ("-") par défaut. Une identité stable
-# (Developer ID ou certificat auto-signé importé dans le trousseau) évite que
-# macOS redemande l'accès au mot de passe Nextcloud à chaque mise à jour.
-#   CODESIGN_IDENTITY="Developer ID Application: Cobalt Films" scripts/build-app.sh 1.2.0
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+# Signature : une seule signature par code, de l'intérieur vers l'extérieur,
+# jamais --deep, toujours sous runtime renforcé, aucune exception de
+# validation des bibliothèques. Ad hoc ("-") hors release : pas d'horodatage.
+sign() {
+    local args=(--force --sign "$CODESIGN_IDENTITY" --options runtime)
+    if [[ "$CODESIGN_IDENTITY" != "-" ]]; then args+=(--timestamp); fi
+    codesign "${args[@]}" "$@"
+}
+
+# Ordre de profondeur décroissante (les chemins n'ont pas de saut de ligne).
+deepest_first() { awk -F/ '{ print NF "\t" $0 }' | sort -rn | cut -f2-; }
+
 echo "› signature (${CODESIGN_IDENTITY})"
-codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP"
-codesign --verify --deep --strict "$APP" && echo "  signature OK"
+# 1. Mach-O isolés (dylibs, outils) hors exécutable principal.
+while IFS= read -r path; do
+    [[ "$path" == "$APP/Contents/MacOS/$APP_NAME" ]] && continue
+    if file -b "$path" | grep -q '^Mach-O'; then sign "$path"; fi
+done < <(find "$APP/Contents" -type f | deepest_first)
+# 2. Bundles de code imbriqués (frameworks, XPC, extensions, apps auxiliaires).
+while IFS= read -r path; do
+    sign "$path"
+done < <(find "$APP/Contents" -mindepth 1 -type d \
+    \( -name '*.framework' -o -name '*.xpc' -o -name '*.appex' -o -name '*.app' \) | deepest_first)
+# 3. L'app elle-même, avec ses seuls entitlements (micro, Apple Events).
+sign --entitlements "$ENTITLEMENTS" "$APP"
+codesign --verify --strict --deep --verbose=1 "$APP"
+echo "  signature OK"
+
+if [[ "$RELEASE" == 1 ]]; then
+    echo "› notarisation (profil notarytool « $NOTARY_PROFILE »)"
+    # Abandon plutôt que saut : une release non notarisée a l'air normale et
+    # l'updater la refuserait chez tout le monde (leçon d'AlphaDCP).
+    if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+        echo "✗ profil notarytool « $NOTARY_PROFILE » illisible (trousseau verrouillé ?)." >&2
+        echo "  Déverrouiller : security unlock-keychain ~/Library/Keychains/login.keychain-db" >&2
+        echo "  Créer le profil (Terminal, une fois) : xcrun notarytool store-credentials \"$NOTARY_PROFILE\" --team-id $TEAM_ID --apple-id <identifiant Apple>" >&2
+        exit 1
+    fi
+    NOTARY_DIR="$(mktemp -d)"
+    ditto -c -k --keepParent "$APP" "$NOTARY_DIR/$APP_NAME.zip"
+    NOTARY_RESULT="$(xcrun notarytool submit "$NOTARY_DIR/$APP_NAME.zip" \
+        --keychain-profile "$NOTARY_PROFILE" --wait --output-format json)"
+    rm -rf "$NOTARY_DIR"
+    if ! python3 -c 'import json,sys; sys.exit(json.loads(sys.argv[1]).get("status") != "Accepted")' "$NOTARY_RESULT"; then
+        echo "✗ notarisation refusée : $NOTARY_RESULT" >&2
+        echo "  Détail : xcrun notarytool log <id> --keychain-profile \"$NOTARY_PROFILE\"" >&2
+        exit 1
+    fi
+    echo "› agrafage du ticket"
+    xcrun stapler staple "$APP"
+    bash "$ROOT/scripts/check-macos-signature.sh" "$APP"
+fi
 
 echo "✓ $APP (v$VERSION)"
 
-if [[ "$MAKE_ZIP" == "--zip" ]]; then
+if [[ "$MAKE_ZIP" == 1 ]]; then
     ZIP="$DIST/$APP_NAME-$VERSION.zip"
     echo "› zip de release : $ZIP"
     ditto -c -k --keepParent "$APP" "$ZIP"

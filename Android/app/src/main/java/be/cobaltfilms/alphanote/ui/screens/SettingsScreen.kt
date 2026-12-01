@@ -235,7 +235,11 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             if (page == "synchro") SettingsCard("Synchronisation Nextcloud") {
                 Text("Mêmes notes que sur le Mac : dossier AlphaNote/notes de ton Nextcloud, un JSON par note.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                 OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localServerUrl, onValueChange = { localServerUrl = it }, singleLine = true,
-                    label = { Text("Serveur") }, placeholder = { Text("https://cloud.example.com") })
+                    label = { Text("Serveur") }, placeholder = { Text("https://cloud.example.com") },
+                    isError = cleartextRefused(localServerUrl, localOnly = false),
+                    supportingText = if (cleartextRefused(localServerUrl, localOnly = false)) {
+                        { Text(be.cobaltfilms.alphanote.services.CleartextPolicy.NEXTCLOUD_HTTP_REFUSED) }
+                    } else null)
                 OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localUsername, onValueChange = { localUsername = it }, singleLine = true, label = { Text("Identifiant") })
                 OutlinedTextField(
                     modifier = Modifier.fillMaxWidth(), value = localPassword, onValueChange = { localPassword = it }, singleLine = true,
@@ -316,7 +320,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         else -> "Il faut un serveur JEV : le téléphone n'a pas de modèle capable de rédiger."
                     }
                 )
-                Text("Seule la phrase de la demande quitte le téléphone, et seulement vers un serveur JEV si vous en utilisez un : jamais le contenu des notes.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                Text("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale du téléphone (Google, éventuellement en ligne).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
 
             if (page == "ia") SettingsCard("Rédaction des formules") {
@@ -326,7 +330,12 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             if (page == "ia") SettingsCard("Serveur JEV (facultatif)") {
                 SwitchSetting("Utiliser un serveur JEV", "Pour classer les demandes avec votre propre serveur et rédiger les formules.", aiSettings.enabled, viewModel::setAiEnabled)
                 if (aiSettings.enabled) {
-                    OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") })
+                    OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") },
+                        placeholder = { Text("https://jev.exemple.com") },
+                        isError = cleartextRefused(localJevUrl, localOnly = true),
+                        supportingText = if (cleartextRefused(localJevUrl, localOnly = true)) {
+                            { Text(be.cobaltfilms.alphanote.services.CleartextPolicy.JEV_HTTP_REFUSED) }
+                        } else null)
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessId, onValueChange = { localAccessId = it }, singleLine = true,
                         label = { Text("Jeton d'accès — Client ID") }, supportingText = { Text("Cloudflare Access ; vide pour un serveur local ou Tailscale.") })
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessSecret, onValueChange = { localAccessSecret = it }, singleLine = true,
@@ -507,4 +516,13 @@ private fun EngineRow(title: String, value: String, detail: String) {
         }
         Text(detail, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
     }
+}
+
+/** Adresse http:// que l'app refusera (Nextcloud : hors boucle locale ; JEV : hors réseau local). */
+private fun cleartextRefused(url: String, localOnly: Boolean): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true)) return false
+    val host = android.net.Uri.parse(trimmed).host ?: return true
+    val policy = be.cobaltfilms.alphanote.services.CleartextPolicy
+    return if (localOnly) !policy.isLocalNetwork(host) else !policy.isLoopback(host)
 }

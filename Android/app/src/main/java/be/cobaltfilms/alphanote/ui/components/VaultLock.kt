@@ -17,7 +17,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +49,26 @@ import be.cobaltfilms.alphanote.vault.VaultKeyring
  * VaultLockView.swift) : empreinte ou mot de passe maître, ou première mise en
  * place du mot de passe sur ce téléphone.
  */
+/**
+ * FLAG_SECURE tant qu'une note sécurisée est à l'écran : ni capture d'écran,
+ * ni enregistrement, ni vignette dans les apps récentes. Retiré en quittant la note.
+ */
+@Composable
+fun SecureWindow(enabled: Boolean) {
+    val context = LocalContext.current
+    DisposableEffect(enabled, context) {
+        val window = context.findActivity()?.window
+        if (enabled) window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { if (enabled) window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun VaultLockScreen(title: String, sealedContents: () -> List<String>, modifier: Modifier = Modifier) {
     val palette = LocalAlphaPalette.current

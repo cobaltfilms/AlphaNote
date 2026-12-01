@@ -62,7 +62,10 @@ class AISettingsRepository(context: Context) {
     suspend fun setFormulaDraftEnabled(enabled: Boolean) { dataStore.edit { it[FORMULA_DRAFT] = enabled } }
 
     companion object {
-        const val JEV_URL_DEFAULT = "http://192.168.3.169:8096"
+        // Aucun serveur par défaut : l'utilisateur saisit le sien. Une adresse
+        // privée par défaut enverrait les demandes, en clair, à n'importe quelle
+        // machine qui porte cette adresse sur le réseau local.
+        const val JEV_URL_DEFAULT = ""
         const val JEV_DELAI_DEFAULT = 20_000
         private val ENABLED = booleanPreferencesKey("jev_enabled")
         private val JEV_URL = stringPreferencesKey("jev_url")

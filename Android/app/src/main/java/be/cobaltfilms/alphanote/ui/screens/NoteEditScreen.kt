@@ -46,6 +46,7 @@ import be.cobaltfilms.alphanote.domain.NoteThemes
 import be.cobaltfilms.alphanote.ui.components.ThemeDialog
 import be.cobaltfilms.alphanote.ui.components.VoiceNoteStrip
 import be.cobaltfilms.alphanote.ui.components.VoiceRecordingBanner
+import be.cobaltfilms.alphanote.ui.components.SecureWindow
 import be.cobaltfilms.alphanote.ui.components.VaultLockScreen
 import be.cobaltfilms.alphanote.vault.VaultKeyring
 import androidx.compose.material3.Icon
@@ -99,6 +100,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     val palette = LocalAlphaPalette.current
     val currentNote by viewModel.currentNote.collectAsState()
     val vaultUnlocked by VaultKeyring.isUnlocked.collectAsState()
+    SecureWindow(enabled = currentNote?.isVault == true)
     val settings by viewModel.settings.collectAsState()
     val isRouting by viewModel.isRouting.collectAsState()
     val clipboard = LocalClipboardManager.current

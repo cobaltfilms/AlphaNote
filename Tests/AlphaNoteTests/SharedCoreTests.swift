@@ -88,4 +88,22 @@ final class SharedCoreTests: XCTestCase {
         }
         XCTAssertEqual(NoteAttachments.withImages("A\n", content: "A\n"), "A\n")
     }
+
+    // MARK: - Nextcloud : jamais en clair
+
+    /// Identifiants Basic et notes ne partent jamais en http://, sauf vers la
+    /// boucle locale (serveur de test sur l'appareil).
+    func testNextcloudOverHttpIsRefusedExceptLoopback() throws {
+        for refused in ["http://cloud.example.com", "HTTP://cloud.example.com/nextcloud", "http://192.168.1.10", "http://[fd00::1]"] {
+            XCTAssertTrue(NextcloudWebDAVClient.refusesCleartext(refused), refused)
+            XCTAssertThrowsError(try NextcloudWebDAVClient(serverURL: refused, username: "paul", password: "secret"), refused) {
+                guard case .insecureServerURL = $0 as? NextcloudClientError else { return XCTFail("\($0)") }
+            }
+        }
+        for accepted in ["https://cloud.example.com", "http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"] {
+            XCTAssertFalse(NextcloudWebDAVClient.refusesCleartext(accepted), accepted)
+            XCTAssertNoThrow(try NextcloudWebDAVClient(serverURL: accepted, username: "paul", password: "secret"), accepted)
+        }
+        XCTAssertThrowsError(try NextcloudWebDAVClient(serverURL: "ftp://cloud.example.com", username: "p", password: "s"))
+    }
 }

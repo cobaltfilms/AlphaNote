@@ -1,0 +1,14 @@
+# Empreinte SHA-256 du certificat de la clé de release Android d'AlphaNote.
+# Lue par scripts/check-android-signature.sh (appelé par release-android.sh) :
+# un APK n'est publié que s'il est signé par ce certificat. Une empreinte est
+# publique (elle figure dans chaque APK) ; la clé, elle, ne vient jamais ici.
+#
+# Une empreinte par ligne : 64 caractères hexadécimaux (deux-points et
+# majuscules tolérés). La PREMIÈRE ligne est le certificat de release actuel.
+# Les lignes suivantes, facultatives, sont d'anciens certificats acceptés
+# seulement comme ancêtres dans une lignée de rotation (apksigner rotate),
+# p. ex. la clé de debug qui a signé 0.2.1 à 0.6.2 : voir docs/ANDROID-SIGNING.md.
+#
+# Tant que la ligne ci-dessous n'est pas remplacée, aucune release Android
+# ne sort (échec volontaire).
+A_REMPLACER_PAR_L_EMPREINTE_SHA256_DU_CERTIFICAT_DE_RELEASE

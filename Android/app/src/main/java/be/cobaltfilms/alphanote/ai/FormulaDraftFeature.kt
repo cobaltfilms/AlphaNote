@@ -59,6 +59,8 @@ object FormulaDraftFeature {
             transport.post(url, body, maxOf(config.delaiMs, MINIMUM_DELAI_MS), config.headers)
         } catch (error: JEVHttpError) {
             return JEVOutcome.Erreur(error.message("le serveur IA"))
+        } catch (_: JEVCleartextRefused) {
+            return JEVOutcome.Erreur(be.cobaltfilms.alphanote.services.CleartextPolicy.JEV_HTTP_REFUSED)
         } catch (_: Exception) {
             return JEVOutcome.Erreur("Le serveur IA n'a pas répondu.")
         }

@@ -56,7 +56,11 @@ object VaultKeyring {
         val secure = SecurePasswordStore(context, slot = "vault_master")
         store = object : PasswordHolder {
             override fun read() = secure.readPassword()
-            override fun save(password: String) = secure.savePassword(password)
+            override fun save(password: String) {
+                // Jamais en clair : si le Keystore refuse, le coffre reste ouvert
+                // pour la session et le mot de passe sera redemandé au prochain lancement.
+                secure.savePassword(password)
+            }
             override fun clear() = secure.clearPassword()
         }
         prefs = context.applicationContext.getSharedPreferences("alphanote_vault", Context.MODE_PRIVATE)
@@ -199,8 +203,11 @@ object VaultKeyring {
 
     @Synchronized
     private fun key(salt: ByteArray, iterations: Int): ByteArray? {
+        // Clé par sel ET itérations : une note reçue avec le même sel mais
+        // d'autres itérations ne remplace pas la clé qui scelle les notes.
         val id = Base64.getEncoder().encodeToString(salt) + ":" + iterations
         keysBySalt[id]?.let { return it }
+        if (iterations !in VaultEnvelope.ITERATION_RANGE) return null
         val pw = password ?: return null
         return VaultEnvelope.deriveKey(pw, salt, iterations).also { keysBySalt[id] = it }
     }
