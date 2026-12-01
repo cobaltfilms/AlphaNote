@@ -13,6 +13,7 @@
 # Environnement : TEAM_ID (58NDAKGRPT), BUNDLE_ID (be.cobaltfilms.alphanote).
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:?usage : check-macos-signature.sh <AlphaNote.app | AlphaNote-x.y.z.zip>}"
 TEAM_ID="${TEAM_ID:-58NDAKGRPT}"
 BUNDLE_ID="${BUNDLE_ID:-be.cobaltfilms.alphanote}"
@@ -45,7 +46,18 @@ grep -q '^Authority=Developer ID Application: ' <<<"$INFO" || fail "certificat a
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$INFO" || fail "runtime renforcé absent (--options runtime)"
 grep -q '^Timestamp=' <<<"$INFO" || fail "horodatage sécurisé absent (--timestamp)"
 
-ENTITLEMENTS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null || true)"
+# Entitlements : lus ou échec (jamais « vide donc sans relâchement »), puis
+# exactement les clés de scripts/AlphaNote.entitlements, ni plus ni moins.
+plist_keys() {
+    python3 -I -c 'import plistlib, sys
+d = plistlib.loads(sys.stdin.buffer.read())
+if not isinstance(d, dict) or not d: sys.exit(1)
+print("\n".join(sorted(d)))' 2>/dev/null
+}
+SIGNED_KEYS="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plist_keys)" \
+    || fail "entitlements illisibles ou absents (codesign -d --entitlements)"
+EXPECTED_KEYS="$(plist_keys < "$ROOT/scripts/AlphaNote.entitlements")" \
+    || fail "scripts/AlphaNote.entitlements illisible"
 for relaxed in \
     com.apple.security.cs.disable-library-validation \
     com.apple.security.cs.allow-dyld-environment-variables \
@@ -53,10 +65,13 @@ for relaxed in \
     com.apple.security.cs.allow-jit \
     com.apple.security.cs.disable-executable-page-protection \
     com.apple.security.get-task-allow; do
-    if grep -q "$relaxed" <<<"$ENTITLEMENTS"; then
+    if grep -qx "$relaxed" <<<"$SIGNED_KEYS"; then
         fail "entitlement de relâchement interdit : $relaxed"
     fi
 done
+if [[ "$SIGNED_KEYS" != "$EXPECTED_KEYS" ]]; then
+    fail "entitlements signés différents de scripts/AlphaNote.entitlements : $(tr '\n' ' ' <<<"$SIGNED_KEYS")"
+fi
 
 # Exactement l'exigence de l'updater (UpdateSignature.requirementText).
 REQUIREMENT="anchor apple generic"
