@@ -27,10 +27,11 @@
     <!-- Sauvegarde : aucune (Google ni transfert d'appareil), voir
          res/xml/data_extraction_rules.xml ; la copie des notes passe par
          Nextcloud ou l'export.
-         Trafic en clair : nécessaire à la synchro Wi-Fi avec le Mac et à un
-         serveur JEV local/Tailscale, qu'Android ne sait pas autoriser par
-         plage d'adresses. L'app le borne elle-même (services/CleartextPolicy.kt) :
-         Nextcloud jamais en http://, JEV en http:// seulement en local. -->
+         HTTP sans TLS : nécessaire à la synchro Wi-Fi avec le Mac (dont l'app
+         chiffre elle-même le contenu, docs/SYNC-LAN.md) et à un serveur JEV
+         local/Tailscale, qu'Android ne sait pas autoriser par plage d'adresses.
+         L'app le borne elle-même (services/CleartextPolicy.kt) : Nextcloud
+         jamais en http://, JEV en http:// seulement en local. -->
     <application
         android:name=".AlphaNoteApp"
         android:allowBackup="false"

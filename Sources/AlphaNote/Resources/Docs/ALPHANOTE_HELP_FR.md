@@ -333,9 +333,14 @@ publicité.
   note), les images et les notes vocales, vers votre serveur Nextcloud, en
   HTTPS uniquement. Les notes sécurisées n'y partent que chiffrées.
 - **Synchronisation Wi-Fi directe** (si activée et appairée) : le texte des
-  notes entre le Mac et le téléphone, sur le réseau local, aujourd'hui en HTTP
-  **non chiffré** (jeton d'appairage compris) : à n'activer que sur un réseau
-  de confiance.
+  notes entre le Mac et le téléphone appairé, sur le réseau local seulement,
+  **chiffré et authentifié** (AES-256-GCM ; la clé, créée à l'appairage, ne
+  circule jamais et reste dans le trousseau du Mac et le Keystore d'Android).
+  Un appareil qui se fait passer pour le Mac ne reçoit rien de lisible.
+  Visible sur le Wi-Fi : qu'une synchro a lieu, entre quelles adresses, quand,
+  son volume, le nom du Mac et l'identifiant (aléatoire) du téléphone. Les
+  pièces jointes n'y passent pas. Les versions jusqu'à la 0.6.2 synchronisaient
+  en clair : après la mise à jour, il faut appairer de nouveau.
 - **Dictée** (`⌘K`, barre de commande) : le son passe par la reconnaissance
   vocale du système, qui **peut l'envoyer aux serveurs d'Apple** (Mac, iPhone)
   **ou de Google** (Android). Les **notes vocales** sont transcrites sur
