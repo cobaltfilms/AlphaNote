@@ -303,9 +303,11 @@ locale (embeddings hash-64, aucun réseau).
 - Écritures groupées : une sauvegarde au plus toutes les 400 ms par note, et
   immédiate quand on change de note ou cache la fenêtre.
 - Mot de passe Nextcloud dans le trousseau macOS.
-- Signature : une app signée ad-hoc change d'identité à chaque build, et macOS
-  redemande l'accès au trousseau. Utilisez `CODESIGN_IDENTITY` avec
-  `scripts/build-app.sh` pour une identité stable.
+- Signature : les versions publiées après la 0.6.2 sont signées Developer ID
+  (Cobalt Films), en runtime renforcé, et notarisées par Apple ; les versions
+  jusqu'à la 0.6.2 étaient signées ad hoc. Un build local
+  (`scripts/build-app.sh`) reste ad hoc : il change d'identité à chaque build,
+  et macOS redemande l'accès au trousseau.
 
 ## 9. Dépannage
 
