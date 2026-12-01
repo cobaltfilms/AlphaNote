@@ -41,3 +41,9 @@ iOS/build/
 # copiés dans Sources/AlphaNote/Resources/ML et Android/app/src/main/assets).
 ml/.venv/
 ml/build/
+
+# Secrets locaux (jamais dans le dépôt, qui est public)
+.env
+.env.*
+*.keystore
+*.jks
