@@ -53,8 +53,11 @@ Puis `chmod 600 ~/.alphanote/keystore.properties` et supprimer la copie
 ## 3. Publier l'empreinte du certificat
 
 ```bash
-keytool -list -v -keystore ~/AlphaNoteKeys/alphanote-release.jks -alias alphanote | grep 'SHA256:'
+keytool -J-Duser.language=en -list -v -keystore ~/AlphaNoteKeys/alphanote-release.jks -alias alphanote | grep 'SHA256:'
 ```
+
+(`-J-Duser.language=en` : sur un Mac en français, keytool écrit « SHA 256: » et
+le `grep` ne trouverait rien.)
 
 Remplacer la ligne réservée de `Android/release-signing-cert.sha256` par cette
 empreinte (deux-points tolérés), et committer : une empreinte est publique.
@@ -95,7 +98,12 @@ scripts/release-android.sh 0.7.0 "Notes…"
 ```
 
 Le script re-signe l'APK (ancienne clé puis nouvelle, `--rotation-min-sdk-version 28`)
-et vérifie le résultat. Limite : Android 8.0/8.1 (API 26-27) ne connaît pas la
+et vérifie le résultat. Dès que l'ancienne empreinte est en deuxième ligne,
+`check-android-signature.sh` **refuse un APK sans la lignée** : lancer
+`release-android.sh` sans ces variables ne publie donc rien, au lieu de sortir
+un APK signé par la seule clé de release que les téléphones déjà équipés
+refuseraient d'installer (test : `scripts/test-check-android-signature.sh`,
+clés jetables). Limite : Android 8.0/8.1 (API 26-27) ne connaît pas la
 rotation et continue de vérifier l'ancienne clé ; passer `minSdk` à 28 dans une
 version ultérieure pour la retirer. Une fois la rotation faite, ranger
 `~/.android/debug.keystore` hors ligne avec la clé de release.
