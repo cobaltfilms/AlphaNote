@@ -21,6 +21,7 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
     private val ivKey = slot?.let { "${it}_password_iv" } ?: IV_KEY
     private val keyAlias = slot?.let { "AlphaNote${it.replaceFirstChar { c -> c.uppercase() }}PasswordKey" } ?: KEY_ALIAS
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val isDefaultSlot = slot == null
     private var keystoreFailed = false
 
     companion object {
@@ -71,12 +72,16 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
     }
 
     fun clearPassword() {
-        prefs.edit()
+        val editor = prefs.edit()
             .remove(ivKey)
             .remove(passwordKey)
             .remove(fallbackKey)
-            .remove("keystore_failed")
-            .apply()
+        // « keystore_failed » est commun à tous les emplacements : effacer la clé
+        // Wi-Fi ne doit pas faire croire que le mot de passe Nextcloud, lui, est
+        // dans le Keystore (il deviendrait illisible). Seul l'emplacement
+        // d'origine le remet à zéro, comme avant.
+        if (isDefaultSlot) editor.remove("keystore_failed")
+        editor.apply()
     }
 
     fun isUsingFallback(): Boolean = keystoreFailed

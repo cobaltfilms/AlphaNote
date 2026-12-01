@@ -70,14 +70,31 @@ enum LANHTTP {
         case tooLarge
     }
 
+    /// Les en-têtes d'une requête, une fois complets : de quoi décider si le
+    /// corps sera lu, avant de l'accumuler.
+    struct Head: Equatable {
+        let method: String
+        let path: String
+        let headers: [String: String]
+        let contentLength: Int
+        /// Nombre d'octets avant le corps (ligne de requête, en-têtes, ligne vide).
+        let headerLength: Int
+    }
+
+    enum HeadResult: Equatable {
+        case incomplete
+        case invalid
+        case head(Head)
+    }
+
     /// Taille de corps acceptée pour une route : seules les requêtes chiffrées
     /// ont droit à un gros corps.
     static func bodyLimit(path: String) -> Int {
         path.hasPrefix(sealedPathPrefix) ? maxSealedBodyBytes : maxPlainBodyBytes
     }
 
-    /// Lit une requête HTTP/1.1 complète (en-têtes + Content-Length) dans `buffer`.
-    static func parse(_ buffer: Data) -> ParseResult {
+    /// Lit la ligne de requête et les en-têtes ; le corps n'est pas regardé.
+    static func parseHead(_ buffer: Data) -> HeadResult {
         let separator = Data("\r\n\r\n".utf8)
         guard let headerEnd = buffer.range(of: separator) else {
             return buffer.count > maxHeaderBytes ? .invalid : .incomplete
@@ -101,13 +118,29 @@ enum LANHTTP {
         let lengthText = headers["content-length"] ?? "0"
         guard !lengthText.isEmpty, lengthText.utf8.count <= 9,
               lengthText.utf8.allSatisfy({ (48...57).contains($0) }), let length = Int(lengthText) else { return .invalid }
-        let path = String(requestLine[1])
-        guard length <= bodyLimit(path: path) else { return .tooLarge }
+        return .head(Head(method: String(requestLine[0]), path: String(requestLine[1]), headers: headers, contentLength: length,
+                          headerLength: buffer.distance(from: buffer.startIndex, to: headerEnd.upperBound)))
+    }
 
-        let bodyStart = headerEnd.upperBound
-        guard buffer.distance(from: bodyStart, to: buffer.endIndex) >= length else { return .incomplete }
-        let body = buffer[bodyStart..<buffer.index(bodyStart, offsetBy: length)]
-        return .complete(LANRequest(method: String(requestLine[0]), path: path, headers: headers, body: Data(body)))
+    /// La requête complète ; `buffer` doit contenir tout le corps annoncé.
+    static func request(from head: Head, in buffer: Data) -> LANRequest {
+        let bodyStart = buffer.index(buffer.startIndex, offsetBy: head.headerLength)
+        let body = buffer[bodyStart..<buffer.index(bodyStart, offsetBy: head.contentLength)]
+        return LANRequest(method: head.method, path: head.path, headers: head.headers, body: Data(body))
+    }
+
+    /// Lit une requête HTTP/1.1 complète (en-têtes + Content-Length) dans `buffer`.
+    static func parse(_ buffer: Data) -> ParseResult {
+        switch parseHead(buffer) {
+        case .incomplete:
+            return .incomplete
+        case .invalid:
+            return .invalid
+        case let .head(head):
+            guard head.contentLength <= bodyLimit(path: head.path) else { return .tooLarge }
+            guard buffer.count - head.headerLength >= head.contentLength else { return .incomplete }
+            return .complete(request(from: head, in: buffer))
+        }
     }
 
     static func serialize(_ response: LANResponse) -> Data {
@@ -118,6 +151,7 @@ enum LANHTTP {
         case 401: reason = "Unauthorized"
         case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
+        case 409: reason = "Conflict"
         case 410: reason = "Gone"
         case 413: reason = "Payload Too Large"
         case 503: reason = "Service Unavailable"
@@ -225,6 +259,9 @@ final class LANPairing {
     static let legacyRevokedKey = "lanLegacyPairingsRevoked"
     static let serverIdKey = "lanServerId"
     static let maxDeviceNameLength = 100
+    /// Après un refus du trousseau, il n'est pas redemandé avant ce délai par
+    /// une requête venue du réseau (seule une action de l'utilisateur le fait).
+    static let keychainRetryDelay: TimeInterval = 15 * 60
 
     private let defaults: UserDefaults
     private let keyStore: LANKeyStore
@@ -240,6 +277,7 @@ final class LANPairing {
     private var devices: [LANPairedDevice]
     /// Nil tant que le trousseau n'a pas été lu.
     private var keys: [String: Data]?
+    private var keysFailedAt: Date?
 
     init(defaults: UserDefaults = .standard, keyStore: LANKeyStore = LANKeychainKeyStore()) {
         self.defaults = defaults
@@ -250,6 +288,7 @@ final class LANPairing {
         } else {
             devices = []
         }
+        revokeLegacyPairings()
     }
 
     // MARK: Ancien protocole
@@ -344,18 +383,38 @@ final class LANPairing {
 
     /// Clé d'appairage d'un téléphone appairé ; nil s'il ne l'est pas (ou plus).
     /// Lève une erreur si le trousseau est inaccessible.
-    func pairKey(for deviceId: String) throws -> Data? {
+    func pairKey(for deviceId: String, now: Date = Date()) throws -> Data? {
         guard isPaired(deviceId) else { return nil }
         keyLock.lock(); defer { keyLock.unlock() }
-        return try loadedKeys()[deviceId]
+        return try loadedKeys(now: now)[deviceId]
     }
 
-    /// À appeler avec `keyLock` tenu.
-    private func loadedKeys() throws -> [String: Data] {
+    /// Lit les clés du trousseau maintenant, à un moment choisi (démarrage du
+    /// serveur, appairage) : si macOS doit poser une question, ce n'est pas au
+    /// gré d'une requête venue du réseau.
+    func preloadKeys(now: Date = Date()) {
+        keyLock.lock(); defer { keyLock.unlock() }
+        _ = try? loadedKeys(byUser: true, now: now)
+    }
+
+    /// À appeler avec `keyLock` tenu. Une requête anonyme porte l'identifiant
+    /// (public) d'un téléphone appairé et arrive jusqu'ici : après un échec,
+    /// elle ne relance pas le trousseau avant `keychainRetryDelay`.
+    private func loadedKeys(byUser: Bool = false, now: Date = Date()) throws -> [String: Data] {
         if let keys { return keys }
-        let loaded = try keyStore.loadKeys()
-        keys = loaded
-        return loaded
+        if !byUser, let keysFailedAt, now.timeIntervalSince(keysFailedAt) < Self.keychainRetryDelay,
+           now.timeIntervalSince(keysFailedAt) >= 0 {
+            throw KeychainServiceError.osStatus(errSecInteractionNotAllowed)
+        }
+        do {
+            let loaded = try keyStore.loadKeys()
+            keys = loaded
+            keysFailedAt = nil
+            return loaded
+        } catch {
+            keysFailedAt = now
+            throw error
+        }
     }
 
     private func storeDevices() {
@@ -405,7 +464,8 @@ final class LANPairing {
         // 3. La clé dans le trousseau, puis le téléphone dans la liste.
         keyLock.lock()
         do {
-            var updated = try loadedKeys()
+            // Appairage voulu par l'utilisateur (il vient de donner le code) : le trousseau est sollicité.
+            var updated = try loadedKeys(byUser: true, now: now)
             updated[request.deviceId] = derived.pairKey
             try keyStore.saveKeys(updated)
             keys = updated
@@ -433,8 +493,25 @@ final class LANPairing {
         storeDevices()
         lock.unlock()
 
-        keyLock.lock(); defer { keyLock.unlock() }
-        if var updated = try? loadedKeys(), updated.removeValue(forKey: deviceId) != nil {
+        // La clé : tout de suite si le trousseau est déjà lu et libre. Sinon en
+        // arrière-plan — une question du trousseau est peut-être en attente, et
+        // ce fil (celui des réglages) ne doit jamais l'attendre. Le retrait de
+        // la liste, ci-dessus, suffit à révoquer le téléphone.
+        if keyLock.try() {
+            let loaded = keys != nil
+            if loaded { removeKey(of: deviceId) }
+            keyLock.unlock()
+            if loaded { return }
+        }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            keyLock.lock(); defer { keyLock.unlock() }
+            removeKey(of: deviceId)
+        }
+    }
+
+    /// À appeler avec `keyLock` tenu.
+    private func removeKey(of deviceId: String) {
+        if var updated = try? loadedKeys(byUser: true), updated.removeValue(forKey: deviceId) != nil {
             try? keyStore.saveKeys(updated)
             keys = updated
         }
@@ -456,6 +533,8 @@ final class LANSessionStore {
         let deviceId: String
         let keys: LANSessionKeys
         let createdAt: Date
+        /// Étiquette de la demande d'ouverture : la même demande ne sert pas deux fois.
+        let helloTag: Data
         var lastCounter: UInt64 = 0
     }
 
@@ -467,17 +546,40 @@ final class LANSessionStore {
         return sessions.count
     }
 
-    func open(id: Data, deviceId: String, keys: LANSessionKeys, now: Date) {
+    /// Cette demande d'ouverture a-t-elle déjà donné une session encore en vie ?
+    func hasSeen(helloTag: Data, deviceId: String, now: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sessions.values.contains {
+            $0.deviceId == deviceId && $0.helloTag == helloTag && now.timeIntervalSince($0.createdAt) < Self.lifetime
+        }
+    }
+
+    func isOpen(_ sessionId: Data, now: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let session = sessions[sessionId] else { return false }
+        return now.timeIntervalSince(session.createdAt) < Self.lifetime
+    }
+
+    /// Faux : la même demande d'ouverture a déjà servi (rejeu) ; rien n'est créé.
+    @discardableResult
+    func open(id: Data, deviceId: String, keys: LANSessionKeys, helloTag: Data, now: Date) -> Bool {
         lock.lock(); defer { lock.unlock() }
         sessions = sessions.filter { now.timeIntervalSince($0.value.createdAt) < Self.lifetime }
-        // Les plus anciennes cèdent la place : par téléphone, puis au total.
-        let mine = sessions.values.filter { $0.deviceId == deviceId }.sorted { $0.createdAt < $1.createdAt }
-        for old in mine.prefix(max(0, mine.count - Self.maxSessionsPerDevice + 1)) { sessions[old.id] = nil }
-        if sessions.count >= Self.maxSessions {
-            let oldest = sessions.values.sorted { $0.createdAt < $1.createdAt }.prefix(sessions.count - Self.maxSessions + 1)
-            for old in oldest { sessions[old.id] = nil }
+        guard !sessions.values.contains(where: { $0.deviceId == deviceId && $0.helloTag == helloTag }) else { return false }
+
+        // Place à faire : par téléphone, puis au total. Les sessions jamais
+        // utilisées partent d'abord — c'est tout ce que laisse le rejeu d'une
+        // ancienne ouverture, qui ne doit pas chasser une session qui sert.
+        func evict(from candidates: [Session], keeping limit: Int) {
+            let ordered = candidates.sorted {
+                ($0.lastCounter == 0 ? 0 : 1, $0.createdAt) < ($1.lastCounter == 0 ? 0 : 1, $1.createdAt)
+            }
+            for old in ordered.prefix(max(0, candidates.count - limit)) { sessions[old.id] = nil }
         }
-        sessions[id] = Session(id: id, deviceId: deviceId, keys: keys, createdAt: now)
+        evict(from: sessions.values.filter { $0.deviceId == deviceId }, keeping: Self.maxSessionsPerDevice - 1)
+        evict(from: Array(sessions.values), keeping: Self.maxSessions - 1)
+        sessions[id] = Session(id: id, deviceId: deviceId, keys: keys, createdAt: now, helloTag: helloTag)
+        return true
     }
 
     /// Déchiffre une requête. Nil : session inconnue ou expirée, compteur déjà
@@ -622,7 +724,7 @@ struct LANSyncRouter {
         let pairKey: Data
         do {
             // Téléphone inconnu et preuve fausse donnent la même réponse.
-            guard let stored = try pairing.pairKey(for: deviceId) else { return .error(401, "unpaired") }
+            guard let stored = try pairing.pairKey(for: deviceId, now: now()) else { return .error(401, "unpaired") }
             pairKey = stored
         } catch {
             return .error(503, "storage")
@@ -632,6 +734,9 @@ struct LANSyncRouter {
         guard LANCrypto.isValid(tag: tag, key: LANCrypto.sessionHelloTagKey(pairKey: pairKey), hello) else {
             return .error(401, "unpaired")
         }
+        // Une ouverture captée puis rejouée : elle ne donnerait qu'une session
+        // inutilisable, mais elle prendrait une place. Refusée.
+        guard !sessions.hasSeen(helloTag: tag, deviceId: deviceId, now: now()) else { return .error(409, "replay") }
 
         let ephemeral = entropy.ephemeralKey()
         guard let secret = try? LANCrypto.sharedSecret(ephemeral, peerPublicKey: clientKey) else { return .error(400, "invalid") }
@@ -639,7 +744,9 @@ struct LANSyncRouter {
         let sessionId = entropy.bytes(LANProtocol.sessionIdLength)
         let accept = LANCrypto.sessionAcceptTranscript(hello: hello, serverKey: serverKey, sessionId: sessionId)
         let keys = LANCrypto.sessionKeys(sharedSecret: secret, pairKey: pairKey, acceptTranscript: accept)
-        sessions.open(id: sessionId, deviceId: deviceId, keys: keys, now: now())
+        guard sessions.open(id: sessionId, deviceId: deviceId, keys: keys, helloTag: tag, now: now()) else {
+            return .error(409, "replay")
+        }
 
         return .json(200, [
             "serverKey": serverKey.base64EncodedString(),
@@ -650,13 +757,19 @@ struct LANSyncRouter {
 
     // MARK: Requête chiffrée
 
-    private func call(path: String, sealed: Data) -> LANResponse {
+    /// `/v2/call/<session>/<compteur>` → la session et le compteur visés.
+    static func callTarget(path rawPath: String) -> (sessionId: Data, counter: UInt64)? {
+        let path = rawPath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rawPath
+        guard path.hasPrefix(LANHTTP.sealedPathPrefix) else { return nil }
         let parts = path.dropFirst(LANHTTP.sealedPathPrefix.count).split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2,
               let sessionId = LANCrypto.data(hex: String(parts[0])), sessionId.count == LANProtocol.sessionIdLength,
-              let counter = Self.counter(String(parts[1])) else {
-            return .error(400, "invalid")
-        }
+              let counter = counter(String(parts[1])) else { return nil }
+        return (sessionId, counter)
+    }
+
+    private func call(path: String, sealed: Data) -> LANResponse {
+        guard let (sessionId, counter) = Self.callTarget(path: path) else { return .error(400, "invalid") }
         guard let (session, plaintext) = sessions.openRequest(sessionId: sessionId, counter: counter, sealed: sealed, now: now()) else {
             return .error(401, "session")
         }
@@ -785,7 +898,9 @@ final class LANSyncServer {
     /// 127.0.0.1, sans annonce Bonjour).
     func start(advertise: Bool = true, loopbackOnly: Bool = false) {
         guard listener == nil else { return }
-        pairing.revokeLegacyPairings()
+        // Le trousseau est lu maintenant, hors du fil principal : s'il doit poser
+        // une question, c'est à l'activation, pas à l'arrivée d'une requête.
+        queue.async { [pairing] in pairing.preloadKeys() }
         do {
             let listener = try NWListener(using: Self.parameters(loopbackOnly: loopbackOnly))
             if advertise {
@@ -850,29 +965,57 @@ final class LANSyncServer {
         connection.start(queue: queue)
         // Une connexion qui traîne (requête jamais finie, réponse jamais lue) est fermée.
         queue.asyncAfter(deadline: .now() + connectionDeadline) { [weak connection] in connection?.cancel() }
-        receive(connection, buffer: Data())
+        receive(connection, into: Inbound())
     }
 
-    private func receive(_ connection: NWConnection, buffer: Data) {
+    /// Ce qu'une connexion a envoyé jusqu'ici. Un seul tampon, jamais partagé :
+    /// chaque paquet s'y ajoute sans recopier ce qui précède.
+    private final class Inbound {
+        var data = Data()
+        var head: LANHTTP.Head?
+    }
+
+    private func receive(_ connection: NWConnection, into inbound: Inbound) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
             guard let self else { connection.cancel(); return }
-            var collected = buffer
-            if let data { collected.append(data) }
-            switch LANHTTP.parse(collected) {
-            case let .complete(request):
-                self.send(self.router.handle(request), on: connection)
-            case .invalid:
-                self.send(.error(400, "invalid"), on: connection)
-            case .tooLarge:
-                self.send(.error(413, "too-large"), on: connection)
-            case .incomplete:
-                if isComplete || error != nil {
-                    connection.cancel()
-                } else {
-                    self.receive(connection, buffer: collected)
+            if let data { inbound.data.append(data) }
+
+            // Les en-têtes sont lus une fois ; le corps n'est accumulé que s'il est admis.
+            if inbound.head == nil {
+                switch LANHTTP.parseHead(inbound.data) {
+                case .incomplete:
+                    break
+                case .invalid:
+                    return self.send(.error(400, "invalid"), on: connection)
+                case let .head(head):
+                    if let refusal = self.refusal(for: head) { return self.send(refusal, on: connection) }
+                    inbound.head = head
                 }
             }
+            if let head = inbound.head, inbound.data.count >= head.headerLength + head.contentLength {
+                let request = LANHTTP.request(from: head, in: inbound.data)
+                inbound.data = Data()
+                return self.send(self.router.handle(request), on: connection)
+            }
+            if isComplete || error != nil {
+                connection.cancel()
+            } else {
+                self.receive(connection, into: inbound)
+            }
         }
+    }
+
+    /// Décidé sur les en-têtes, avant de lire le corps : sa taille est-elle
+    /// admise ? Un gros corps n'est lu que pour une session ouverte ; sinon la
+    /// réponse est celle d'une session inconnue.
+    private func refusal(for head: LANHTTP.Head) -> LANResponse? {
+        guard head.contentLength <= LANHTTP.bodyLimit(path: head.path) else { return .error(413, "too-large") }
+        if head.contentLength > LANHTTP.maxPlainBodyBytes {
+            guard let target = LANSyncRouter.callTarget(path: head.path), sessions.isOpen(target.sessionId, now: Date()) else {
+                return .error(401, "session")
+            }
+        }
+        return nil
     }
 
     private func send(_ response: LANResponse, on connection: NWConnection) {

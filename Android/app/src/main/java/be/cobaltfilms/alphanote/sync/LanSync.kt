@@ -25,12 +25,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import kotlin.coroutines.resumeWithException
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -79,33 +84,80 @@ interface LanTransport {
     suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse
 }
 
+/** La réponse dépasse ce que le téléphone accepte de lire. */
+class LanResponseTooLargeException : IOException("Réponse trop volumineuse.")
+
+/**
+ * Le transport réel. Tout ce qu'il lit vient d'un appareil qui n'est pas
+ * encore authentifié (ou d'un intermédiaire) : chaque échange est borné en
+ * durée et en taille, et s'interrompt dès que la passe est annulée.
+ */
 class OkHttpLanTransport(
+    /** Durée totale d'un échange d'appairage ou d'ouverture de session. */
+    handshakeTimeoutMs: Long = 8_000,
+    /** Durée totale d'une requête de notes (la liste complète peut être longue). */
+    callTimeoutMs: Long = 60_000
+) : LanTransport {
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
-        // Jamais de redirection ni de proxy : la requête ne part que vers l'adresse trouvée sur le Wi-Fi.
+        // Durée totale : un appareil qui répond octet par octet ne retient pas la synchro.
+        .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+        // Jamais de redirection, de proxy ni de nouvel essai silencieux : la
+        // requête part une fois, vers l'adresse trouvée sur le Wi-Fi.
         .followRedirects(false)
         .followSslRedirects(false)
         .proxy(java.net.Proxy.NO_PROXY)
+        .retryOnConnectionFailure(false)
         .build()
-) : LanTransport {
-    override suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse =
-        withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(peer.baseUrl + path).post(body.toRequestBody(contentType.toMediaType())).build()
-            http.newCall(request).execute().use { response ->
-                LanHttpResponse(response.code, readBounded(response.body?.byteStream(), maxResponseBytes))
-            }
-        }
+    private val handshakeHttp: OkHttpClient = http.newBuilder().callTimeout(handshakeTimeoutMs, TimeUnit.MILLISECONDS).build()
 
-    private fun readBounded(stream: java.io.InputStream?, limit: Int): ByteArray {
-        if (stream == null) return ByteArray(0)
+    override suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse {
+        val request = Request.Builder().url(peer.baseUrl + path).post(body.toRequestBody(contentType.toMediaType())).build()
+        val client = if (maxResponseBytes <= LanSyncClient.MAX_HANDSHAKE_RESPONSE) handshakeHttp else http
+        return suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            // Passe annulée (délai de recherche, app fermée) : l'échange s'arrête tout de suite.
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { LanHttpResponse(it.code, readBounded(it, maxResponseBytes)) }
+                    }
+                    if (continuation.isActive) continuation.resumeWith(result)
+                }
+            })
+        }
+    }
+
+    /** Lit le corps sans jamais garder plus que [limit] octets. */
+    private fun readBounded(response: Response, limit: Int): ByteArray {
+        val body = response.body ?: return ByteArray(0)
+        val announced = body.contentLength()
+        if (announced > limit) throw LanResponseTooLargeException()
+        val stream = body.byteStream()
+        // Longueur annoncée : un seul tableau, pas de recopie.
+        if (announced >= 0) {
+            val exact = ByteArray(announced.toInt())
+            var read = 0
+            while (read < exact.size) {
+                val count = stream.read(exact, read, exact.size - read)
+                if (count < 0) throw IOException("Réponse tronquée.")
+                read += count
+            }
+            return exact
+        }
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
         while (true) {
             val read = stream.read(buffer)
             if (read < 0) break
-            if (out.size() + read > limit) throw IOException("Réponse trop volumineuse.")
+            if (out.size() + read > limit) throw LanResponseTooLargeException()
             out.write(buffer, 0, read)
         }
         return out.toByteArray()
@@ -303,8 +355,12 @@ class LanSyncClient(private val transport: LanTransport = OkHttpLanTransport()) 
         const val JSON = "application/json; charset=utf-8"
         const val BINARY = "application/octet-stream"
         const val MAX_HANDSHAKE_RESPONSE = 16 * 1024
-        /** Toutes les notes en une réponse : large, mais borné. */
-        const val MAX_CALL_RESPONSE = 64 * 1024 * 1024
+        /**
+         * Toutes les notes en une réponse : large, mais borné. La réponse est
+         * lue en entier avant de pouvoir être authentifiée ; un intermédiaire
+         * ne doit pas pouvoir faire réserver au téléphone plus que cela.
+         */
+        const val MAX_CALL_RESPONSE = 16 * 1024 * 1024
 
         fun errorCode(response: LanHttpResponse): String =
             runCatching { JSONObject(String(response.body, Charsets.UTF_8)).optString("error") }.getOrNull().orEmpty()
@@ -640,6 +696,8 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
             throw error
         } catch (error: LanAuthenticationException) {
             State.Failed("Une réponse du Mac a été modifiée en route ou ne vient pas de lui : synchro interrompue, rien d'autre n'a été envoyé.")
+        } catch (error: LanResponseTooLargeException) {
+            State.Failed("Les notes du Mac dépassent ce que la synchro Wi-Fi transporte en une fois (${LanSyncClient.MAX_CALL_RESPONSE / (1024 * 1024)} Mio), ou la réponse a été remplacée en route. Utilisez la synchro Nextcloud.")
         } catch (error: LanSyncException) {
             if (error.status == 401) State.Failed("Le Mac, ou un appareil qui répond à sa place, refuse ce téléphone. Si vous l'avez retiré dans les réglages du Mac, oubliez-le ici puis appairez de nouveau ; sinon, réessayez sur votre Wi-Fi habituel.")
             else State.Failed("Le Mac a répondu par une erreur (${error.status}).")
@@ -650,6 +708,9 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         } catch (error: RuntimeException) {
             // Réponse authentique mais inattendue : la passe s'arrête, l'app continue.
             State.Failed("Réponse inattendue du Mac : synchro interrompue.")
+        } catch (error: OutOfMemoryError) {
+            // Réponse trop lourde pour ce téléphone : la passe s'arrête, l'app continue.
+            State.Failed("Mémoire insuffisante pour cette synchro Wi-Fi : utilisez la synchro Nextcloud.")
         }
     }
 

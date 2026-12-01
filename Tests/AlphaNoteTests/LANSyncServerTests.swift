@@ -72,6 +72,16 @@ final class LANSyncServerTests: XCTestCase {
         ])
     }
 
+    /// Garde-fou : l'écoute de production reste limitée au lien local.
+    func testListenerOnlyAcceptsTheLocalLink() {
+        let parameters = LANSyncServer.parameters()
+        XCTAssertTrue(parameters.acceptLocalOnly)
+        XCTAssertEqual(parameters.prohibitedInterfaceTypes, [.cellular])
+        XCTAssertNil(parameters.requiredLocalEndpoint)
+        XCTAssertFalse(parameters.includePeerToPeer)
+        XCTAssertNotNil(LANSyncServer.parameters(loopbackOnly: true).requiredLocalEndpoint)
+    }
+
     func testPairSyncAndRefusalsOverRealConnections() throws {
         startServer()
 
@@ -102,6 +112,43 @@ final class LANSyncServerTests: XCTestCase {
         // Corps trop gros hors requête chiffrée : refusé à la lecture des en-têtes.
         let oversized = LANTestPhone.post("/v2/pair", Data(repeating: 0x20, count: LANHTTP.maxPlainBodyBytes + 1))
         XCTAssertEqual(send(oversized).status, 413)
+    }
+
+    /// Un gros corps n'est lu que pour une session ouverte : sans session, le
+    /// serveur répond sur les en-têtes, sans attendre ni garder le corps.
+    func testLargeBodyIsOnlyReadForAnOpenSession() throws {
+        startServer()
+        let unknown = String(repeating: "0", count: 32)
+        let head = "POST /v2/call/\(unknown)/1 HTTP/1.1\r\nContent-Length: \(LANHTTP.maxSealedBodyBytes)\r\n\r\n"
+        XCTAssertEqual(try rawExchange(head), 401)
+        let tooBig = "POST /v2/call/\(unknown)/1 HTTP/1.1\r\nContent-Length: \(LANHTTP.maxSealedBodyBytes + 1)\r\n\r\n"
+        XCTAssertEqual(try rawExchange(tooBig), 413)
+        // Petit corps vers une session inconnue : lu, puis refusé comme avant.
+        let small = "POST /v2/call/\(unknown)/1 HTTP/1.1\r\nContent-Length: 4\r\n\r\nabcd"
+        XCTAssertEqual(try rawExchange(small), 401)
+    }
+
+    /// Envoie des octets bruts (en-têtes seuls, corps jamais envoyé) et rend le statut de la réponse.
+    private func rawExchange(_ text: String) throws -> Int {
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        defer { connection.cancel() }
+        let answered = expectation(description: "réponse")
+        var received = Data()
+        func read() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
+                if let data { received.append(data) }
+                if isComplete || error != nil || received.count >= 12 { answered.fulfill() } else { read() }
+            }
+        }
+        connection.stateUpdateHandler = { state in
+            guard case .ready = state else { return }
+            connection.send(content: Data(text.utf8), completion: .idempotent)
+            read()
+        }
+        connection.start(queue: .global())
+        wait(for: [answered], timeout: 5)
+        let line = String(decoding: received.prefix(12), as: UTF8.self)
+        return Int(line.split(separator: " ").dropFirst().first ?? "") ?? 0
     }
 
     /// Des connexions ouvertes qui n'envoient rien ne bloquent pas le serveur :

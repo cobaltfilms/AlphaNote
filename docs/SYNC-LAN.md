@@ -9,8 +9,9 @@ notes, mais aussi ce qui prouve qui parle. Le protocole 1 (versions jusqu'à
 0.6.2) envoyait les notes et un jeton d'accès en clair ; il est retiré.
 
 > **Après la mise à jour, il faut appairer de nouveau.** Les appairages du
-> protocole 1 sont effacés des deux côtés au premier lancement, et les routes
-> `/v1/…` répondent `410`. Les deux appareils doivent être à jour : une version
+> protocole 1 sont effacés des deux côtés (sur le téléphone au premier
+> lancement ; sur le Mac dès que la synchro Wi-Fi démarre ou que ses réglages
+> s'ouvrent), et les routes `/v1/…` répondent `410` dans tous les cas. Les deux appareils doivent être à jour : une version
 > 0.6.2 ne peut plus se synchroniser en Wi-Fi avec une version plus récente.
 
 Code : `Sources/AlphaNote/Sync/LANSync.swift` et `LANSyncCrypto.swift` (Mac),
@@ -35,7 +36,8 @@ Ce que le protocole garantit contre lui :
 | Rejouer une requête captée (renvoyer une vieille note, relire la liste) | Compteur strictement croissant par session, lié au chiffrement ; clés neuves à chaque session. |
 | Modifier une requête ou une réponse, ou servir la réponse d'une autre requête | Étiquette GCM ; la session, le sens et le compteur sont des données associées. |
 | Déchiffrer plus tard le trafic enregistré, après le vol d'un appareil | Les clés de session viennent d'un ECDH éphémère : la clé d'appairage seule ne les redonne pas. |
-| Saturer le Mac (connexions ouvertes, gros corps) | 8 connexions au plus (la plus ancienne cède la place), 30 s chacune, en-têtes ≤ 16 Kio, corps ≤ 8 Kio hors session et ≤ 5 Mio dans une session. |
+| Saturer le Mac (connexions ouvertes, gros corps) | 8 connexions au plus (la plus ancienne cède la place), 30 s chacune, en-têtes ≤ 16 Kio, corps ≤ 8 Kio ; jusqu'à 5 Mio seulement pour une session ouverte, vérifiée sur les en-têtes avant de lire le corps. |
+| Saturer ou bloquer le téléphone (réponse énorme, réponse au compte-gouttes) | Réponses lues ≤ 16 Kio avant authentification du Mac, ≤ 16 Mio ensuite ; durée totale bornée (8 s pour une ouverture, 60 s pour une requête) ; pas de redirection, pas de proxy. |
 | Atteindre le serveur depuis un autre réseau | L'écoute n'accepte que le lien local (`acceptLocalOnly`), jamais le cellulaire. |
 | Faire écrire ou supprimer hors du dossier d'AlphaNote par un UUID piégé | UUID validés à l'entrée (`NoteIdentifier`), voir N1. |
 
@@ -126,7 +128,11 @@ Règles côté Mac :
 - la clé d'appairage va dans le trousseau (un élément `be.cobaltfilms.alphanote.lan-sync`),
   jamais dans les préférences ; la liste des téléphones (`lanPairedDevicesV2`)
   ne contient que leur identifiant, leur nom et la date ;
-- « Retirer » efface la clé et ferme les sessions du téléphone.
+- « Retirer » efface la clé et ferme les sessions du téléphone ;
+- le trousseau est lu au démarrage de la synchro Wi-Fi, pas à l'arrivée d'une
+  requête. S'il refuse, les requêtes venues du réseau ne le sollicitent plus
+  pendant 15 minutes (`503`) : n'importe qui peut en envoyer au nom d'un
+  téléphone appairé, dont l'identifiant est public.
 
 Côté téléphone, la clé est chiffrée par une clé du Keystore d'Android
 (emplacement `lan2` de `SecurePasswordStore`). Si le Keystore est indisponible,
@@ -156,8 +162,14 @@ le Mac est authentifié. Un téléphone inconnu et une étiquette fausse reçoiv
 la même réponse, `401 {"error":"unpaired"}`.
 
 Une session vit 10 minutes au plus, en mémoire seulement ; 4 par téléphone, 32
-au total, les plus anciennes cèdent la place. Rejouer une ancienne ouverture
-crée une session inutilisable (il faut la clé éphémère du téléphone).
+au total. Quand la place manque, les sessions jamais utilisées partent d'abord,
+puis les plus anciennes.
+
+Une ouverture captée puis rejouée ne donne rien d'utilisable (il faut la clé
+éphémère du téléphone). Tant que la session qu'elle a ouverte existe, le rejeu
+est refusé (`409 {"error":"replay"}`) ; plus tard, il ne crée qu'une session
+jamais utilisée, la première à céder sa place. Un flot de rejeux reste un déni
+de service, comme toute saturation du réseau.
 
 ## Requêtes chiffrées
 
@@ -186,8 +198,12 @@ Routes à l'intérieur du canal :
 
 Le format d'une note est celui de la synchro Nextcloud (`schemaVersion` 1, dates
 ISO 8601 à la milliseconde). L'UUID doit être un identifiant
-(`^[A-Za-z0-9_-]{1,100}$`) et égal à celui du chemin, sinon `400`. Une note de
+(`^[a-z0-9_-]{1,100}$`, en minuscules : le disque d'un Mac ne distingue pas la
+casse) et égal à celui du chemin, sinon `400`. Une note de
 plus de 5 Mio est refusée ; le téléphone la saute et synchronise les autres.
+La liste complète des notes doit tenir en 16 Mio : au-delà, le téléphone
+s'arrête et le dit (la réponse est lue en entier avant de pouvoir être
+authentifiée, il faut donc la borner) ; Nextcloud reste disponible.
 
 Hors du canal, en clair, il ne reste que : `/v2/pair`, `/v2/session`,
 `/v2/call/…`, `GET /v2/info` (`{"protocol":2}`) et des codes d'erreur.

@@ -687,6 +687,124 @@ final class LANSyncTests: XCTestCase {
         XCTAssertEqual(try LANTestPhone.openResponse(response, session: session, counter: session.counter).status, 400)
     }
 
+    // MARK: Sessions : places et rejeu des ouvertures
+
+    func testSessionCountIsCappedInTotal() throws {
+        let store = LANSessionStore()
+        let keys = LANSessionKeys(clientToServer: Data(repeating: 1, count: 32), serverToClient: Data(repeating: 2, count: 32), confirm: Data(repeating: 3, count: 32))
+        func request(_ id: Data) throws -> Data {
+            try LANCrypto.seal(Data("GET /notes\n".utf8), key: keys.clientToServer, counter: 1, aad: LANCrypto.requestAAD(sessionId: id, counter: 1))
+        }
+        for index in 0..<(LANSessionStore.maxSessions + 5) {
+            XCTAssertTrue(store.open(id: Data(repeating: UInt8(index), count: 16), deviceId: "phone-\(index)", keys: keys,
+                                     helloTag: Data(repeating: UInt8(index), count: 32), now: t0.addingTimeInterval(Double(index))))
+        }
+        XCTAssertEqual(store.count, LANSessionStore.maxSessions)
+        // La plus ancienne a cédé la place ; la plus récente est là.
+        let firstId = Data(repeating: 0, count: 16)
+        XCTAssertNil(store.openRequest(sessionId: firstId, counter: 1, sealed: try request(firstId), now: t0.addingTimeInterval(40)))
+        let lastId = Data(repeating: UInt8(LANSessionStore.maxSessions + 4), count: 16)
+        XCTAssertNotNil(store.openRequest(sessionId: lastId, counter: 1, sealed: try request(lastId), now: t0.addingTimeInterval(40)))
+        // Les sessions expirées sont retirées à l'ouverture suivante.
+        store.open(id: Data(repeating: 0xEE, count: 16), deviceId: "phone-x", keys: keys, helloTag: Data(repeating: 0xEE, count: 32),
+                   now: t0.addingTimeInterval(LANSessionStore.lifetime + 100))
+        XCTAssertEqual(store.count, 1)
+    }
+
+    /// Une ouverture de session captée sur le Wi-Fi puis rejouée ne crée rien
+    /// tant que la session d'origine vit ; la session du téléphone continue.
+    func testReplayedSessionOpeningIsRefused() throws {
+        let phone = try pairedPhone()
+        let body = try JSONSerialization.data(withJSONObject: phone.sessionBody(key: .init(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey)))
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", body)).status, 200)
+        for _ in 0..<10 {
+            XCTAssertEqual(handle(LANTestPhone.post("/v2/session", body)).status, 409)
+        }
+        XCTAssertEqual(sessions.count, 1)
+
+        // Une fois la session expirée, la vieille ouverture repasse — mais ne donne qu'une session inutilisable.
+        clock = t0.addingTimeInterval(LANSessionStore.lifetime + 1)
+        XCTAssertEqual(handle(LANTestPhone.post("/v2/session", body)).status, 200)
+        XCTAssertEqual(sessions.count, 1)
+    }
+
+    /// D'anciennes ouvertures rejouées en nombre ne chassent pas la session qui
+    /// sert : les sessions jamais utilisées cèdent la place d'abord.
+    func testReplayedOpeningsDoNotEvictTheSessionInUse() throws {
+        let phone = try pairedPhone()
+        // Des ouvertures captées lors de passes précédentes (toutes valides, jamais utilisables par qui les rejoue).
+        let captured: [Data] = try (0..<12).map { _ in
+            try JSONSerialization.data(withJSONObject: phone.sessionBody(key: .init(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey)))
+        }
+        var session = try phone.openSession(with: handle)
+        XCTAssertEqual(try LANTestPhone.call(&session, "GET", "/notes", with: handle).status, 200)
+
+        for (index, body) in captured.enumerated() {
+            clock = t0.addingTimeInterval(Double(index + 1))
+            XCTAssertEqual(handle(LANTestPhone.post("/v2/session", body)).status, 200)
+        }
+        XCTAssertEqual(sessions.count, LANSessionStore.maxSessionsPerDevice)
+        XCTAssertEqual(try LANTestPhone.call(&session, "GET", "/notes", with: handle).status, 200)
+    }
+
+    // MARK: Trousseau
+
+    /// Après un refus du trousseau, les requêtes venues du réseau ne le
+    /// sollicitent plus avant un bon moment : n'importe qui peut envoyer une
+    /// ouverture de session au nom d'un téléphone appairé.
+    func testKeychainIsNotAskedAgainByNetworkTrafficAfterAFailure() throws {
+        final class CountingKeyStore: LANKeyStore {
+            var keys: [String: Data] = [:]
+            var failing = false
+            var loads = 0
+            func loadKeys() throws -> [String: Data] {
+                loads += 1
+                if failing { throw KeychainServiceError.osStatus(-25293) }
+                return keys
+            }
+            func saveKeys(_ keys: [String: Data]) throws { self.keys = keys }
+        }
+        let counting = CountingKeyStore()
+        var phone = LANTestPhone()
+        let first = LANPairing(defaults: defaults, keyStore: counting)
+        let code = first.beginPairing(now: t0)
+        XCTAssertEqual(try phone.pair(code: code) { LANSyncRouter(pairing: first, sessions: self.sessions, store: self.store, serverName: "Mac de test", now: { self.t0 }).handle($0) }, 200)
+
+        // L'app relancée : clés pas encore lues, trousseau qui refuse.
+        let reopened = LANPairing(defaults: defaults, keyStore: counting)
+        counting.failing = true
+        counting.loads = 0
+        func open(at date: Date) throws -> Int {
+            let router = LANSyncRouter(pairing: reopened, sessions: sessions, store: store, serverName: "Mac de test", now: { date })
+            let hello = phone.sessionBody(key: .init(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey))
+            return router.handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: hello))).status
+        }
+        for second in 0..<20 {
+            XCTAssertEqual(try open(at: t0.addingTimeInterval(Double(second))), 503)
+        }
+        XCTAssertEqual(counting.loads, 1, "une seule tentative, pas une par requête")
+
+        // Passé le délai, une requête peut réessayer ; le trousseau revenu, tout repart.
+        counting.failing = false
+        XCTAssertEqual(try open(at: t0.addingTimeInterval(LANPairing.keychainRetryDelay + 30)), 200)
+        XCTAssertEqual(counting.loads, 2)
+
+        // Une action de l'utilisateur (démarrage du serveur, appairage) n'attend pas le délai.
+        let third = LANPairing(defaults: defaults, keyStore: counting)
+        counting.failing = true
+        third.preloadKeys(now: t0)
+        counting.failing = false
+        third.preloadKeys(now: t0.addingTimeInterval(1))
+        XCTAssertEqual(try third.pairKey(for: phone.deviceId, now: t0.addingTimeInterval(2)), phone.pairKey)
+    }
+
+    func testLegacyPairingsAreErasedAsSoonAsPairingStateIsRead() {
+        defaults.set(Data("[]".utf8), forKey: LANPairing.legacyPairedDevicesKey)
+        let reopened = LANPairing(defaults: defaults, keyStore: keyStore)
+        XCTAssertNil(defaults.object(forKey: LANPairing.legacyPairedDevicesKey))
+        XCTAssertTrue(reopened.needsRepairingNotice)
+    }
+
     // MARK: Rejeu et falsification
 
     func testReplayedRequestIsRejected() throws {
