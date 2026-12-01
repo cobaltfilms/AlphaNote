@@ -80,8 +80,9 @@ final class UpdateManager: ObservableObject {
         case downloading(Double)
         case installing
         /// Installation à la main : la page de la version est ouverte dans le
-        /// navigateur (app en cours non signée Developer ID).
-        case manualInstall(URL)
+        /// navigateur, et la raison est affichée (app en cours non signée
+        /// Developer ID, ou impossible à remplacer là où elle tourne).
+        case manualInstall(URL, reason: String)
         case failed(String)
     }
 
@@ -98,8 +99,23 @@ final class UpdateManager: ObservableObject {
     /// n'ont pas ce code : leur ancien updater installe sans vérifier.)
     private lazy var runningIdentity: UpdateSigningIdentity? = UpdateSignature.runningIdentity()
 
+    static let notDeveloperIDReason = "Cette copie d'AlphaNote n'est pas signée Developer ID : elle ne peut pas vérifier une mise à jour ni l'installer elle-même. Téléchargez le zip sur la page de la version, puis remplacez AlphaNote dans le dossier Applications ; les versions signées Developer ID se mettent ensuite à jour seules, après vérification de leur signature."
+
+    /// Pourquoi la mise à jour doit s'installer à la main, ou nil si l'app
+    /// peut se remplacer et se relancer elle-même.
+    var manualInstallReason: String? {
+        if runningIdentity == nil { return Self.notDeveloperIDReason }
+        return UpdateInstallLocation.problem(bundlePath: Bundle.main.bundlePath)?.message
+    }
+
     /// La mise à jour peut-elle s'installer et relancer l'app d'elle-même ?
-    var installsInPlace: Bool { runningIdentity != nil }
+    var installsInPlace: Bool { manualInstallReason == nil }
+
+    private func openReleasePage(for url: URL, reason: String) {
+        let page = UpdateSource.releasePage(for: url)
+        NSWorkspace.shared.open(page)
+        phase = .manualInstall(page, reason: reason)
+    }
 
     private init() {
         refreshFeedConfiguration()
@@ -188,12 +204,11 @@ final class UpdateManager: ObservableObject {
             phase = .failed("Adresse de mise à jour refusée : AlphaNote ne s'installe que depuis les versions publiées sur github.com/cobaltfilms/AlphaNote.")
             return
         }
-        guard let identity = runningIdentity else {
-            let page = UpdateSource.releasePage(for: url)
-            NSWorkspace.shared.open(page)
-            phase = .manualInstall(page)
+        if let reason = manualInstallReason {
+            openReleasePage(for: url, reason: reason)
             return
         }
+        guard let identity = runningIdentity else { return }  // couvert par manualInstallReason
         phase = .downloading(0)
 
         Task {
@@ -211,6 +226,13 @@ final class UpdateManager: ObservableObject {
                 } catch {
                     try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
                     throw error
+                }
+                // Dernier contrôle avant de quitter : si l'app ne peut plus être
+                // remplacée là où elle est, on ne quitte pas.
+                if let problem = UpdateInstallLocation.problem(bundlePath: Bundle.main.bundlePath) {
+                    try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
+                    openReleasePage(for: url, reason: problem.message)
+                    return
                 }
                 try relaunch(replacingWith: appURL, requirement: UpdateSignature.requirementText(for: identity))
             } catch {
@@ -293,15 +315,24 @@ final class UpdateManager: ObservableObject {
     /// Script détaché qui attend la fin de ce processus, remplace le bundle,
     /// revérifie la copie installée et relance. Texte constant : les chemins et
     /// l'exigence de signature arrivent en arguments, jamais dans le code bash.
-    /// La quarantaine éventuelle n'est pas retirée : le paquet est signé
-    /// Developer ID et notarisé, Gatekeeper le laisse ouvrir.
+    /// Quoi qu'il arrive, une app est relancée : la nouvelle si tout passe,
+    /// sinon celle qui était installée. La quarantaine éventuelle n'est pas
+    /// retirée : le paquet est signé Developer ID et notarisé, Gatekeeper le
+    /// laisse ouvrir.
     nonisolated static let helperScript = #"""
     #!/bin/bash
-    # Arguments : <pid> <app installée> <nouvelle app vérifiée> <journal> <exigence de signature>
+    # Arguments : <pid> <app installée> <nouvelle app vérifiée> <journal> <exigence de signature> [commande d'ouverture]
     set -u
-    pid="$1"; dest="$2"; new="$3"; log="$4"; requirement="$5"
+    pid="$1"; dest="$2"; new="$3"; log="$4"; requirement="$5"; opener="${6:-/usr/bin/open}"
+    # Journal inaccessible : on continue sans lui plutôt que de ne rien relancer.
+    if ! : >>"$log" 2>/dev/null; then log=/dev/null; fi
     exec >>"$log" 2>&1
-    case "$pid" in ''|*[!0-9]*) echo "invalid pid"; exit 1 ;; esac
+    relaunch_installed() {
+        echo "$1: relaunching the installed version"
+        "$opener" "$dest"
+        exit 1
+    }
+    case "$pid" in ''|*[!0-9]*) relaunch_installed "invalid pid" ;; esac
     echo "$(date): update helper started, waiting for PID $pid"
     waited=0
     while kill -0 "$pid" 2>/dev/null; do
@@ -312,18 +343,17 @@ final class UpdateManager: ObservableObject {
     sleep 1
     old="$dest.old"
     rm -rf -- "$old"
-    mv -- "$dest" "$old" || { echo "could not move old bundle aside"; exit 1; }
+    mv -- "$dest" "$old" || relaunch_installed "could not move the installed bundle aside"
     restore() {
         echo "$1: restoring the previous version"
         rm -rf -- "$dest"
-        mv -- "$old" "$dest"
-        /usr/bin/open "$dest"
+        if mv -- "$old" "$dest"; then "$opener" "$dest"; else echo "could not restore"; "$opener" "$old"; fi
         exit 1
     }
     /usr/bin/ditto "$new" "$dest" || restore "copy failed"
     # Même exigence que la vérification faite par l'app, sur la copie installée.
     /usr/bin/codesign --verify --strict --deep -R "=$requirement" "$dest" || restore "signature check failed"
-    /usr/bin/open "$dest"
+    "$opener" "$dest" || restore "relaunch failed"
     rm -rf -- "$old" "$new"
     rm -f -- "$0"
     """#
@@ -349,7 +379,7 @@ final class UpdateManager: ObservableObject {
         // Sous-shell en arrière-plan : le script survit à la fin d'AlphaNote.
         launcher.arguments = [
             "-c", #"(/bin/bash "$0" "$@" </dev/null >/dev/null 2>&1 &)"#,
-            scriptURL.path, String(pid), dest.path, newApp.path, log.path, requirement
+            scriptURL.path, String(pid), dest.path, newApp.path, log.path, requirement, "/usr/bin/open"
         ]
         try launcher.run()
 

@@ -201,3 +201,40 @@ enum UpdateVersionGate {
         return info["CFBundleShortVersionString"] as? String
     }
 }
+
+// MARK: - Emplacement de l'app
+
+/// L'app peut-elle se remplacer elle-même là où elle tourne ? Le script
+/// d'installation déplace le bundle dans son dossier : il faut pouvoir écrire
+/// dans ce dossier et dans le bundle, et ne pas tourner depuis la copie en
+/// lecture seule que macOS crée pour une app jamais déplacée (App
+/// Translocation). Vérifié AVANT de quitter : sinon l'app se fermait et ne
+/// revenait jamais. Logique pure (écriture injectée), testable.
+enum UpdateInstallLocation {
+    enum Problem: Equatable {
+        case notAnAppBundle
+        case translocated
+        case notWritable(folder: String)
+
+        var message: String {
+            switch self {
+            case .notAnAppBundle:
+                return "AlphaNote ne tourne pas depuis un AlphaNote.app : il ne peut pas se remplacer lui-même. Installez la nouvelle version depuis la page qui vient de s'ouvrir."
+            case .translocated:
+                return "macOS fait tourner AlphaNote depuis un emplacement temporaire en lecture seule (il n'a jamais été déplacé hors de son dossier de téléchargement) : il ne peut pas se remplacer lui-même. Installez la nouvelle version depuis la page qui vient de s'ouvrir, en glissant AlphaNote dans le dossier Applications."
+            case let .notWritable(folder):
+                return "AlphaNote ne peut pas écrire dans « \(folder) » (dossier protégé ou volume en lecture seule) : il ne peut pas se remplacer lui-même. Installez la nouvelle version depuis la page qui vient de s'ouvrir."
+            }
+        }
+    }
+
+    static func problem(bundlePath: String,
+                        isWritable: (String) -> Bool = { FileManager.default.isWritableFile(atPath: $0) }) -> Problem? {
+        let bundle = URL(fileURLWithPath: bundlePath).standardizedFileURL
+        guard bundle.pathExtension == "app" else { return .notAnAppBundle }
+        if bundle.path.contains("/AppTranslocation/") { return .translocated }
+        let folder = bundle.deletingLastPathComponent().path
+        guard isWritable(folder), isWritable(bundle.path) else { return .notWritable(folder: folder) }
+        return nil
+    }
+}

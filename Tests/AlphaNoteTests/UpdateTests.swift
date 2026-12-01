@@ -231,6 +231,106 @@ final class UpdateTests: XCTestCase {
         XCTAssertEqual(check.terminationStatus, 0)
     }
 
+    // MARK: - UpdateInstallLocation : l'app peut-elle se remplacer là où elle est ?
+
+    func testInstallLocationAcceptsAWritableApplicationsFolder() {
+        XCTAssertNil(UpdateInstallLocation.problem(bundlePath: "/Applications/AlphaNote.app", isWritable: { _ in true }))
+    }
+
+    func testTranslocatedReadOnlyOrNonBundleLocationsFallBackToManualInstall() {
+        XCTAssertEqual(UpdateInstallLocation.problem(
+            bundlePath: "/private/var/folders/ab/xyz/T/AppTranslocation/1234-ABCD/d/AlphaNote.app", isWritable: { _ in true }),
+            .translocated)
+        XCTAssertEqual(UpdateInstallLocation.problem(
+            bundlePath: "/Applications/AlphaNote.app", isWritable: { $0 != "/Applications" }),
+            .notWritable(folder: "/Applications"))
+        XCTAssertEqual(UpdateInstallLocation.problem(
+            bundlePath: "/Applications/AlphaNote.app", isWritable: { $0 != "/Applications/AlphaNote.app" }),
+            .notWritable(folder: "/Applications"))
+        XCTAssertEqual(UpdateInstallLocation.problem(
+            bundlePath: "/Users/x/dev/.build/debug", isWritable: { _ in true }), .notAnAppBundle)
+        XCTAssertFalse(UpdateInstallLocation.Problem.translocated.message.isEmpty)
+    }
+
+    // MARK: - Script d'installation, de bout en bout (aucune app lancée :
+    // la commande d'ouverture est un enregistreur)
+
+    func testHelperInstallsTheVerifiedBundleAndRelaunchesIt() throws {
+        let (installed, update) = try makeInstalledAndUpdate(signUpdate: true)
+        let run = try runHelper(installed: installed, update: update)
+        XCTAssertEqual(run.status, 0)
+        XCTAssertEqual(run.opened, [installed.path])
+        XCTAssertEqual(try marker(of: installed), "new")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installed.path + ".old"))
+    }
+
+    func testHelperRelaunchesTheInstalledAppWhenItCannotBeMoved() throws {
+        let (installed, update) = try makeInstalledAndUpdate(signUpdate: true)
+        let folder = installed.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        let run = try runHelper(installed: installed, update: update)
+        XCTAssertNotEqual(run.status, 0)
+        XCTAssertEqual(run.opened, [installed.path], "l'ancienne app doit être relancée")
+        XCTAssertEqual(try marker(of: installed), "old")
+    }
+
+    func testHelperRestoresAndRelaunchesTheOldAppWhenTheCopyFailsItsSignatureCheck() throws {
+        let (installed, update) = try makeInstalledAndUpdate(signUpdate: false)
+        let run = try runHelper(installed: installed, update: update)
+        XCTAssertNotEqual(run.status, 0)
+        XCTAssertEqual(run.opened, [installed.path])
+        XCTAssertEqual(try marker(of: installed), "old")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installed.path + ".old"))
+    }
+
+    /// Deux AlphaNote.app signés ad hoc, marqués « old » (installé) et « new ».
+    private func makeInstalledAndUpdate(signUpdate: Bool) throws -> (URL, URL) {
+        let installed = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        let update = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        for (bundle, value) in [(installed, "old"), (update, "new")] {
+            let resources = bundle.appendingPathComponent("Contents/Resources", isDirectory: true)
+            try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+            try value.write(to: resources.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
+        }
+        try codesignAdHoc(installed)
+        if signUpdate { try codesignAdHoc(update) }
+        return (installed, update)
+    }
+
+    private func marker(of bundle: URL) throws -> String {
+        try String(contentsOf: bundle.appendingPathComponent("Contents/Resources/marker"), encoding: .utf8)
+    }
+
+    /// Lance le vrai script (non détaché) avec un PID déjà terminé et un
+    /// enregistreur à la place de /usr/bin/open.
+    private func runHelper(installed: URL, update: URL) throws -> (status: Int32, opened: [String]) {
+        let work = try temporaryDirectory()
+        let script = work.appendingPathComponent("helper.sh")
+        try UpdateManager.helperScript.write(to: script, atomically: true, encoding: .utf8)
+        let record = work.appendingPathComponent("opened.txt")
+        let opener = work.appendingPathComponent("opener.sh")
+        try "#!/bin/bash\nprintf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/opened.txt\"\n"
+            .write(to: opener, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: opener.path)
+
+        let finished = Process()
+        finished.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try finished.run()
+        finished.waitUntilExit()
+
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+        helper.arguments = [script.path, String(finished.processIdentifier), installed.path, update.path,
+                            work.appendingPathComponent("helper.log").path,
+                            #"identifier "be.cobaltfilms.alphanote""#, opener.path]
+        try helper.run()
+        helper.waitUntilExit()
+        let opened = (try? String(contentsOf: record, encoding: .utf8))?
+            .split(separator: "\n").map(String.init) ?? []
+        return (helper.terminationStatus, opened)
+    }
+
     // MARK: - Aides
 
     private func temporaryDirectory() throws -> URL {

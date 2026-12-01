@@ -67,8 +67,8 @@ struct UpdateSheet: View {
                 let buildSuffix = info.build.map { " (\($0))" } ?? ""
                 Text("Vous avez \(updater.currentVersion). Mise à jour vers \(info.version)\(buildSuffix).")
                     .font(.callout).foregroundStyle(.secondary)
-                if !updater.installsInPlace {
-                    Text("Cette copie d'AlphaNote n'est pas signée Developer ID : elle ne peut pas vérifier une mise à jour ni l'installer elle-même. La page de la version s'ouvrira dans le navigateur.")
+                if let reason = updater.manualInstallReason {
+                    Text(reason.replacingOccurrences(of: "la page qui vient de s'ouvrir", with: "la page de la version (elle s'ouvrira dans le navigateur)"))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -91,8 +91,8 @@ struct UpdateSheet: View {
                 ProgressView().controlSize(.small)
                 Text("Installation et relance…").font(.callout)
             }
-        case .manualInstall:
-            Text("Téléchargez le zip sur la page qui vient de s'ouvrir, puis remplacez AlphaNote dans le dossier Applications. Cette étape n'a lieu qu'une fois : les versions signées Developer ID se mettent ensuite à jour seules, après vérification de leur signature.")
+        case .manualInstall(_, let reason):
+            Text(reason)
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         case .failed(let message):
@@ -113,7 +113,7 @@ struct UpdateSheet: View {
             .keyboardShortcut(.defaultAction)
         case .downloading, .installing:
             Button("Annuler") { dismiss() }.disabled(true)
-        case .manualInstall(let page):
+        case .manualInstall(let page, _):
             Button("Rouvrir la page") { NSWorkspace.shared.open(page) }
             Button("Fermer") { dismiss() }.keyboardShortcut(.defaultAction)
         case .failed:

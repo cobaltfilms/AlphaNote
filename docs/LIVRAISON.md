@@ -52,6 +52,11 @@ L'app lit `https://raw.githubusercontent.com/cobaltfilms/AlphaNote/main/appcast.
   « Developer ID + même identifiant + même équipe que l'app en cours +
   notarisée », puis la revérifie (`codesign -R`) une fois copiée en place ;
 - ne retire pas la quarantaine (inutile pour une app notarisée) ;
+- ne quitte pas s'il ne peut pas se remplacer là où il tourne (App
+  Translocation, dossier ou bundle non inscriptible, volume en lecture seule) :
+  il ouvre la page de la version et dit pourquoi ; si le script d'installation
+  échoue malgré tout (déplacement, copie, signature, relance), il relance
+  l'app qui était installée ;
 - refuse un paquet qui n'est pas plus récent que l'app en cours : une ancienne
   version, signée et notarisée elle aussi, ne se réinstalle pas par ce canal ;
 - si l'app en cours n'est pas signée Developer ID (build local ad hoc de ce
