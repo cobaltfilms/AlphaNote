@@ -358,7 +358,7 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             - Canal appcast, vérification au lancement et à la demande.
             - Installation seulement depuis les versions publiées sur github.com/cobaltfilms/AlphaNote, et seulement si l'app téléchargée est signée Developer ID par Cobalt Films (même équipe, même identifiant) et notarisée par Apple.
-            - Une copie signée ad hoc (jusqu'à la 0.6.2) ne peut rien vérifier : elle ouvre la page de la version, à installer à la main une fois.
+            - Un build local signé ad hoc ne peut rien vérifier : il ouvre la page de la version, à installer à la main. Les versions jusqu'à la 0.6.2 installaient la mise à jour sans contrôler sa signature.
 
             ## Avancé
 

@@ -92,8 +92,10 @@ Signing: macOS releases up to **0.6.2 are ad hoc signed** (not Developer ID,
 not notarized). From the next release, macOS builds are signed with Cobalt
 Films' Developer ID, hardened and notarized, and the in-app updater installs
 an update only if it carries that same signature (same team, same bundle id,
-notarized); an ad hoc copy opens the release page instead, for a one-time
-manual update. Android APKs up to **0.6.2 are signed with a debug key**; release
+notarized) and is newer than the running version; a local ad hoc build opens
+the release page instead. Releases up to 0.6.2 do not contain that check:
+their updater installs the zip named by the appcast without verifying it,
+which is also how they move to the first Developer ID release. Android APKs up to **0.6.2 are signed with a debug key**; release
 builds now require AlphaNote's release key, and `scripts/release-android.sh`
 publishes an APK only if its certificate matches
 `Android/release-signing-cert.sha256` (see `docs/ANDROID-SIGNING.md`).

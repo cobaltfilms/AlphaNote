@@ -273,10 +273,12 @@ locale (embeddings hash-64, aucun réseau).
 - Installation : seulement depuis les versions publiées sur
   `github.com/cobaltfilms/AlphaNote`, et seulement si l'app téléchargée est
   signée Developer ID par Cobalt Films (même équipe et même identifiant que
-  l'app installée) et notarisée par Apple. Sinon rien n'est installé.
-- Une copie signée ad hoc (versions jusqu'à la 0.6.2) ne peut pas vérifier de
-  signature : elle ouvre la page de la version dans le navigateur. On installe
-  alors à la main, une fois ; les versions suivantes se mettent à jour seules.
+  l'app installée), notarisée par Apple, et plus récente que la version
+  installée. Sinon rien n'est installé.
+- Un build local signé ad hoc ne peut pas vérifier de signature : il ouvre la
+  page de la version dans le navigateur, et l'installation se fait à la main.
+  Les versions jusqu'à la 0.6.2 n'avaient pas cette vérification : elles
+  installaient la mise à jour sans contrôler sa signature.
 
 ### 6.6 Avancé
 
