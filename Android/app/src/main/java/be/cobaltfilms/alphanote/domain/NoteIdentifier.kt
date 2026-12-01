@@ -19,10 +19,15 @@ object NoteIdentifier {
 
     // Regex.matches exige que toute la chaîne corresponde (pas de « $ » qui
     // tolérerait un saut de ligne final).
-    private val uuidPattern = Regex("[A-Za-z0-9_-]{1,$MAX_UUID_LENGTH}")
+    private val uuidPattern = Regex("[a-z0-9_-]{1,$MAX_UUID_LENGTH}")
     private val attachmentPattern = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,${MAX_ATTACHMENT_NAME_LENGTH - 1}}")
 
-    /** `^[A-Za-z0-9_-]{1,100}$` */
+    /**
+     * `^[a-z0-9_-]{1,100}$`. Minuscules seulement : le disque d'un Mac ne
+     * distingue pas la casse, et une note d'UUID `ABC…` y partagerait le
+     * dossier de pièces jointes de la note `abc…`. AlphaNote n'a jamais créé
+     * que des UUID en minuscules ; une seule écriture est admise, partout.
+     */
     fun isValidUuid(uuid: String): Boolean = uuidPattern.matches(uuid)
 
     /**

@@ -23,7 +23,9 @@ class NoteIdentifierTest {
 
     private val hostileUuids = listOf(
         "../../../../Movies", "../../databases", "..", ".", "", "a/b", "a\\b", "/etc", "~", "a.b", "a b", "é",
-        "%2e%2e", "ok\n", "\nok", "ok\u0000", "á", "a".repeat(101)
+        "%2e%2e", "ok\n", "\nok", "ok\u0000", "á", "a".repeat(101),
+        // Même identifiant qu'une autre note, à la casse près : un seul dossier sur le disque d'un Mac.
+        "NOTE-A", "Note-a", "0B6E1D3C-1111-4222-8333-444455556666"
     )
 
     @Before fun setUp() {
@@ -44,7 +46,7 @@ class NoteIdentifierTest {
     // ---- Règles ----
 
     @Test fun validUuids() {
-        for (good in listOf("0b6e1d3c-1111-4222-8333-444455556666", "note-1", "A_b-9", "q-caf34eb9f9a129be131d2a72d044bee6", "a".repeat(100))) {
+        for (good in listOf("0b6e1d3c-1111-4222-8333-444455556666", "note-1", "a_b-9", "ios-0b6e1d3c", "q-caf34eb9f9a129be131d2a72d044bee6", "a".repeat(100))) {
             assertTrue(good, NoteIdentifier.isValidUuid(good))
         }
         for (bad in hostileUuids) assertFalse(bad, NoteIdentifier.isValidUuid(bad))

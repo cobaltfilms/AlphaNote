@@ -13,7 +13,9 @@ final class NoteIdentifierTests: XCTestCase {
 
     private let hostileUUIDs = [
         "../../../../Movies", "..", ".", "", "a/b", "a\\b", "/etc", "~", "a.b", "a b", "é",
-        "%2e%2e", "ok\n", "\nok", "ok\0", "a\u{301}", String(repeating: "a", count: 101)
+        "%2e%2e", "ok\n", "\nok", "ok\0", "a\u{301}", String(repeating: "a", count: 101),
+        // Même identifiant qu'une autre note, à la casse près (voir testCaseVariant…).
+        "NOTE-A", "Note-a", "0B6E1D3C-1111-4222-8333-444455556666"
     ]
 
     override func setUpWithError() throws {
@@ -37,7 +39,7 @@ final class NoteIdentifierTests: XCTestCase {
     // MARK: Règles
 
     func testValidUUIDs() {
-        for good in ["0b6e1d3c-1111-4222-8333-444455556666", "note-1", "A_b-9", "q-caf34eb9f9a129be131d2a72d044bee6",
+        for good in ["0b6e1d3c-1111-4222-8333-444455556666", "note-1", "a_b-9", "ios-0b6e1d3c", "q-caf34eb9f9a129be131d2a72d044bee6",
                      String(repeating: "a", count: 100)] {
             XCTAssertTrue(NoteIdentifier.isValidUUID(good), good)
         }
@@ -116,6 +118,31 @@ final class NoteIdentifierTests: XCTestCase {
         XCTAssertTrue(NoteAttachments.remove(noteUUID: "note-b", name: "b.jpg", root: root))
         XCTAssertFalse(fm.fileExists(atPath: mine.path))
         XCTAssertTrue(fm.fileExists(atPath: other.path))
+    }
+
+    /// Sur le disque d'un Mac (insensible à la casse), `attachments/NOTE-A` et
+    /// `attachments/note-a` sont le même dossier : une note piégée d'UUID
+    /// `NOTE-A` ne doit ni lire ni vider les pièces jointes de la note `note-a`.
+    func testCaseVariantOfAnotherNoteCannotTouchItsAttachments() throws {
+        let victim = root.appendingPathComponent("note-a/photo.jpg")
+        try write("photo", to: victim)
+
+        for variant in ["NOTE-A", "Note-A", "note-A"] {
+            XCTAssertFalse(NoteIdentifier.isValidUUID(variant), variant)
+            XCTAssertNil(NoteAttachments.directory(noteUUID: variant, root: root), variant)
+            XCTAssertNil(NoteAttachments.fileURL(noteUUID: variant, name: "photo.jpg", root: root), variant)
+            XCTAssertFalse(NoteAttachments.removeAll(noteUUID: variant, root: root), variant)
+            XCTAssertFalse(NoteAttachments.remove(noteUUID: variant, name: "photo.jpg", root: root), variant)
+        }
+        XCTAssertTrue(fm.fileExists(atPath: victim.path))
+
+        // Elle n'entre pas non plus en base, ni par Nextcloud ni par le Wi-Fi.
+        try DatabaseManager.shared.useInMemoryDatabaseForTesting()
+        XCTAssertTrue(Note.saveFromSync(Note(uuid: "note-a", content: "la vraie")))
+        XCTAssertFalse(Note.saveFromSync(Note(uuid: "NOTE-A", content: "")))
+        XCTAssertEqual(Note.fetchAllIncludingDeleted().map(\.uuid), ["note-a"])
+        XCTAssertNil(SyncEngine.uuidFromRemoteHref("/remote.php/dav/files/paul/AlphaNote/notes/NOTE-A.json"))
+        XCTAssertNil(try NextcloudWebDAVClient.decodeNote(noteJSON(uuid: "NOTE-A"), expectedUUID: "NOTE-A"))
     }
 
     func testFileURLOfASafeAttachment() throws {

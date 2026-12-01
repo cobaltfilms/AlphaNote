@@ -20,7 +20,7 @@ class NoteIdentifierSyncTest {
         .toString()
 
     @Test fun decodeNoteRefusesUnsafeUuid() {
-        for (uuid in listOf("../../../../Movies", "../../databases", "..", "", "a.b", "a b", "a".repeat(101))) {
+        for (uuid in listOf("../../../../Movies", "../../databases", "..", "", "a.b", "a b", "a".repeat(101), "NOTE-1", "0B6E1D3C-1111-4222-8333-444455556666")) {
             assertThrows(uuid, InvalidNoteIdentifierException::class.java) { CloudJsonCoder.decodeNote(noteJson(uuid)) }
         }
         assertEquals("note-1", CloudJsonCoder.decodeNote(noteJson("note-1")).uuid)
