@@ -45,11 +45,25 @@ object CleartextPolicy {
                 (a == 100 && b in 64..127)
         }
         if (':' in h) {
+            // fc00::/7 et fe80::/10 : le premier groupe a ses quatre chiffres
+            // (« fc::1 » est 00fc::1, pas une adresse locale unique).
+            if (h.substringBefore(':').length != 4) return false
             return h.startsWith("fc") || h.startsWith("fd") ||
                 h.startsWith("fe8") || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")
         }
+        // « 134744072 », « 0x8080808 », « 010.0.0.1 », « 127.1 » : pas des noms
+        // locaux. Le résolveur peut les lire comme une adresse IPv4 écrite à
+        // l'ancienne (ici 8.8.8.8, 8.0.0.1…), donc publique.
+        if (isNumericForm(h)) return false
         return '.' !in h || h.endsWith(".local") || h.endsWith(".home.arpa") || h.endsWith(".ts.net")
     }
+
+    /** Hôte fait seulement de nombres (décimal, octal « 0… », hexadécimal « 0x… »), avec ou sans points. */
+    private fun isNumericForm(host: String): Boolean =
+        host.split('.').all { part ->
+            part.isNotEmpty() && (part.all { it in '0'..'9' } ||
+                (part.startsWith("0x") && part.drop(2).all { it in '0'..'9' || it in 'a'..'f' }))
+        }
 
     private fun normalize(host: String): String =
         host.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
@@ -57,7 +71,12 @@ object CleartextPolicy {
     private fun ipv4(host: String): List<Int>? {
         val parts = host.split('.')
         if (parts.size != 4) return null
-        val bytes = parts.map { part -> part.toIntOrNull()?.takeIf { part.isNotEmpty() && part.length <= 3 && it in 0..255 } ?: return null }
+        // Décimal strict : ni signe, ni zéro de tête (« 010 » serait de l'octal
+        // pour le résolveur, donc une autre adresse que celle classée ici).
+        val bytes = parts.map { part ->
+            if (part.isEmpty() || part.length > 3 || !part.all { it in '0'..'9' } || (part.length > 1 && part[0] == '0')) return null
+            part.toInt().takeIf { it <= 255 } ?: return null
+        }
         return bytes
     }
 }

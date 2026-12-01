@@ -30,6 +30,24 @@ class CleartextPolicyTest {
         }
     }
 
+    /**
+     * Écritures que le résolveur peut lire comme une adresse IPv4 publique
+     * (« 134744072 » = 8.8.8.8, « 010.0.0.1 » = 8.0.0.1 en octal) ou qui ne
+     * sont pas dans les plages locales IPv6 (« fc::1 » = 00fc::1) : jamais
+     * classées locales, donc jamais en clair.
+     */
+    @Test
+    fun numericLookalikesAreNotLocal() {
+        for (host in listOf("134744072", "0x8080808", "010.0.0.1", "0177.0.0.1", "127.1", "8.8.2056", "0x8.0x8.0x8.0x8",
+            "+10.0.0.1", "fc::1", "fd::1", "fe8::1")) {
+            assertFalse(host, CleartextPolicy.isLocalNetwork(host))
+            assertFalse(host, CleartextPolicy.isLoopback(host))
+        }
+        for (host in listOf("nas2", "jev", "10.0.0.5", "100.64.0.1", "fd00::1", "fe80::1", "fc00::1")) {
+            assertTrue(host, CleartextPolicy.isLocalNetwork(host))
+        }
+    }
+
     @Test
     fun loopbackOnly() {
         assertTrue(CleartextPolicy.isLoopback("localhost"))
