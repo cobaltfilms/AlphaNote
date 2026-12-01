@@ -1,12 +1,14 @@
 package be.cobaltfilms.alphanote.sync
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
+import be.cobaltfilms.alphanote.services.PasswordSlot
 import be.cobaltfilms.alphanote.services.SecurePasswordStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -332,7 +334,8 @@ class LanSyncClient(private val transport: LanTransport = OkHttpLanTransport()) 
 
     /**
      * Appaire avec [peer] s'il affiche [code] (forme canonique).
-     * @throws LanSyncException s'il refuse (403 : pas ce code, ou plus valable)
+     * @throws LanSyncException s'il refuse (403 : pas ce code, ou plus valable ;
+     *   503 « storage » : son trousseau n'a pas enregistré la clé)
      * @throws LanAuthenticationException s'il accepte sans prouver qu'il connaît le code
      */
     suspend fun pair(peer: LanPeer, code: String, deviceId: String, deviceName: String): LanPairedMac {
@@ -500,10 +503,17 @@ class LanSyncEngine(
  * Activation, Mac appairé et clé d'appairage (stockée chiffrée, emplacement
  * « lan2 » de [SecurePasswordStore]).
  */
-class LanSyncStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences("alphanote_lan_sync", Context.MODE_PRIVATE)
-    private val keys = SecurePasswordStore(appContext, slot = "lan2")
+class LanSyncStore internal constructor(
+    private val prefs: SharedPreferences,
+    private val keys: PasswordSlot,
+    /** Emplacement de l'ancien jeton (protocole 1), effacé par [revokeLegacyPairing]. */
+    private val legacyKeys: PasswordSlot
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences("alphanote_lan_sync", Context.MODE_PRIVATE),
+        SecurePasswordStore(context, slot = "lan2"),
+        SecurePasswordStore(context, slot = "lan")
+    )
 
     var enabled: Boolean
         get() = prefs.getBoolean(KEY_ENABLED, false)
@@ -521,13 +531,19 @@ class LanSyncStore(context: Context) {
 
     val isPaired: Boolean get() = pairedName != null
 
-    fun savePairing(mac: LanPairedMac) {
-        keys.savePassword(LanCrypto.base64(mac.pairKey))
+    /**
+     * Enregistre l'appairage : la clé d'abord, puis le Mac. Si le stockage
+     * sécurisé refuse la clé (Keystore indisponible), rien n'est enregistré,
+     * le téléphone ne se dit pas appairé, et le résultat est false.
+     */
+    fun savePairing(mac: LanPairedMac): Boolean {
+        if (!keys.savePassword(LanCrypto.base64(mac.pairKey))) return false
         prefs.edit()
             .putString(KEY_PAIRED_NAME, displayName(mac.serverName))
             .putString(KEY_SERVER_ID, mac.serverId)
             .remove(KEY_NEEDS_REPAIRING)
             .apply()
+        return true
     }
 
     fun forget() {
@@ -535,7 +551,7 @@ class LanSyncStore(context: Context) {
         keys.clearPassword()
     }
 
-    /** La clé d'appairage est-elle gardée par le Keystore d'Android (et non en repli) ? */
+    /** La clé d'appairage est-elle gardée par le Keystore d'Android (pas de copie en clair héritée) ? */
     val keyIsHardwareProtected: Boolean get() = !keys.isUsingFallback()
 
     /**
@@ -544,7 +560,7 @@ class LanSyncStore(context: Context) {
      */
     fun revokeLegacyPairing(): Boolean {
         if (!prefs.contains(LEGACY_PAIRED_NAME)) return false
-        SecurePasswordStore(appContext, slot = "lan").clearPassword()
+        legacyKeys.clearPassword()
         prefs.edit().remove(LEGACY_PAIRED_NAME).putBoolean(KEY_NEEDS_REPAIRING, true).apply()
         return true
     }
@@ -790,6 +806,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         var refused = false
         var impostor = false
         var outdated = false
+        var macStorageFailed = false
         val tried = mutableSetOf<String>()
 
         // Le code désigne le Mac : la demande part vers chaque service trouvé,
@@ -812,6 +829,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
                         when (error.status) {
                             403 -> refused = true
                             404, 410 -> outdated = true
+                            503 -> if (error.code == "storage") macStorageFailed = true
                         }
                         null
                     } catch (error: IOException) {
@@ -828,7 +846,8 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
 
         if (mac != null) {
-            store.savePairing(mac)
+            // Sans clé enregistrée, pas d'appairage : le dire plutôt que d'afficher un téléphone appairé qui ne peut rien ouvrir.
+            if (!store.savePairing(mac)) return PAIRING_KEY_REFUSED
             _pairedName.value = store.pairedName
             _needsRepairing.value = false
             _state.value = State.Idle
@@ -839,6 +858,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
         return when {
             !found -> "Mac introuvable sur ce Wi-Fi."
+            macStorageFailed -> MAC_KEYCHAIN_REFUSED
             refused -> "Code refusé ou expiré. Générez un nouveau code sur le Mac."
             impostor -> "Un appareil a répondu à la place du Mac sans connaître le code : rien n'a été appairé. Vérifiez sur quel Wi-Fi vous êtes."
             outdated -> "Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour pour appairer."
@@ -855,5 +875,13 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
 
     private companion object {
         const val DISCOVERY_TIMEOUT_MS = 8_000L
+
+        /** Le Keystore a refusé la clé : rien n'est gardé ici. Le Mac, lui, a enregistré ce téléphone ; un nouvel appairage le remplace. */
+        const val PAIRING_KEY_REFUSED = "Le stockage sécurisé de ce téléphone (Keystore d'Android) a refusé la clé : l'appairage n'est pas enregistré. " +
+            "Redémarrez le téléphone, puis générez un nouveau code sur le Mac. Le Mac affiche peut-être déjà ce téléphone : le nouvel appairage le remplacera."
+
+        /** Réponse 503 « storage » du Mac : son trousseau a refusé la clé, il n'a rien enregistré. */
+        const val MAC_KEYCHAIN_REFUSED = "Le trousseau du Mac a refusé d'enregistrer la clé : rien n'est appairé. " +
+            "Sur le Mac, autorisez AlphaNote à utiliser le trousseau, puis générez un nouveau code."
     }
 }

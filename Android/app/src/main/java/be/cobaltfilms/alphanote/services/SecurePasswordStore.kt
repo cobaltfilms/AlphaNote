@@ -10,6 +10,16 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Un secret gardé à un emplacement ; [SecurePasswordStore] sur le téléphone, en mémoire dans les tests. */
+interface PasswordSlot {
+    /** true si le secret est chiffré et enregistré ; false sinon, et rien n'est écrit. */
+    fun savePassword(password: String): Boolean
+    fun readPassword(): String?
+    fun clearPassword()
+    /** Une copie en clair laissée par AlphaNote ≤ 0.6.2 attend encore d'être chiffrée. */
+    fun isUsingFallback(): Boolean
+}
+
 /**
  * Mot de passe chiffré (AES-GCM) par une clé de l'Android Keystore ; cette
  * classe n'écrit jamais de mot de passe en clair. Si le Keystore refuse, rien
@@ -19,14 +29,19 @@ import javax.crypto.spec.GCMParameterSpec
  * n'est effacée qu'à ce moment-là, dans la même écriture
  * ([LegacyPasswordMigration]).
  */
-class SecurePasswordStore(context: Context, slot: String? = null) {
-    private val appContext = context.applicationContext
+class SecurePasswordStore internal constructor(
+    private val prefs: SharedPreferences,
+    slot: String?
+) : PasswordSlot {
+    constructor(context: Context, slot: String? = null) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), slot
+    )
+
     // Emplacement par usage : null = mot de passe Nextcloud (noms historiques conservés).
     private val passwordKey = slot?.let { "${it}_password" } ?: PASSWORD_KEY
     private val fallbackKey = slot?.let { "${it}_password_fb" } ?: PASSWORD_FALLBACK
     private val ivKey = slot?.let { "${it}_password_iv" } ?: IV_KEY
     private val keyAlias = slot?.let { "AlphaNote${it.replaceFirstChar { c -> c.uppercase() }}PasswordKey" } ?: KEY_ALIAS
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     companion object {
         private const val TAG = "SecurePasswordStore"
@@ -45,7 +60,7 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
     }
 
     /** true si le mot de passe est chiffré et enregistré ; false sinon, et rien n'est écrit. */
-    fun savePassword(password: String): Boolean {
+    override fun savePassword(password: String): Boolean {
         if (password.isBlank()) {
             clearPassword()
             return true
@@ -61,7 +76,7 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
             false
         }
 
-    fun readPassword(): String? {
+    override fun readPassword(): String? {
         val legacy = prefs.getString(fallbackKey, null)
         if (legacy != null) {
             return LegacyPasswordMigration.migrate(
@@ -79,7 +94,7 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
         }
     }
 
-    fun clearPassword() {
+    override fun clearPassword() {
         prefs.edit()
             .remove(ivKey)
             .remove(passwordKey)
@@ -93,7 +108,7 @@ class SecurePasswordStore(context: Context, slot: String? = null) {
      * encore d'être chiffrée dans cet emplacement (le Keystore a refusé la
      * reprise jusqu'ici). Jamais vrai pour un secret que cette version a écrit.
      */
-    fun isUsingFallback(): Boolean = prefs.contains(fallbackKey)
+    override fun isUsingFallback(): Boolean = prefs.contains(fallbackKey)
 
     /**
      * « keystore_failed » est commun à tous les emplacements : AlphaNote ≤ 0.6.2

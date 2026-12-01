@@ -135,12 +135,15 @@ Règles côté Mac :
   téléphone appairé, dont l'identifiant est public.
 
 Côté téléphone, la clé est chiffrée par une clé du Keystore d'Android
-(emplacement `lan2` de `SecurePasswordStore`). Si le Keystore est indisponible,
-l'écran des réglages le dit.
+(emplacement `lan2` de `SecurePasswordStore`), jamais écrite en clair. Si le
+Keystore refuse, l'appairage n'est pas enregistré : le téléphone le dit et
+reste non appairé. Le Mac, qui a déjà enregistré le téléphone, le remplace au
+prochain appairage (même `deviceId`).
 
 Réponses d'erreur : `403 {"error":"code"}` (pas de code actif, expiré, épuisé ou
 étiquette fausse), `400` (demande mal formée), `503 {"error":"storage"}`
-(trousseau inaccessible).
+(trousseau inaccessible : rien n'est enregistré, le code est consommé ; le
+téléphone le dit).
 
 ## Session (à chaque passe de synchro)
 
