@@ -1,6 +1,8 @@
 package be.cobaltfilms.alphanote.data
 
 import android.content.Context
+import android.util.Log
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import kotlinx.coroutines.Dispatchers
@@ -73,8 +75,16 @@ class NoteRepository(context: Context) {
 
     suspend fun renameNote(note: Note, title: String): Note = updateNote(note.copy(title = title.trim()))
 
-    /** Sauvegarde depuis la synchronisation (upsert basé sur uuid). */
+    /**
+     * Sauvegarde depuis la synchronisation (upsert basé sur uuid). Une note
+     * dont l'UUID n'est pas valide est refusée : cet UUID deviendrait un nom
+     * de dossier ([NoteIdentifier]).
+     */
     suspend fun saveFromSync(note: Note) {
+        if (!NoteIdentifier.isValidUuid(note.uuid)) {
+            Log.w("NoteRepository", "Note refusée par la synchro : identifiant invalide.")
+            return
+        }
         val existing = dao.getByUuid(note.uuid)
         if (existing != null) {
             dao.update(existing.copy(
@@ -86,6 +96,23 @@ class NoteRepository(context: Context) {
         } else {
             dao.insert(note.copy(id = 0))
         }
+    }
+
+    /**
+     * Au lancement : une note dont l'UUID n'est pas valide n'a pas été créée
+     * par AlphaNote ; elle est arrivée par une synchro qui ne vérifiait pas
+     * encore les identifiants, et son UUID peut être un chemin. Elle reçoit
+     * un UUID sûr, dérivé de l'ancien, et redevient une note locale jamais
+     * synchronisée. Rien n'est supprimé : ni la note, ni aucun fichier.
+     * Retourne le nombre de notes renumérotées.
+     */
+    suspend fun quarantineInvalidUuids(): Int {
+        val plan = NoteIdentifier.quarantinePlan(dao.getAllIncludingDeleted().map { it.id to it.uuid })
+        for ((id, replacement) in plan) dao.replaceUuid(id, replacement)
+        if (plan.isNotEmpty()) {
+            Log.w("NoteRepository", "${plan.size} note(s) avaient un identifiant invalide : renumérotées, rien n'est supprimé.")
+        }
+        return plan.size
     }
 
     suspend fun markLastSynced(uuid: String, timestamp: Long = System.currentTimeMillis()) = dao.markLastSynced(uuid, timestamp)

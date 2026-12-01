@@ -1,6 +1,7 @@
 package be.cobaltfilms.alphanote.sync
 
 import android.util.Xml
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -98,16 +99,25 @@ class NextcloudWebDavClient(
         )
     }
 
+    /**
+     * La note doit porter l'UUID de son nom de fichier
+     * ([CloudJsonCoder.decodeNote]) ; sinon [InvalidNoteIdentifierException],
+     * et la synchro ignore cette note.
+     */
     suspend fun fetchNote(uuid: String): RemoteNotePayload? {
-        val url = notesFolderUrl.newBuilder().addPathSegment("$uuid.json").build()
-        val result = sendRequest(url, "GET", expectedStatusCodes = setOf(200, 404))
+        val result = sendRequest(noteUrl(uuid), "GET", expectedStatusCodes = setOf(200, 404))
         if (result.statusCode == 404) return null
-        return RemoteNotePayload(CloudJsonCoder.decodeNote(result.body), result.headers["etag"] ?: result.headers["oc-etag"])
+        return RemoteNotePayload(CloudJsonCoder.decodeNote(result.body, expectedUuid = uuid), result.headers["etag"] ?: result.headers["oc-etag"])
+    }
+
+    private fun noteUrl(uuid: String): HttpUrl {
+        if (!NoteIdentifier.isValidUuid(uuid)) throw InvalidNoteIdentifierException()
+        return notesFolderUrl.newBuilder().addPathSegment("$uuid.json").build()
     }
 
     /** Envoie la note ; rend le nouvel ETag (nil si le serveur ne le donne pas). */
     suspend fun uploadNote(dto: CloudNoteDto, etag: String?): String? {
-        val url = notesFolderUrl.newBuilder().addPathSegment("${dto.uuid}.json").build()
+        val url = noteUrl(dto.uuid)
         val headers = if (etag.isNullOrBlank()) emptyMap() else mapOf("If-Match" to etag)
         val result = sendRequest(
             url,
@@ -123,8 +133,7 @@ class NextcloudWebDavClient(
     }
 
     suspend fun deleteNote(uuid: String) {
-        val url = notesFolderUrl.newBuilder().addPathSegment("$uuid.json").build()
-        sendRequest(url, "DELETE", expectedStatusCodes = setOf(200, 204, 404))
+        sendRequest(noteUrl(uuid), "DELETE", expectedStatusCodes = setOf(200, 204, 404))
     }
 
     suspend fun uploadBackup(backup: BackupDto): String {

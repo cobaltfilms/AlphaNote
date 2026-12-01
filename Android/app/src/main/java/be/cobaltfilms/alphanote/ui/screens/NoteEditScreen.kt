@@ -351,7 +351,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 private fun shareNote(context: android.content.Context, note: Note, content: String) {
     val text = listOf(displayTitle(note), NoteAttachments.textWithoutImages(content)).filter { it.isNotBlank() }.joinToString("\n\n")
     val uris = NoteAttachments.imageNames(content)
-        .map { NoteAttachments.file(context, note.uuid, it) }
+        .mapNotNull { NoteAttachments.file(context, note.uuid, it) }
         .filter { it.exists() }
         .map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
     val intent = if (uris.isEmpty()) {

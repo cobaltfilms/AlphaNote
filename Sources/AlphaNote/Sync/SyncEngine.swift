@@ -155,7 +155,7 @@ final class SyncEngine: ObservableObject {
             let merged = Self.merge(localByUUID: localByUUID, remoteByUUID: remoteByUUID)
             let syncTimestamp = Date()
 
-            for (uuid, dto) in merged {
+            for (uuid, dto) in merged where NoteIdentifier.isValidUUID(uuid) && dto.uuid == uuid {
                 let existing = localByUUID[uuid]
                 let existingDTO = existing.map(CloudNoteDTO.init(note:))
                 if existingDTO != dto {
@@ -166,7 +166,9 @@ final class SyncEngine: ObservableObject {
             let refreshedLocal = Note.fetchAllIncludingDeleted()
             let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: syncTimestamp) ?? syncTimestamp
 
-            for note in refreshedLocal {
+            // Un UUID invalide ne devient jamais un nom de fichier distant
+            // (au lancement, `DatabaseManager` a déjà renuméroté ces notes).
+            for note in refreshedLocal where NoteIdentifier.isValidUUID(note.uuid) {
                 let localDTO = CloudNoteDTO(note: note)
                 let remoteDTO = remoteByUUID[note.uuid]
 
@@ -206,7 +208,7 @@ final class SyncEngine: ObservableObject {
             try await client.uploadManifest(ManifestDTO(
                 deviceId: DeviceIdentity.currentDeviceID,
                 exportedAt: syncTimestamp,
-                noteUUIDs: finalNotes.map(\.uuid)
+                noteUUIDs: finalNotes.map(\.uuid).filter(NoteIdentifier.isValidUUID)
             ))
 
             // Les notes sont à jour : l'interface se recharge sans attendre les fichiers.
@@ -271,7 +273,7 @@ final class SyncEngine: ObservableObject {
 
     private func purgeExpiredTombstones(cutoff: Date, client: NextcloudWebDAVClient) async throws {
         let deleted = Note.fetchAllIncludingDeleted().filter {
-            $0.isDeleted && ($0.deletedAt ?? .distantFuture) < cutoff
+            $0.isDeleted && ($0.deletedAt ?? .distantFuture) < cutoff && NoteIdentifier.isValidUUID($0.uuid)
         }
         for note in deleted {
             try await client.deleteNote(uuid: note.uuid)
@@ -358,7 +360,9 @@ final class SyncEngine: ObservableObject {
         let filename = URL(string: trimmed)?.lastPathComponent ?? (trimmed as NSString).lastPathComponent
         guard filename.hasSuffix(".json") else { return nil }
         let raw = String(filename.dropLast(5))
-        return raw.removingPercentEncoding ?? raw
+        let uuid = raw.removingPercentEncoding ?? raw
+        // Le nom du fichier distant devient l'UUID local : mêmes règles.
+        return NoteIdentifier.isValidUUID(uuid) ? uuid : nil
     }
 }
 

@@ -2,6 +2,7 @@ package be.cobaltfilms.alphanote.sync
 
 import android.content.Context
 import be.cobaltfilms.alphanote.data.NoteRepository
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -249,6 +250,9 @@ class SyncEngine(
             val cutoff = syncTimestamp - TimeUnit.DAYS.toMillis(TOMBSTONE_RETENTION_DAYS)
 
             for (note in refreshedLocal) {
+                // Un UUID invalide ne devient jamais un nom de fichier distant
+                // (au lancement, NoteRepository a déjà renuméroté ces notes).
+                if (!NoteIdentifier.isValidUuid(note.uuid)) continue
                 if (note.isDeleted && note.deletedAt != null && note.deletedAt < cutoff) {
                     client.deleteNote(note.uuid)
                     knownETags.remove(note.uuid)
@@ -289,7 +293,7 @@ class SyncEngine(
                 ManifestDto(
                     deviceId = DeviceIdentity.currentDeviceId(appContext),
                     exportedAt = syncTimestamp,
-                    noteUUIDs = finalNotes.map { it.uuid }.sorted()
+                    noteUUIDs = finalNotes.map { it.uuid }.filter(NoteIdentifier::isValidUuid).sorted()
                 )
             )
             settingsRepository.markLastSync(syncTimestamp)

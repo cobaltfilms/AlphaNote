@@ -161,10 +161,18 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             VaultKeyring.isUnlocked.collectLatest { unlocked -> if (unlocked) onVaultOpened() else onVaultClosed() }
         }
-        syncEngine.start(viewModelScope)
+        viewModelScope.launch {
+            // Avant toute synchro : les notes à identifiant invalide (reçues
+            // avant le correctif) sont renumérotées, sans rien supprimer.
+            val quarantined = runCatching { repository.quarantineInvalidUuids() }.getOrDefault(0)
+            if (quarantined > 0) {
+                showToast("$quarantined note(s) reçue(s) par la synchro avaient un identifiant invalide : renumérotées, rien n'a été supprimé.")
+            }
+            syncEngine.start(viewModelScope)
+            lanSync.attach(viewModelScope)
+            lanSync.requestSync(0)
+        }
         viewModelScope.launch { ReminderScheduler.rescheduleAll(application, repository) }
-        lanSync.attach(viewModelScope)
-        lanSync.requestSync(0)
         viewModelScope.launch { repository.activeNotes.collectLatest { _activeNotes.value = it } }
         viewModelScope.launch { repository.archivedNotes.collectLatest { _archivedNotes.value = it } }
         viewModelScope.launch {

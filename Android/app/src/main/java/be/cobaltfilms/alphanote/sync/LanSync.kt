@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import be.cobaltfilms.alphanote.data.NoteRepository
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.services.SecurePasswordStore
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -131,13 +131,13 @@ class LanSyncClient(
     }
 
     suspend fun fetchNotes(peer: LanPeer, token: String): List<CloudNoteDto> {
-        val array = JSONArray(send(peer, "GET", "/v1/notes", null, token))
-        return (0 until array.length()).map { CloudJsonCoder.decodeNote(array.getJSONObject(it).toString()) }
+        // Les notes dont l'UUID n'est pas un identifiant sont ignorées (NoteIdentifier).
+        return CloudJsonCoder.decodeNotes(send(peer, "GET", "/v1/notes", null, token))
     }
 
     /** Envoie la note ; le Mac répond avec la version qui fait autorité. */
     suspend fun pushNote(peer: LanPeer, token: String, dto: CloudNoteDto): CloudNoteDto =
-        CloudJsonCoder.decodeNote(send(peer, "PUT", "/v1/notes/${dto.uuid}", CloudJsonCoder.encodeNote(dto), token))
+        CloudJsonCoder.decodeNote(send(peer, "PUT", "/v1/notes/${dto.uuid}", CloudJsonCoder.encodeNote(dto), token), expectedUuid = dto.uuid)
 
     private suspend fun send(peer: LanPeer, verb: String, path: String, body: String?, token: String?): String =
         withContext(Dispatchers.IO) {
@@ -181,6 +181,7 @@ class LanSyncEngine(
         // Relecture après fusion : ce qui vient d'arriver ne doit pas repartir.
         var pushed = 0
         for (note in repository.getAllIncludingDeleted()) {
+            if (!NoteIdentifier.isValidUuid(note.uuid)) continue // jamais dans un chemin de requête
             val local = CloudNoteDto.fromNote(note)
             val remoteCopy = remote[note.uuid]
             if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy, note.lastSyncedAt)) continue

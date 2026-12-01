@@ -3,6 +3,7 @@ package be.cobaltfilms.alphanote.sync
 import android.content.Context
 import android.util.Log
 import be.cobaltfilms.alphanote.domain.NoteAttachments
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,18 +35,16 @@ object AttachmentSyncPlanner {
 
     const val FOLDER_NAME = "attachments"
     private const val REMOTE_MARKER = "/AlphaNote/$FOLDER_NAME/"
-    private val safeName = Regex("[A-Za-z0-9._-]+")
-    private val safeUuid = Regex("[A-Za-z0-9_-]+")
 
     /**
      * Nom de fichier sûr : les mêmes caractères que dans une référence
      * `att:<nom>`, sans point initial — ni « . » ni « .. », pour ne jamais lire
      * ni écrire hors du dossier de la note.
      */
-    fun isSafeName(name: String): Boolean = !name.startsWith(".") && name.length <= 200 && safeName.matches(name)
+    fun isSafeName(name: String): Boolean = NoteIdentifier.isValidAttachmentName(name)
 
     /** UUID de note utilisable comme nom de dossier. */
-    fun isSafeNoteUuid(uuid: String): Boolean = uuid.length <= 100 && safeUuid.matches(uuid)
+    fun isSafeNoteUuid(uuid: String): Boolean = NoteIdentifier.isValidUuid(uuid)
 
     /**
      * Pièces jointes à synchroniser : références `att:` des notes vivantes et
@@ -137,7 +136,7 @@ internal class AttachmentSync(context: Context) {
         // Un fichier vide (enregistrement raté) compte comme absent : il n'est pas envoyé.
         val local = withContext(Dispatchers.IO) {
             references.mapValues { (uuid, names) ->
-                names.filter { NoteAttachments.file(appContext, uuid, it).length() > 0 }.toSet()
+                names.filter { (NoteAttachments.file(appContext, uuid, it)?.length() ?: 0L) > 0 }.toSet()
             }
         }.toMutableMap()
 
@@ -197,7 +196,7 @@ internal class AttachmentSync(context: Context) {
         for (item in plan.downloads) {
             try {
                 val target = NoteAttachments.file(appContext, item.noteUuid, item.name)
-                if (client.downloadAttachment(item.noteUuid, item.name, target)) downloaded += 1 else failed += 1
+                if (target != null && client.downloadAttachment(item.noteUuid, item.name, target)) downloaded += 1 else failed += 1
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 Log.w(TAG, "Téléchargement de ${item.noteUuid}/${item.name} impossible", error)
@@ -212,12 +211,14 @@ internal class AttachmentSync(context: Context) {
 
         for (item in plan.uploads) {
             try {
+                val source = NoteAttachments.file(appContext, item.noteUuid, item.name)
+                if (source == null) { failed += 1; continue }
                 if (!rootExists) {
                     client.ensureAttachmentsFolder(null)
                     rootExists = true
                 }
                 if (readyFolders.add(item.noteUuid)) client.ensureAttachmentsFolder(item.noteUuid)
-                client.uploadAttachment(item.noteUuid, item.name, NoteAttachments.file(appContext, item.noteUuid, item.name))
+                client.uploadAttachment(item.noteUuid, item.name, source)
                 uploaded += 1
             } catch (error: Exception) {
                 if (error is CancellationException) throw error

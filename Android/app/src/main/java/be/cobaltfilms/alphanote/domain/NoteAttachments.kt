@@ -21,9 +21,15 @@ import kotlin.math.roundToInt
  * à côté des notes (`sync/AttachmentSync.kt`) : envoyés s'ils manquent sur le
  * serveur, téléchargés s'ils manquent ici, jamais modifiés. La synchro Wi-Fi
  * directe ne transporte que le texte.
+ *
+ * L'UUID de la note et le nom du fichier viennent parfois d'un autre appareil
+ * (synchro) : aucun chemin n'est construit sans [directory] / [fileIn], qui
+ * refusent (null) tout ce qui sortirait du dossier `attachments`.
  */
 object NoteAttachments {
-    private val reference = Regex("""!\[[^\]]*\]\(att:([A-Za-z0-9._-]+)\)""")
+    // Un nom ne commence jamais par un point : « . », « .. » et les fichiers
+    // cachés ne sont pas des pièces jointes (voir NoteIdentifier).
+    private val reference = Regex("""!\[[^\]]*\]\(att:([A-Za-z0-9_-][A-Za-z0-9._-]*)\)""")
     private const val MAX_SIDE = 1600
 
     /**
@@ -96,8 +102,35 @@ object NoteAttachments {
     fun textWithoutImages(content: String): String =
         content.lines().filterNot { reference.matches(it.trim()) }.joinToString("\n").trim()
 
-    fun file(context: Context, noteUuid: String, name: String): File =
-        File(File(context.filesDir, "attachments/$noteUuid"), name)
+    fun root(context: Context): File = File(context.filesDir, "attachments")
+
+    /**
+     * Dossier des pièces jointes d'une note ; null si l'UUID n'est pas un nom
+     * de dossier sûr ([NoteIdentifier.isValidUuid]).
+     */
+    fun directory(root: File, noteUuid: String): File? {
+        if (!NoteIdentifier.isValidUuid(noteUuid)) return null
+        return contained(File(root, noteUuid), root)
+    }
+
+    /** Fichier d'une pièce jointe ; null si l'UUID ou le nom ne sont pas sûrs. */
+    fun fileIn(root: File, noteUuid: String, name: String): File? {
+        if (!NoteIdentifier.isValidAttachmentName(name)) return null
+        val folder = directory(root, noteUuid) ?: return null
+        return contained(File(folder, name), folder)
+    }
+
+    fun file(context: Context, noteUuid: String, name: String): File? = fileIn(root(context), noteUuid, name)
+
+    /**
+     * Dernier rempart, indépendant des règles de nommage : le chemin normalisé
+     * (sans « . » ni « .. ») doit rester strictement sous [parent].
+     */
+    private fun contained(candidate: File, parent: File): File? {
+        val base = parent.absoluteFile.toPath().normalize()
+        val path = candidate.absoluteFile.toPath().normalize()
+        return if (path != base && path.startsWith(base)) candidate else null
+    }
 
     /**
      * Copie l'image dans le stockage de l'app, réduite à [MAX_SIDE] px et
@@ -107,7 +140,7 @@ object NoteAttachments {
     fun import(context: Context, noteUuid: String, source: Uri): String? {
         val bitmap = decode(context, source) ?: return null
         val name = "${UUID.randomUUID().toString().lowercase()}.jpg"
-        val target = file(context, noteUuid, name)
+        val target = file(context, noteUuid, name) ?: run { bitmap.recycle(); return null }
         target.parentFile?.mkdirs()
         val written = runCatching {
             target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
@@ -117,13 +150,26 @@ object NoteAttachments {
         return name
     }
 
-    fun remove(context: Context, noteUuid: String, name: String) {
-        file(context, noteUuid, name).delete()
+    fun remove(context: Context, noteUuid: String, name: String): Boolean = removeIn(root(context), noteUuid, name)
+
+    /**
+     * Supprime une pièce jointe. Ne fait rien (false) si l'UUID ou le nom ne
+     * désignent pas un fichier du dossier de la note.
+     */
+    fun removeIn(root: File, noteUuid: String, name: String): Boolean {
+        val target = fileIn(root, noteUuid, name) ?: return false
+        target.delete()
+        return true
     }
 
     /** Supprime tous les fichiers joints d'une note. */
-    fun removeAll(context: Context, noteUuid: String) {
-        File(context.filesDir, "attachments/$noteUuid").deleteRecursively()
+    fun removeAll(context: Context, noteUuid: String): Boolean = removeAllIn(root(context), noteUuid)
+
+    /** Ne fait rien (false) si l'UUID ne désigne pas un dossier situé sous [root]. */
+    fun removeAllIn(root: File, noteUuid: String): Boolean {
+        val folder = directory(root, noteUuid) ?: return false
+        folder.deleteRecursively()
+        return true
     }
 
     private fun decode(context: Context, source: Uri): Bitmap? {

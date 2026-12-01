@@ -103,7 +103,10 @@ class VoiceNoteRecorder(context: Context) {
             return false
         }
         val name = NoteAttachments.newAudioName()
-        val file = NoteAttachments.file(context, noteUuid, name)
+        val file = NoteAttachments.file(context, noteUuid, name) ?: run {
+            error = "Impossible de créer le fichier audio : identifiant de note invalide."
+            return false
+        }
         val capture = try {
             AudioCapture.start(file) { main.post { if (isRecording) onInterrupted() } }
         } catch (failure: IOException) {
@@ -146,8 +149,8 @@ class VoiceNoteRecorder(context: Context) {
         transcript = text
 
         val file = NoteAttachments.file(context, noteUuid, audioName)
-        if (!written || !file.exists() || file.length() == 0L) {
-            file.delete()
+        if (!written || file == null || !file.exists() || file.length() == 0L) {
+            file?.delete()
             error = "L'enregistrement n'a pas pu être écrit : rien n'a été gardé."
             return null
         }
@@ -169,7 +172,7 @@ class VoiceNoteRecorder(context: Context) {
         this.capture = null
         val file = NoteAttachments.file(context, noteUuid, audioName)
         // L'arrêt du micro attend le fil de capture : hors du fil principal.
-        Thread { capture?.finish(); file.delete() }.start()
+        Thread { capture?.finish(); file?.delete() }.start()
     }
 
     companion object {

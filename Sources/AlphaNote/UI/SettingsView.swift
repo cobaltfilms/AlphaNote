@@ -541,6 +541,15 @@ struct AdvancedSettingsView: View {
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
+                // Notes arrivées par une synchro avec un identifiant qui n'en est
+                // pas un (possible tentative d'attaque) : voir DatabaseManager.
+                let quarantined = DatabaseManager.shared.quarantinedNotes.count
+                if quarantined > 0 {
+                    Label("\(quarantined) note(s) reçue(s) par la synchronisation avaient un identifiant invalide. Elles ont été renumérotées à l'ouverture ; aucune note ni aucun fichier n'a été supprimé.",
+                          systemImage: "exclamationmark.shield.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
             } header: {
                 Text("Base de données")
             } footer: {

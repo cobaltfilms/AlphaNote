@@ -79,7 +79,10 @@ final class VoiceNoteRecorder: ObservableObject {
         }
 
         let name = NoteAttachments.newAudioName()
-        let url = NoteAttachments.fileURL(noteUUID: noteUUID, name: name)
+        guard let url = NoteAttachments.fileURL(noteUUID: noteUUID, name: name) else {
+            error = "Impossible de créer le fichier audio : identifiant de note invalide."
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let settings: [String: Any] = [
@@ -141,9 +144,8 @@ final class VoiceNoteRecorder: ObservableObject {
         commitCurrent()
         releaseAudioSession()
 
-        let url = NoteAttachments.fileURL(noteUUID: noteUUID, name: audioName)
         guard duration >= 0.7 else {
-            try? FileManager.default.removeItem(at: url)
+            NoteAttachments.remove(noteUUID: noteUUID, name: audioName)
             return nil
         }
         return VoiceNoteResult(noteUUID: noteUUID, audioName: audioName,
@@ -165,7 +167,7 @@ final class VoiceNoteRecorder: ObservableObject {
         task = nil
         segmentID += 1
         releaseAudioSession()
-        try? FileManager.default.removeItem(at: NoteAttachments.fileURL(noteUUID: noteUUID, name: audioName))
+        NoteAttachments.remove(noteUUID: noteUUID, name: audioName)
     }
 
     // MARK: - Transcription

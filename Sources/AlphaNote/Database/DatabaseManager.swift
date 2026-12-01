@@ -17,6 +17,19 @@ final class DatabaseManager {
     /// pu être ouvert (AlphaNote retombe alors sur le dossier par défaut).
     private(set) var setupErrorMessage: String?
 
+    /// Notes renumérotées à l'ouverture parce que leur UUID n'était pas valide
+    /// (voir `quarantineInvalidNoteUUIDs`). Vide en temps normal.
+    private(set) var quarantinedNotes: [QuarantinedNote] = []
+
+    struct QuarantinedNote: Codable, Equatable {
+        /// L'UUID d'origine, tronqué : il peut être arbitrairement long.
+        let originalUUID: String
+        let newUUID: String
+        let date: Date
+    }
+
+    static let quarantineStateKey = "quarantinedNoteUUIDs"
+
     var databaseFileURL: URL {
         databaseDirectoryURL.appendingPathComponent(Self.defaultDatabaseFilename)
     }
@@ -72,6 +85,54 @@ final class DatabaseManager {
         }
     }
 
+    // MARK: - Quarantaine des identifiants invalides
+
+    /// Une note dont l'UUID n'est pas valide (`NoteIdentifier`) n'a pas été
+    /// créée par AlphaNote : elle est arrivée par une synchro qui ne vérifiait
+    /// pas encore les identifiants, et son UUID peut être un chemin
+    /// (`../../../../Movies`). À chaque ouverture de la base, ces notes
+    /// reçoivent un UUID sûr, dérivé de l'ancien ; elles redeviennent des notes
+    /// locales jamais synchronisées. Rien n'est supprimé : ni la note, ni
+    /// aucun fichier. L'ancien UUID est gardé dans `app_state` et journalisé.
+    @discardableResult
+    func quarantineInvalidNoteUUIDs(in queue: DatabaseQueue, now: Date = Date()) -> [QuarantinedNote] {
+        do {
+            let moved: [QuarantinedNote] = try queue.write { db in
+                let rows = try Row.fetchAll(db, sql: "SELECT id, uuid FROM note")
+                var moved: [QuarantinedNote] = []
+                for row in rows {
+                    let id: Int64 = row["id"]
+                    let uuid: String = row["uuid"] ?? ""
+                    guard !NoteIdentifier.isValidUUID(uuid) else { continue }
+                    var replacement = NoteIdentifier.quarantineUUID(for: uuid)
+                    let taken = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM note WHERE uuid = ?", arguments: [replacement]) ?? 0
+                    if taken > 0 { replacement = UUID().uuidString.lowercased() }
+                    try db.execute(sql: "UPDATE note SET uuid = ?, lastSyncedAt = NULL WHERE id = ?", arguments: [replacement, id])
+                    moved.append(QuarantinedNote(originalUUID: String(uuid.prefix(200)), newUUID: replacement, date: now))
+                }
+                guard !moved.isEmpty else { return [] }
+
+                let stored = try String.fetchOne(db, sql: "SELECT value FROM app_state WHERE key = ?", arguments: [Self.quarantineStateKey])
+                var history = stored.flatMap { try? JSONDecoder().decode([QuarantinedNote].self, from: Data($0.utf8)) } ?? []
+                history.append(contentsOf: moved)
+                let encoded = String(decoding: try JSONEncoder().encode(Array(history.suffix(200))), as: UTF8.self)
+                try db.execute(
+                    sql: "INSERT INTO app_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    arguments: [Self.quarantineStateKey, encoded]
+                )
+                return moved
+            }
+            if !moved.isEmpty {
+                quarantinedNotes.append(contentsOf: moved)
+                NSLog("AlphaNote — %d note(s) avaient un identifiant invalide (reçu d'une synchro) : renumérotées, rien n'est supprimé.", moved.count)
+            }
+            return moved
+        } catch {
+            print("[DatabaseManager] Quarantaine des identifiants impossible : \(error)")
+            return []
+        }
+    }
+
     private func openQueue(at url: URL) -> DatabaseQueue? {
         do {
             var config = Configuration()
@@ -84,6 +145,7 @@ final class DatabaseManager {
             }
             let queue = try DatabaseQueue(path: url.path, configuration: config)
             try migrate(queue)
+            quarantineInvalidNoteUUIDs(in: queue)
             return queue
         } catch {
             print("[DatabaseManager] Ouverture impossible (\(url.path)) : \(error)")
@@ -103,7 +165,14 @@ final class DatabaseManager {
     func useInMemoryDatabaseForTesting() throws {
         let queue = try DatabaseQueue()
         try migrate(queue)
+        quarantinedNotes = []
         dbQueue = queue
+    }
+
+    /// Tests : rejoue la quarantaine sur la base ouverte.
+    @discardableResult
+    func quarantineInvalidNoteUUIDsForTesting(now: Date = Date()) -> [QuarantinedNote] {
+        quarantineInvalidNoteUUIDs(in: getDBQueue(), now: now)
     }
 
     func getDBQueue() -> DatabaseQueue {

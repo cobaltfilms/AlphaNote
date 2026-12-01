@@ -161,6 +161,7 @@ targets:
         includes:
           - AlphaNoteTests.swift
           - AttachmentSyncTests.swift
+          - NoteIdentifierTests.swift
           - CoreLogicTests.swift
           - EvaluationTests.swift
           - JEVClientTests.swift

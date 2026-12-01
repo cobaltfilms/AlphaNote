@@ -35,14 +35,12 @@ enum AttachmentSyncPlanner {
     /// `att:<nom>`, sans point initial — ni « . » ni « .. », pour ne jamais
     /// lire ni écrire hors du dossier de la note.
     static func isSafeName(_ name: String) -> Bool {
-        guard !name.hasPrefix("."), name.count <= 200 else { return false }
-        return name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
+        NoteIdentifier.isValidAttachmentName(name)
     }
 
     /// UUID de note utilisable comme nom de dossier.
     static func isSafeNoteUUID(_ uuid: String) -> Bool {
-        guard uuid.count <= 100 else { return false }
-        return uuid.range(of: #"^[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil
+        NoteIdentifier.isValidUUID(uuid)
     }
 
     /// Pièces jointes à synchroniser : références `att:` des notes vivantes et
@@ -123,7 +121,9 @@ enum AttachmentSync {
 
         var local: [String: Set<String>] = [:]
         for (uuid, names) in references {
-            local[uuid] = Set(names.filter { isPresent(NoteAttachments.fileURL(noteUUID: uuid, name: $0)) })
+            local[uuid] = Set(names.filter { name in
+                NoteAttachments.fileURL(noteUUID: uuid, name: name).map(isPresent) ?? false
+            })
         }
 
         // Dossiers de notes présents sur le serveur (nil : `attachments` n'existe pas encore).
@@ -184,7 +184,10 @@ enum AttachmentSync {
 
         for item in plan.downloads {
             do {
-                let target = NoteAttachments.fileURL(noteUUID: item.noteUUID, name: item.name)
+                guard let target = NoteAttachments.fileURL(noteUUID: item.noteUUID, name: item.name) else {
+                    outcome.failed += 1
+                    continue
+                }
                 if try await client.downloadAttachment(noteUUID: item.noteUUID, name: item.name, to: target) {
                     outcome.downloaded += 1
                 } else {
@@ -199,6 +202,10 @@ enum AttachmentSync {
 
         for item in plan.uploads {
             do {
+                guard let source = NoteAttachments.fileURL(noteUUID: item.noteUUID, name: item.name) else {
+                    outcome.failed += 1
+                    continue
+                }
                 if !rootExists {
                     try await client.ensureAttachmentsFolder(noteUUID: nil)
                     rootExists = true
@@ -207,7 +214,6 @@ enum AttachmentSync {
                     try await client.ensureAttachmentsFolder(noteUUID: item.noteUUID)
                     readyFolders.insert(item.noteUUID)
                 }
-                let source = NoteAttachments.fileURL(noteUUID: item.noteUUID, name: item.name)
                 try await client.uploadAttachment(noteUUID: item.noteUUID, name: item.name, from: source)
                 outcome.uploaded += 1
             } catch {

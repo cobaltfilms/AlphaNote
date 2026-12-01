@@ -134,16 +134,17 @@ fun VoiceNoteStrip(
             val file = remember(noteUuid, name) { NoteAttachments.file(context, noteUuid, name) }
             // -1 : pas encore lue ; null : fichier absent ou illisible.
             val duration by produceState<Double?>(initialValue = -1.0, noteUuid, name, revision) {
-                value = withContext(Dispatchers.IO) { VoiceNotePlayer.duration(file) }
+                // file null : identifiant ou nom refusé — comme un fichier absent.
+                value = withContext(Dispatchers.IO) { file?.let { VoiceNotePlayer.duration(it) } }
             }
             val available = duration != null
-            val loaded = player.loadedPath == file.path
+            val loaded = file != null && player.loadedPath == file.path
             val playing = loaded && player.isPlaying
             Row(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.field).padding(start = 2.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { player.toggle(file) }, enabled = available && duration != -1.0) {
+                IconButton(onClick = { file?.let { player.toggle(it) } }, enabled = available && duration != -1.0) {
                     Icon(
                         if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (playing) "Mettre en pause" else "Écouter la note vocale ${index + 1}",

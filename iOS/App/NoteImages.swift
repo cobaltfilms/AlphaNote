@@ -6,7 +6,10 @@ struct AttachmentRef: Identifiable, Hashable {
     let noteUUID: String
     let name: String
     var id: String { "\(noteUUID)/\(name)" }
-    var url: URL { NoteAttachments.fileURL(noteUUID: noteUUID, name: name) }
+    /// nil : identifiant ou nom refusé (voir `NoteAttachments.fileURL`).
+    var url: URL? { NoteAttachments.fileURL(noteUUID: noteUUID, name: name) }
+    /// L'image, si elle est sur cet appareil.
+    var image: UIImage? { url.flatMap { UIImage(contentsOfFile: $0.path) } }
 }
 
 /// Vignettes des images de la note, sous l'éditeur (Android : NoteImages.kt).
@@ -50,7 +53,7 @@ struct ImageStrip: View {
 
     private func tile(_ ref: AttachmentRef) -> some View {
         Group {
-            if let image = UIImage(contentsOfFile: ref.url.path) {
+            if let image = ref.image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "photo").foregroundStyle(.secondary)
@@ -76,7 +79,7 @@ struct ImageViewer: View {
         NavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let image = UIImage(contentsOfFile: ref.url.path) {
+                if let image = ref.image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
@@ -95,8 +98,8 @@ struct ImageViewer: View {
                     Button("Fermer") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if FileManager.default.fileExists(atPath: ref.url.path) {
-                        ShareLink(item: ref.url)
+                    if let url = ref.url, FileManager.default.fileExists(atPath: url.path) {
+                        ShareLink(item: url)
                     }
                     Button(role: .destructive) { confirmDelete = true } label: {
                         Image(systemName: "trash")

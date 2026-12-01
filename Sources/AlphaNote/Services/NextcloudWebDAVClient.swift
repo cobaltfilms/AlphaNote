@@ -24,6 +24,7 @@ enum NextcloudClientError: LocalizedError {
     case forbidden
     case httpStatus(Int)
     case invalidResponse
+    case invalidNoteIdentifier
     case importFolderNotFound(String)
 
     var errorDescription: String? {
@@ -38,6 +39,8 @@ enum NextcloudClientError: LocalizedError {
             return "Unexpected server response (\(code))."
         case .invalidResponse:
             return "Unexpected server response format."
+        case .invalidNoteIdentifier:
+            return "Invalid note identifier."
         case let .importFolderNotFound(path):
             return "Nextcloud folder not found: \(path)"
         }
@@ -127,23 +130,42 @@ final class NextcloudWebDAVClient {
         _ = try await sendRequest(url: manifestURL, method: "PUT", body: payload, expectedStatusCodes: [200, 201, 204])
     }
 
+    /// Nil si le fichier n'existe pas, ou si la note qu'il contient ne porte
+    /// pas l'UUID de son nom de fichier (`decodeNote`).
     func fetchNote(uuid: String) async throws -> RemoteNotePayload? {
-        let url = notesFolderURL.appendingPathComponent("\(uuid).json")
+        let url = try noteURL(uuid: uuid)
         let result = try await sendRequest(url: url, method: "GET", expectedStatusCodes: [200, 404])
         if result.statusCode == 404 {
             return nil
         }
 
-        let decoder = CloudJSONCoder.makeDecoder()
-        let dto = try decoder.decode(CloudNoteDTO.self, from: result.data)
+        guard let dto = try Self.decodeNote(result.data, expectedUUID: uuid) else { return nil }
         return RemoteNotePayload(dto: dto, etag: result.headers["Etag"] ?? result.headers["ETag"])
+    }
+
+    /// Décode `notes/<uuid>.json`. La note doit porter l'UUID de son nom de
+    /// fichier, et cet UUID doit être valide : sinon elle est ignorée (nil).
+    /// Le champ `uuid` du JSON est choisi par qui a écrit le fichier ; il
+    /// deviendrait un nom de dossier local.
+    static func decodeNote(_ data: Data, expectedUUID: String) throws -> CloudNoteDTO? {
+        let dto = try CloudJSONCoder.makeDecoder().decode(CloudNoteDTO.self, from: data)
+        guard NoteIdentifier.isValidUUID(expectedUUID), dto.uuid == expectedUUID else {
+            NSLog("AlphaNote — Nextcloud : note ignorée, son identifiant ne correspond pas au nom du fichier.")
+            return nil
+        }
+        return dto
+    }
+
+    private func noteURL(uuid: String) throws -> URL {
+        guard NoteIdentifier.isValidUUID(uuid) else { throw NextcloudClientError.invalidNoteIdentifier }
+        return notesFolderURL.appendingPathComponent("\(uuid).json")
     }
 
     /// Envoie la note ; retourne l'ETag renvoyé par le serveur (nil s'il n'en
     /// donne pas), pour éviter de la re-télécharger à la sync suivante.
     @discardableResult
     func uploadNote(_ dto: CloudNoteDTO, etag: String?) async throws -> String? {
-        let url = notesFolderURL.appendingPathComponent("\(dto.uuid).json")
+        let url = try noteURL(uuid: dto.uuid)
         let encoder = CloudJSONCoder.makeEncoder()
         let payload = try encoder.encode(dto)
 
@@ -161,7 +183,7 @@ final class NextcloudWebDAVClient {
     }
 
     func deleteNote(uuid: String) async throws {
-        let url = notesFolderURL.appendingPathComponent("\(uuid).json")
+        let url = try noteURL(uuid: uuid)
         _ = try await sendRequest(url: url, method: "DELETE", expectedStatusCodes: [200, 204, 404])
     }
 

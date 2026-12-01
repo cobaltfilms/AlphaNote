@@ -171,4 +171,16 @@ final class LANSyncTests: XCTestCase {
         let body = try LANSyncRouter.encoder.encode(dto("autre", content: "x", updatedAt: t0))
         XCTAssertEqual(router().handle(request("PUT", "/v1/notes/note-1", token: token, body: body)).status, 400)
     }
+
+    /// Faille N1 : un UUID qui est un chemin (`../../../../Movies`) était accepté
+    /// puis servait de nom de dossier à la suppression de la note.
+    func testPutRejectsUUIDThatIsNotAnIdentifier() throws {
+        let token = try pairedToken()
+        for uuid in ["../../../../Movies", "..", "a.b", "a b", String(repeating: "a", count: 101)] {
+            let body = try LANSyncRouter.encoder.encode(dto(uuid, content: "", updatedAt: t0))
+            let response = router().handle(request("PUT", "/v1/notes/\(uuid)", token: token, body: body))
+            XCTAssertEqual(response.status, 400, uuid)
+        }
+        XCTAssertTrue(store.notes.isEmpty)
+    }
 }

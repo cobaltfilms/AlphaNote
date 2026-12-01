@@ -107,6 +107,10 @@ interface NoteDao {
     @Query("UPDATE note SET lastSyncedAt = :timestamp WHERE uuid = :uuid")
     suspend fun markLastSynced(uuid: String, timestamp: Long)
 
+    /** Quarantaine d'un UUID invalide : la note redevient locale, jamais synchronisée. */
+    @Query("UPDATE note SET uuid = :newUuid, lastSyncedAt = NULL WHERE id = :id")
+    suspend fun replaceUuid(id: Long, newUuid: String)
+
     /** Récupère les notes par leur UUID (pour la synchro) */
     @Query("SELECT * FROM note WHERE uuid IN (:uuids)")
     suspend fun getByUuids(uuids: List<String>): List<Note>

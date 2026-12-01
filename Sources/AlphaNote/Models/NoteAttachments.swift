@@ -11,8 +11,14 @@ import UniformTypeIdentifiers
 /// fait circuler les fichiers à côté des notes (`Sync/AttachmentSync.swift`) :
 /// envoyés s'ils manquent sur le serveur, téléchargés s'ils manquent ici,
 /// jamais modifiés. La synchro Wi-Fi directe ne transporte que le texte.
+///
+/// L'UUID de la note et le nom du fichier viennent parfois d'un autre appareil
+/// (synchro) : aucun chemin n'est construit sans `directory` / `fileURL`, qui
+/// refusent (nil) tout ce qui sortirait du dossier `attachments`.
 enum NoteAttachments {
-    private static let reference = try! NSRegularExpression(pattern: #"!\[[^\]]*\]\(att:([A-Za-z0-9._-]+)\)"#)
+    /// Un nom ne commence jamais par un point : « . », « .. » et les fichiers
+    /// cachés ne sont pas des pièces jointes (voir `NoteIdentifier`).
+    private static let reference = try! NSRegularExpression(pattern: #"!\[[^\]]*\]\(att:([A-Za-z0-9_-][A-Za-z0-9._-]*)\)"#)
     static let maxSide = 1600
 
     /// Noms des images référencées par le texte, dans l'ordre d'apparition.
@@ -91,9 +97,16 @@ enum NoteAttachments {
             .joined(separator: "\n")
     }
 
-    /// Supprime tous les fichiers joints d'une note.
-    static func removeAll(noteUUID: String) {
-        try? FileManager.default.removeItem(at: rootDirectory.appendingPathComponent(noteUUID, isDirectory: true))
+    /// Supprime tous les fichiers joints d'une note. Ne fait rien (false) si
+    /// l'UUID ne désigne pas un dossier situé sous `root`.
+    @discardableResult
+    static func removeAll(noteUUID: String, root: URL = rootDirectory) -> Bool {
+        guard let folder = directory(noteUUID: noteUUID, root: root) else {
+            NSLog("AlphaNote — pièces jointes : identifiant de note refusé, rien n'est supprimé.")
+            return false
+        }
+        try? FileManager.default.removeItem(at: folder)
+        return true
     }
 
     /// Ligne faite d'une seule pièce jointe (image ou note vocale).
@@ -131,8 +144,28 @@ enum NoteAttachments {
             .appendingPathComponent("attachments", isDirectory: true)
     }
 
-    static func fileURL(noteUUID: String, name: String) -> URL {
-        rootDirectory.appendingPathComponent(noteUUID, isDirectory: true).appendingPathComponent(name)
+    /// Dossier des pièces jointes d'une note ; nil si l'UUID n'est pas un nom
+    /// de dossier sûr (`NoteIdentifier.isValidUUID`).
+    static func directory(noteUUID: String, root: URL = rootDirectory) -> URL? {
+        guard NoteIdentifier.isValidUUID(noteUUID) else { return nil }
+        return contained(root.appendingPathComponent(noteUUID, isDirectory: true), in: root)
+    }
+
+    /// Fichier d'une pièce jointe ; nil si l'UUID ou le nom ne sont pas sûrs.
+    static func fileURL(noteUUID: String, name: String, root: URL = rootDirectory) -> URL? {
+        guard NoteIdentifier.isValidAttachmentName(name),
+              let folder = directory(noteUUID: noteUUID, root: root) else { return nil }
+        return contained(folder.appendingPathComponent(name), in: folder)
+    }
+
+    /// Dernier rempart, indépendant des règles de nommage : le chemin
+    /// normalisé (sans « . » ni « .. ») doit rester strictement sous `parent`.
+    private static func contained(_ url: URL, in parent: URL) -> URL? {
+        let base = parent.standardizedFileURL.path
+        let prefix = base.hasSuffix("/") ? base : base + "/"
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix(prefix), path.count > prefix.count else { return nil }
+        return url
     }
 
     /// Copie l'image dans le stockage de l'app, réduite à `maxSide` px et
@@ -141,7 +174,7 @@ enum NoteAttachments {
     static func importImage(_ data: Data, noteUUID: String) -> String? {
         guard let jpeg = normalizedJPEG(from: data) else { return nil }
         let name = UUID().uuidString.lowercased() + ".jpg"
-        let target = fileURL(noteUUID: noteUUID, name: name)
+        guard let target = fileURL(noteUUID: noteUUID, name: name) else { return nil }
         do {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try jpeg.write(to: target, options: .atomic)
@@ -151,8 +184,13 @@ enum NoteAttachments {
         }
     }
 
-    static func remove(noteUUID: String, name: String) {
-        try? FileManager.default.removeItem(at: fileURL(noteUUID: noteUUID, name: name))
+    /// Supprime une pièce jointe. Ne fait rien (false) si l'UUID ou le nom ne
+    /// désignent pas un fichier du dossier de la note.
+    @discardableResult
+    static func remove(noteUUID: String, name: String, root: URL = rootDirectory) -> Bool {
+        guard let url = fileURL(noteUUID: noteUUID, name: name, root: root) else { return false }
+        try? FileManager.default.removeItem(at: url)
+        return true
     }
 
     static func normalizedJPEG(from data: Data) -> Data? {

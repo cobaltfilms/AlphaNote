@@ -351,8 +351,8 @@ struct NoteEditScreen: View {
         let text = body.hasPrefix(title) ? body : "\(title)\n\n\(body)"
         var items: [Any] = [text]
         for name in NoteAttachments.names(in: note.content) {
-            let url = NoteAttachments.fileURL(noteUUID: note.uuid, name: name)
-            if FileManager.default.fileExists(atPath: url.path) { items.append(url) }
+            if let url = NoteAttachments.fileURL(noteUUID: note.uuid, name: name),
+               FileManager.default.fileExists(atPath: url.path) { items.append(url) }
         }
         sharing = ShareContent(items: items)
     }

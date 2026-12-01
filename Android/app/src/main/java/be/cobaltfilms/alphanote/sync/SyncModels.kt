@@ -1,5 +1,6 @@
 package be.cobaltfilms.alphanote.sync
 
+import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
 import org.json.JSONArray
 import org.json.JSONObject
@@ -74,10 +75,32 @@ data class BackupDto(
     val notes: List<CloudNoteDto>
 )
 
+/**
+ * Note reçue dont l'UUID n'est pas un identifiant ([NoteIdentifier]) : elle
+ * est refusée à l'entrée, avant d'atteindre la base ou le disque.
+ */
+class InvalidNoteIdentifierException : IllegalArgumentException("Identifiant de note invalide.")
+
 object CloudJsonCoder {
     fun encodeNote(dto: CloudNoteDto): String = dto.toJson().toString()
 
+    /** @throws InvalidNoteIdentifierException si l'UUID n'est pas valide. */
     fun decodeNote(json: String): CloudNoteDto = JSONObject(json).toCloudNoteDto()
+
+    /**
+     * Note lue dans `notes/<expectedUuid>.json` : elle doit porter l'UUID de
+     * son nom de fichier. Le champ `uuid` du JSON est choisi par qui a écrit
+     * le fichier, et deviendrait un nom de dossier local.
+     * @throws InvalidNoteIdentifierException sinon.
+     */
+    fun decodeNote(json: String, expectedUuid: String): CloudNoteDto {
+        val dto = decodeNote(json)
+        if (!NoteIdentifier.isValidUuid(expectedUuid) || dto.uuid != expectedUuid) throw InvalidNoteIdentifierException()
+        return dto
+    }
+
+    /** Liste de notes (synchro Wi-Fi) : celles dont l'UUID n'est pas valide sont ignorées. */
+    fun decodeNotes(json: String): List<CloudNoteDto> = JSONArray(json).toCloudNoteDtos()
 
     fun encodeManifest(dto: ManifestDto): String {
         return JSONObject()
@@ -117,9 +140,18 @@ object CloudJsonCoder {
             schemaVersion = obj.optInt("schemaVersion", 1),
             deviceId = obj.optString("deviceId"),
             exportedAt = parseInstant(obj.optString("exportedAt")),
-            notes = (0 until notes.length()).map { notes.getJSONObject(it).toCloudNoteDto() }
+            notes = notes.toCloudNoteDtos()
         )
     }
+
+    private fun JSONArray.toCloudNoteDtos(): List<CloudNoteDto> =
+        (0 until length()).mapNotNull {
+            try {
+                getJSONObject(it).toCloudNoteDto()
+            } catch (_: InvalidNoteIdentifierException) {
+                null
+            }
+        }
 
     // Même format que macOS (CloudJSONCoder : « yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX »),
     // dont le décodeur exige toujours les millisecondes — ISO_INSTANT les omet
@@ -149,9 +181,12 @@ object CloudJsonCoder {
     }
 
     private fun JSONObject.toCloudNoteDto(): CloudNoteDto {
+        // L'UUID devient un nom de dossier et de fichier : seule porte d'entrée.
+        val uuid = getString("uuid")
+        if (!NoteIdentifier.isValidUuid(uuid)) throw InvalidNoteIdentifierException()
         return CloudNoteDto(
             schemaVersion = optInt("schemaVersion", 1),
-            uuid = getString("uuid"),
+            uuid = uuid,
             content = optString("content"),
             keyword = optString("keyword"),
             title = optString("title"),
@@ -225,6 +260,7 @@ object SyncMergePolicy {
         if (trimmed.endsWith("/")) return null
         val filename = trimmed.substringAfterLast("/")
         if (!filename.endsWith(".json")) return null
-        return filename.removeSuffix(".json")
+        // Le nom du fichier distant devient l'UUID local : mêmes règles.
+        return filename.removeSuffix(".json").takeIf(NoteIdentifier::isValidUuid)
     }
 }

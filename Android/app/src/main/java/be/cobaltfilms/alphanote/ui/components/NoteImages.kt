@@ -146,7 +146,8 @@ private fun loadNoteImage(noteUuid: String, name: String): State<ImageBitmap?> {
     // Change quand la synchro a téléchargé des fichiers : une image absente est relue.
     val revision by NoteAttachments.revision.collectAsState()
     return produceState<ImageBitmap?>(initialValue = null, noteUuid, name, revision) {
+    // null : identifiant ou nom refusé (NoteAttachments.file) — comme une image absente.
     val file = NoteAttachments.file(appContext, noteUuid, name)
-    value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
+    value = withContext(Dispatchers.IO) { file?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() } }
     }
 }

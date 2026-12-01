@@ -214,7 +214,8 @@ extension Note {
     /// d'origine sont gardées.
     static func create(_ note: Note, preservingDates: Bool = false) -> Note {
         var newNote = note
-        if newNote.uuid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Vide ou inutilisable comme nom de dossier : un nouvel UUID.
+        if !NoteIdentifier.isValidUUID(newNote.uuid) {
             newNote.uuid = UUID().uuidString.lowercased()
         }
         if !preservingDates {
@@ -297,7 +298,15 @@ extension Note {
         }
     }
 
-    static func saveFromSync(_ note: Note) {
+    /// Enregistre une note reçue d'une synchro (Wi-Fi ou Nextcloud). Une note
+    /// dont l'UUID n'est pas valide est refusée : cet UUID deviendrait un nom
+    /// de dossier (`NoteIdentifier`).
+    @discardableResult
+    static func saveFromSync(_ note: Note) -> Bool {
+        guard NoteIdentifier.isValidUUID(note.uuid) else {
+            NSLog("AlphaNote — synchro : note refusée, identifiant invalide.")
+            return false
+        }
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             try dbQueue.write { db in
@@ -327,8 +336,10 @@ extension Note {
                     try inserted.insert(db)
                 }
             }
+            return true
         } catch {
             print("[Note] saveFromSync error: \(error)")
+            return false
         }
     }
 

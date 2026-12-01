@@ -191,7 +191,7 @@ protocol LANNoteStore {
 
 struct LANDatabaseNoteStore: LANNoteStore {
     func allNotes() -> [CloudNoteDTO] {
-        Note.fetchAllIncludingDeleted().map(CloudNoteDTO.init(note:))
+        Note.fetchAllIncludingDeleted().filter { NoteIdentifier.isValidUUID($0.uuid) }.map(CloudNoteDTO.init(note:))
     }
 
     func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO {
@@ -245,7 +245,9 @@ struct LANSyncRouter {
         case ("PUT", _) where path.hasPrefix("/v1/notes/"):
             guard pairing.isAuthorized(token: request.bearerToken) else { return .json(401, ["error": "non appairé"]) }
             let uuid = String(path.dropFirst("/v1/notes/".count))
-            guard let incoming = try? Self.decoder.decode(CloudNoteDTO.self, from: request.body), incoming.uuid == uuid else {
+            // L'UUID devient un nom de dossier sur ce Mac : `NoteIdentifier`.
+            guard NoteIdentifier.isValidUUID(uuid),
+                  let incoming = try? Self.decoder.decode(CloudNoteDTO.self, from: request.body), incoming.uuid == uuid else {
                 return .json(400, ["error": "note invalide"])
             }
             let winner = store.merge(incoming: incoming, now: now())

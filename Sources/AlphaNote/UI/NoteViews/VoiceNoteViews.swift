@@ -79,11 +79,13 @@ struct VoiceNoteStrip: View {
     }
 
     private func row(name: String, number: Int) -> some View {
+        // nil : identifiant ou nom refusé (voir NoteAttachments.fileURL) — la
+        // rangée s'affiche comme un enregistrement absent.
         let url = NoteAttachments.fileURL(noteUUID: noteUUID, name: name)
-        let duration = VoiceNotePlayer.duration(of: url)
-        let playing = player.playingURL == url
+        let duration = url.flatMap { VoiceNotePlayer.duration(of: $0) }
+        let playing = url != nil && player.playingURL == url
         return HStack(spacing: 10) {
-            Button { player.toggle(url) } label: {
+            Button { if let url { player.toggle(url) } } label: {
                 Image(systemName: playing ? "stop.circle.fill" : "play.circle.fill")
                     .font(.system(size: 20))
                     .foregroundStyle(duration == nil ? Palette.secondaryColor.opacity(0.4) : Palette.accentColor)
