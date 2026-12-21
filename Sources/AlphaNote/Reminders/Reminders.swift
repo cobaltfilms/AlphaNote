@@ -31,14 +31,26 @@ enum Reminders {
         options: [.caseInsensitive]
     )
 
+    /// Ligne de la forme d'un rappel (« rappel 2026-11-10 18:00 : … »).
+    static func isReminderLine(_ raw: String) -> Bool {
+        line.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) != nil
+    }
+
     /// Rappels de la note, dans l'ordre du texte. Une ligne mal formée est ignorée.
-    static func parse(_ content: String) -> [Reminder] {
-        content.components(separatedBy: "\n").compactMap { raw in
+    /// Une date ou une heure qui n'existe pas (30 février, 24:00) rend la
+    /// ligne illisible, comme sur Android. Une heure sautée au passage à
+    /// l'heure d'été sonne décalée d'autant (02:30 → 03:30), une heure vécue
+    /// deux fois sonne la première fois : mêmes instants qu'Android, cas
+    /// partagés dans docs/vectors/reminder-lines.json.
+    static func parse(_ content: String, timeZone: TimeZone = .current) -> [Reminder] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return content.components(separatedBy: "\n").compactMap { raw in
             let range = NSRange(raw.startIndex..., in: raw)
             guard let match = line.firstMatch(in: raw, range: range),
                   let stampRange = Range(match.range(at: 1), in: raw),
                   let kindsRange = Range(match.range(at: 2), in: raw),
-                  let at = formatter().date(from: String(raw[stampRange]))
+                  let at = date(String(raw[stampRange]), calendar: calendar)
             else { return nil }
             let kinds = Set(raw[kindsRange].split(separator: ",").compactMap { ReminderKind.parse(String($0)) })
             return kinds.isEmpty ? nil : Reminder(at: at, kinds: kinds)
@@ -55,6 +67,19 @@ enum Reminders {
     static func withReminder(_ content: String, at: Date, kinds: Set<ReminderKind>) -> String {
         let separator = content.isEmpty || content.hasSuffix("\n") ? "" : "\n"
         return content + separator + line(at: at, kinds: kinds)
+    }
+
+    /// « 2026-11-10 18:00 » → instant local. Nil pour une date ou une heure
+    /// qui n'existe pas ; l'heure sautée ou doublée est résolue par
+    /// `Calendar.date(from:)` (décalée d'autant, ou la première des deux).
+    static func date(_ stamp: String, calendar: Calendar) -> Date? {
+        let parts = stamp.split(whereSeparator: { $0 == "-" || $0 == " " || $0 == ":" }).compactMap { Int($0) }
+        guard parts.count == 5 else { return nil }
+        let (year, month, day, hour, minute) = (parts[0], parts[1], parts[2], parts[3], parts[4])
+        guard year >= 1, (1...12).contains(month), (0..<24).contains(hour), (0..<60).contains(minute),
+              let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
+              let days = calendar.range(of: .day, in: .month, for: first), days.contains(day) else { return nil }
+        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
     }
 
     /// Formatteur strict, heure locale : « 2026-11-10 18:00 » ↔ Date.

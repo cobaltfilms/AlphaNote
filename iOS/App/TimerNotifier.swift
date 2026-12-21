@@ -6,7 +6,10 @@ import UserNotifications
 /// la sonnerie en boucle de TimerSession ne peut plus jouer. On programme donc
 /// une notification locale à l'heure de fin, avec la sonnerie choisie (version
 /// .caf d'environ 28 s générée par scripts/ios.sh). Au premier plan, la
-/// notification est masquée : la session sonne elle-même.
+/// notification est masquée quand la session sonne elle-même.
+///
+/// TimerNotifier est le délégué des notifications de l'app : les rappels de
+/// notes (ReminderScheduler) sont présentés comme sur le Mac.
 @MainActor
 final class TimerNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = TimerNotifier()
@@ -17,6 +20,13 @@ final class TimerNotifier: NSObject, UNUserNotificationCenterDelegate {
         TimerSession.onStateChange = { [weak self] session in
             self?.update(for: session)
         }
+        // Minuteur oublié sans session vivante (note supprimée, archivée ou
+        // changée de mode avant d'être rechargée) : sa fin ne sonne plus.
+        TimerSession.onForgotten = { noteUUID in
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: ["timer-\(noteUUID)"])
+            center.removeDeliveredNotifications(withIdentifiers: ["timer-\(noteUUID)"])
+        }
     }
 
     private func identifier(_ session: TimerSession) -> String { "timer-\(session.id)" }
@@ -26,14 +36,16 @@ final class TimerNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.removePendingNotificationRequests(withIdentifiers: [identifier(session)])
 
         let request: UNNotificationRequest
-        if session.state == .finished, UIApplication.shared.applicationState != .active {
+        // Terminé en retard (app suspendue ou fermée à l'heure de fin) : la
+        // notification programmée a déjà sonné, pas de seconde bannière.
+        if session.state == .finished, !session.finishedLate, UIApplication.shared.applicationState != .active {
             // L'app tournait encore en arrière-plan (session audio) : elle sonne
             // elle-même, la bannière sert seulement à y revenir.
             request = UNNotificationRequest(identifier: identifier(session), content: content(for: session, sound: nil), trigger: nil)
         } else if session.state == .running, session.mode != .stopwatch, session.remaining > 0 {
             // Si iOS suspend l'app, c'est cette notification qui sonnera.
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, session.remaining), repeats: false)
-            request = UNNotificationRequest(identifier: identifier(session), content: content(for: session, sound: Self.sound()), trigger: trigger)
+            request = UNNotificationRequest(identifier: identifier(session), content: content(for: session, sound: Self.sound()),
+                                            trigger: Self.trigger(for: session))
         } else {
             if session.state != .finished {
                 center.removeDeliveredNotifications(withIdentifiers: [identifier(session)])
@@ -48,6 +60,18 @@ final class TimerNotifier: NSObject, UNUserNotificationCenterDelegate {
             }
             try? await center.add(request)
         }
+    }
+
+    /// Un minuteur sonne après sa durée. Une alarme sonne à son heure, à
+    /// l'heure du lieu : sa date est donnée sans fuseau, lue dans celui du
+    /// moment, et un fuseau changé app suspendue ne la décale pas.
+    private static func trigger(for session: TimerSession) -> UNNotificationTrigger {
+        guard session.mode == .alarm else {
+            return UNTimeIntervalNotificationTrigger(timeInterval: max(1, session.remaining), repeats: false)
+        }
+        let end = Date(timeIntervalSinceReferenceDate: Date().addingTimeInterval(max(1, session.remaining)).timeIntervalSinceReferenceDate.rounded())
+        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: end)
+        return UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
     }
 
     private func content(for session: TimerSession, sound: UNNotificationSound?) -> UNNotificationContent {
@@ -72,7 +96,16 @@ final class TimerNotifier: NSObject, UNUserNotificationCenterDelegate {
     // MARK: - UNUserNotificationCenterDelegate
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        // App au premier plan : TimerSession sonne déjà en boucle.
-        notification.request.identifier.hasPrefix("timer-") ? [] : [.banner, .sound]
+        let identifier = notification.request.identifier
+        guard identifier.hasPrefix("timer-") else {
+            // Rappel d'une note : sonnerie de l'app, comme sur le Mac.
+            let kinds = ReminderScheduler.kinds(of: notification)
+            await ReminderScheduler.shared.playSonnerie(for: kinds)
+            return ReminderScheduler.presentationOptions(for: kinds)
+        }
+        // App au premier plan : la session de la note sonne déjà en boucle.
+        // Sans session vivante pour elle, c'est la notification qui sonne.
+        let noteUUID = String(identifier.dropFirst("timer-".count))
+        return await TimerRegistry.shared.hasLiveSession(noteUUID: noteUUID) ? [] : [.banner, .sound]
     }
 }

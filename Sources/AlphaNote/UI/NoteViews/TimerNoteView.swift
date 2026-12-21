@@ -4,6 +4,12 @@ import SwiftUI
 /// changer de note, cacher la fenêtre ou relancer l'app n'arrête rien.
 struct TimerNoteView: View {
     @ObservedObject var session: TimerSession
+    /// Réglage lu dans la note : changé ailleurs (synchro, autre appareil), un
+    /// minuteur à l'arrêt le reprend. Nil : pas de suivi.
+    var noteSetting: (mode: TimerSession.Mode, seconds: Int)? = nil
+    /// iOS : espacements resserrés, pour que le minuteur tienne au-dessus de
+    /// quelques lignes de la note (le Mac garde les siens).
+    var compact = false
     /// Mode, durée ou heure changés : la note garde le réglage (« countdown 4:30 »,
     /// « alarm 07:30 »).
     var onSettingsChange: (TimerSession.Mode, TimeInterval) -> Void = { _, _ in }
@@ -15,7 +21,7 @@ struct TimerNoteView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 28) {
+        VStack(spacing: compact ? 16 : 28) {
             Picker("Mode", selection: Binding(
                 get: { session.mode },
                 set: { session.setMode($0) }
@@ -125,8 +131,13 @@ struct TimerNoteView: View {
                 .accessibilityLabel("Remettre à zéro")
             }
         }
-        .padding(24)
+        .padding(compact ? 12 : 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Hors de l'évaluation de la vue ; sa propre écriture dans la note
+        // revient avec les mêmes valeurs et ne change rien.
+        .task(id: noteSetting.map { "\($0.mode.rawValue) \($0.seconds)" } ?? "") {
+            if let noteSetting { session.adoptNoteSetting(mode: noteSetting.mode, seconds: noteSetting.seconds) }
+        }
         .onChange(of: session.mode) { _, mode in onSettingsChange(mode, session.settingSeconds) }
         .onChange(of: session.targetDuration) { _, _ in onSettingsChange(session.mode, session.settingSeconds) }
         .onChange(of: session.alarmTime) { _, _ in onSettingsChange(session.mode, session.settingSeconds) }

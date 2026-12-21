@@ -1,6 +1,7 @@
 package be.cobaltfilms.alphanote.timer
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -15,8 +16,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import be.cobaltfilms.alphanote.ai.NoteMode
+import be.cobaltfilms.alphanote.data.AppSettingsRepository
+import be.cobaltfilms.alphanote.data.NoteRepository
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
+import be.cobaltfilms.alphanote.domain.Reminders
 import java.time.Duration
+import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.Locale
 
@@ -67,6 +75,14 @@ class TimerSession internal constructor(
     private var tickJob: Job? = null
     private val alarm = AlarmPlayer()
 
+    /**
+     * Terminé pendant que l'app était fermée (constaté à la restauration) :
+     * rien n'a sonné dans l'app. Si l'alarme système n'est pas encore passée
+     * (alarme approchée retardée), c'est elle qui sonnera.
+     */
+    var finishedLate = false
+        private set
+
     val mode: Mode get() = _snapshot.value.mode
     val state: State get() = _snapshot.value.state
     val targetSeconds: Double get() = _snapshot.value.targetSeconds
@@ -104,6 +120,17 @@ class TimerSession internal constructor(
         persist()
     }
 
+    /**
+     * Fuseau horaire changé : une alarme armée se recale sur son heure, à
+     * l'heure du lieu. Une fin déjà passée est laissée au tic, qui la termine.
+     */
+    fun followTimeZone(nowMillis: Long = System.currentTimeMillis()) {
+        val start = _snapshot.value.runStartMillis ?: return
+        if (mode != Mode.ALARM || state != State.RUNNING) return
+        if (start + ((targetSeconds - elapsed) * 1000).toLong() <= nowMillis) return
+        setAlarmTime(alarmTime)
+    }
+
     /** Passe en alarme à cette heure et l'arme (demande en langage naturel). */
     fun arm(alarmTime: Int) {
         if (mode != Mode.ALARM) setMode(Mode.ALARM)
@@ -113,9 +140,36 @@ class TimerSession internal constructor(
     }
 
     fun setTargetSeconds(seconds: Double) {
+        // Terminé : une nouvelle durée prépare le prochain tour (sonnerie
+        // arrêtée, cadran plein), au lieu d'un « terminé » à moitié écoulé.
+        if (state == State.FINISHED) reset()
         _snapshot.value = _snapshot.value.copy(targetSeconds = maxOf(1.0, seconds))
         if (state == State.RUNNING && mode != Mode.STOPWATCH && elapsed >= targetSeconds) finish()
         persist()
+    }
+
+    /**
+     * Réglage lu dans la note, changé ailleurs (synchro, autre appareil) : un
+     * minuteur à l'arrêt le reprend, pour que « Démarrer » lance ce que la note
+     * dit. En marche, en pause ou terminé, il garde le sien. Rien n'est
+     * enregistré : un minuteur arrêté n'a pas d'état à garder.
+     */
+    fun adoptNoteSetting(newMode: Mode, seconds: Int) {
+        if (state != State.STOPPED) return
+        val current = _snapshot.value
+        _snapshot.value = when (newMode) {
+            Mode.ALARM -> {
+                val clock = normalizedClock(seconds)
+                if (current.mode == Mode.ALARM && current.alarmTime == clock) return
+                current.copy(mode = Mode.ALARM, alarmTime = clock)
+            }
+            Mode.COUNTDOWN -> {
+                val duration = maxOf(1, seconds).toDouble()
+                if (current.mode == Mode.COUNTDOWN && current.targetSeconds == duration) return
+                current.copy(mode = Mode.COUNTDOWN, targetSeconds = duration)
+            }
+            Mode.STOPWATCH -> if (current.mode == Mode.STOPWATCH) return else current.copy(mode = Mode.STOPWATCH)
+        }
     }
 
     fun toggle() {
@@ -129,6 +183,7 @@ class TimerSession internal constructor(
 
     fun start() {
         if (state == State.RUNNING) return
+        finishedLate = false
         stopSound()
         if (mode == Mode.ALARM) _snapshot.value = _snapshot.value.copy(elapsed = 0.0, targetSeconds = secondsUntil(alarmTime))
         _snapshot.value = _snapshot.value.copy(state = State.RUNNING, runStartMillis = System.currentTimeMillis())
@@ -145,6 +200,7 @@ class TimerSession internal constructor(
     }
 
     fun reset() {
+        finishedLate = false
         tickJob?.cancel(); tickJob = null
         stopSound()
         _snapshot.value = _snapshot.value.copy(state = State.STOPPED, elapsed = 0.0, runStartMillis = null)
@@ -184,9 +240,14 @@ class TimerSession internal constructor(
     }
 
     private fun playSound() {
-        // Hors écran, c'est la notification de TimerAlarms qui sonne.
-        if (!registry.appVisible) return
         val context = registry.context ?: return
+        // Hors écran, c'est une notification qui sonne. Le tic a pu arriver au
+        // bout avant AlarmManager, et persist() vient d'annuler son alarme :
+        // la notification est postée tout de suite.
+        if (!registry.appVisible) {
+            TimerAlarms.ringNow(context, this, registry.alarmSound)
+            return
+        }
         alarm.play(context, registry.alarmSound, loop = true)
         _snapshot.value = _snapshot.value.copy(soundPlaying = true)
         vibrate(context)
@@ -201,14 +262,17 @@ class TimerSession internal constructor(
         vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 200, 500, 200, 500), -1))
     }
 
-    internal fun restore(saved: Snapshot) {
+    /** Fin passée app fermée : terminé sans sonner ; c'est au registre de l'enregistrer ([TimerRegistry.restoreAll]). */
+    internal fun restore(saved: Snapshot, nowMillis: Long = System.currentTimeMillis()) {
+        finishedLate = false
         var next = saved
         if (saved.state == State.RUNNING && saved.runStartMillis != null) {
-            val elapsedNow = saved.elapsed + (System.currentTimeMillis() - saved.runStartMillis) / 1000.0
+            val elapsedNow = saved.elapsed + (nowMillis - saved.runStartMillis) / 1000.0
             next = if (saved.mode != Mode.STOPWATCH && elapsedNow >= saved.targetSeconds) {
+                finishedLate = true
                 saved.copy(state = State.FINISHED, elapsed = saved.targetSeconds, runStartMillis = null, soundPlaying = false)
             } else {
-                saved.copy(elapsed = elapsedNow, runStartMillis = System.currentTimeMillis(), soundPlaying = false)
+                saved.copy(elapsed = elapsedNow, runStartMillis = nowMillis, soundPlaying = false)
             }
         } else {
             next = saved.copy(soundPlaying = false)
@@ -217,7 +281,7 @@ class TimerSession internal constructor(
         if (next.state == State.RUNNING) scheduleTick()
     }
 
-    private fun persist() = registry.persist(this)
+    internal fun persist() = registry.persist(this)
 
     companion object {
         fun format(seconds: Double): String {
@@ -240,18 +304,37 @@ class TimerSession internal constructor(
             return ((seconds / 60 * 60) % day + day) % day
         }
 
-        /** Délai jusqu'à la prochaine occurrence de l'heure (demain si elle est passée). */
+        /**
+         * Délai jusqu'à la prochaine fois que l'horloge affiche cette heure
+         * (demain si elle est passée). Une heure sautée au passage à l'heure
+         * d'été sonne décalée d'autant (02:30 → 03:30) ; une heure vécue deux
+         * fois en octobre sonne à la prochaine des deux. Mêmes règles que
+         * TimerSession.swift : docs/vectors/timer-notes.json.
+         */
         fun secondsUntil(secondsSinceMidnight: Int, now: ZonedDateTime = ZonedDateTime.now()): Double {
             val value = normalizedClock(secondsSinceMidnight)
-            var next = now.withHour(value / 3600).withMinute((value % 3600) / 60).withSecond(0).withNano(0)
-            if (!next.isAfter(now)) next = next.plusDays(1)
-            return maxOf(1.0, Duration.between(now, next).toMillis() / 1000.0)
+            val time = LocalTime.of(value / 3600, (value % 3600) / 60)
+            val from = now.toInstant()
+            for (days in 0L..2L) {
+                val wall = now.toLocalDate().plusDays(days).atTime(time)
+                val offsets = now.zone.rules.getValidOffsets(wall)
+                // Aucun décalage valable : heure sautée, décalée de la durée du saut.
+                val instants = if (offsets.isEmpty()) listOf(wall.atZone(now.zone).toInstant()) else offsets.map { wall.toInstant(it) }
+                instants.sorted().firstOrNull { it.isAfter(from) }?.let {
+                    return maxOf(1.0, Duration.between(from, it).toMillis() / 1000.0)
+                }
+            }
+            return 24 * 3600.0
         }
     }
 }
 
-/** Une session par note (clé = UUID), restaurée depuis SharedPreferences. */
-class TimerRegistry private constructor() {
+/**
+ * Une session par note (clé = UUID), restaurée depuis SharedPreferences : au
+ * lancement pour les minuteurs en marche ([restoreAll]), à la demande pour
+ * les autres.
+ */
+class TimerRegistry internal constructor() {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal var context: Context? = null
         private set
@@ -262,6 +345,12 @@ class TimerRegistry private constructor() {
 
     /** Activité à l'écran (MainActivity onStart/onStop). */
     @Volatile var appVisible: Boolean = false
+
+    /** Préférences à part, pour les tests JVM (sans Context). */
+    internal var preferences: SharedPreferences? = null
+
+    /** Annule l'alarme système et la notification d'une note (remplacé dans les tests JVM, sans Context). */
+    internal var cancelSystemAlarm: (String) -> Unit = { noteUUID -> context?.let { TimerAlarms.cancel(it, noteUUID) } }
 
     fun stopSound(noteUUID: String) { sessions[noteUUID]?.stopSound() }
 
@@ -280,31 +369,159 @@ class TimerRegistry private constructor() {
         return session
     }
 
-    fun discard(noteUUID: String) {
-        sessions[noteUUID]?.reset()
-        sessions.remove(noteUUID)
+    /**
+     * Arrête et oublie la session de la note. Rend vrai si un minuteur
+     * tournait, était en pause ou sonnait : de quoi le dire.
+     */
+    fun discard(noteUUID: String): Boolean {
+        val live = sessions[noteUUID]
         val all = stored().toMutableMap()
-        all.remove(noteUUID)
+        val wasActive = live?.snapshot?.value?.let { it.state != TimerSession.State.STOPPED || it.soundPlaying }
+            ?: all[noteUUID]?.let { it.state == TimerSession.State.RUNNING || it.state == TimerSession.State.PAUSED } ?: false
+        live?.reset()
+        sessions.remove(noteUUID)
+        if (all.remove(noteUUID) != null) {
+            save(all)
+            // Sans session vivante, rien n'a annulé son alarme système ni sa notification.
+            if (live == null) cancelSystemAlarm(noteUUID)
+        }
+        return wasActive
+    }
+
+    /**
+     * Note archivée (NoteViewModel.archive) : son minuteur s'arrête, sinon il
+     * sonnerait sans écran pour l'arrêter. Rend le toast d'archivage, qui le
+     * dit (mêmes textes que NoteStore.archivedToast sur Mac et iPhone).
+     */
+    fun stopForArchivedNote(noteUUID: String): String =
+        if (discard(noteUUID)) "Note archivée — son minuteur est arrêté." else "Note archivée"
+
+    /**
+     * Notes archivées en série (NoteViewModel.archiveNotes) : leurs minuteurs
+     * s'arrêtent. Rend ce qu'il faut en dire après le toast de la liste, ou
+     * null si aucun ne tournait.
+     */
+    fun stopForArchivedNotes(noteUUIDs: List<String>): String? = when (val stopped = noteUUIDs.count { discard(it) }) {
+        0 -> null
+        1 -> "Un minuteur arrêté : sa note est archivée."
+        else -> "$stopped minuteurs arrêtés : leurs notes sont archivées."
+    }
+
+    /**
+     * La note passe en [mode] (NoteViewModel.setMode) : hors du mode minuteur,
+     * son minuteur s'arrête. Rend ce qu'il faut en dire, ou null s'il ne
+     * tournait pas.
+     */
+    fun stopForModeChange(noteUUID: String, mode: NoteMode): String? =
+        if (mode != NoteMode.TIMER && discard(noteUUID)) "Minuteur arrêté : la note n'est plus en mode minuteur." else null
+
+    /** Un minuteur terminé pendant que l'app (ou le téléphone) était éteinte. */
+    data class Missed(val noteUUID: String, val mode: TimerSession.Mode, val endMillis: Long, val alarmTime: Int)
+
+    /**
+     * Au lancement, au redémarrage du téléphone et après une synchro : chaque
+     * minuteur ou alarme en marche reprend vie, pour sonner même si sa note
+     * n'est pas ouverte ; celui dont la fin est passée app fermée est
+     * enregistré terminé, une seule fois, et rendu pour être signalé. Les
+     * sessions des notes qui ne sont plus des minuteurs (supprimées,
+     * archivées, changées de mode, ici ou sur un autre appareil) sont
+     * arrêtées et oubliées. Même règle que TimerRegistry.restoreAll (Swift).
+     */
+    fun restoreAll(liveTimerNotes: Set<String>, nowMillis: Long = System.currentTimeMillis()): List<Missed> {
+        (sessions.keys + stored().keys).filter { it !in liveTimerNotes }.forEach { discard(it) }
+        val missed = mutableListOf<Missed>()
+        for ((uuid, saved) in stored().toSortedMap()) {
+            if (saved.state != TimerSession.State.RUNNING || saved.mode == TimerSession.Mode.STOPWATCH || sessions.containsKey(uuid)) continue
+            val session = TimerSession(uuid, saved.mode, saved.targetSeconds, this, saved.alarmTime)
+            session.restore(saved, nowMillis)
+            sessions[uuid] = session
+            // Fuseau changé app fermée : l'alarme se recale sur l'heure du lieu.
+            session.followTimeZone(nowMillis)
+            if (session.state == TimerSession.State.FINISHED) {
+                // Enregistré terminé, une fois. L'alarme système, si elle est
+                // encore en attente (alarme approchée retardée), n'est pas
+                // annulée : elle sonnera (voir TimerAlarms.onFire).
+                save(stored().toMutableMap().apply { put(uuid, session.snapshot.value) })
+                val start = saved.runStartMillis ?: nowMillis
+                missed += Missed(uuid, saved.mode, start + ((saved.targetSeconds - saved.elapsed).coerceAtLeast(0.0) * 1000).toLong(), saved.alarmTime)
+            }
+        }
+        return missed
+    }
+
+    /**
+     * L'alarme système a sonné sans session vivante (TimerAlarms.onFire, app
+     * fermée) : le minuteur enregistré passe terminé. Sinon il restait en
+     * marche, et un redémarrage du téléphone le disait manqué alors qu'il a
+     * sonné. Une session vivante s'enregistre elle-même en finissant.
+     */
+    fun recordFired(noteUUID: String) {
+        if (sessions.containsKey(noteUUID)) return
+        val all = stored().toMutableMap()
+        val saved = all[noteUUID] ?: return
+        if (saved.state != TimerSession.State.RUNNING || saved.mode == TimerSession.Mode.STOPWATCH) return
+        all[noteUUID] = saved.copy(state = TimerSession.State.FINISHED, elapsed = saved.targetSeconds, runStartMillis = null, soundPlaying = false)
         save(all)
+    }
+
+    /**
+     * Fuseau horaire changé (voyage, ReminderBootReceiver) : chaque alarme
+     * armée « à 7h » sonne à 7h à l'heure du lieu, pas après la durée
+     * calculée à l'armement. Même règle que TimerRegistry.followTimeZoneChange (Swift).
+     */
+    fun followTimeZoneChange() {
+        sessions.values.forEach { it.followTimeZone() }
+    }
+
+    /** Une session vivante existe pour cette note : elle sonne elle-même quand l'app est à l'écran. */
+    fun hasLiveSession(noteUUID: String): Boolean = sessions.containsKey(noteUUID)
+
+    internal fun liveSession(noteUUID: String): TimerSession? = sessions[noteUUID]
+
+    /**
+     * [restoreAll] contre les notes de la base, puis les alarmes système des
+     * minuteurs en marche reprogrammées (perdues au redémarrage du téléphone
+     * ou après un arrêt forcé). [notifyMissed] : au redémarrage, rien n'a
+     * sonné pendant que le téléphone était éteint, une notification le dit.
+     */
+    suspend fun reconcile(context: Context, repository: NoteRepository, notifyMissed: Boolean = false, followTimeZone: Boolean = false) {
+        val notes = runCatching { repository.getAllNotDeleted() }.getOrNull() ?: return
+        // Processus lancé par un message système : la sonnerie choisie vient des
+        // réglages, sinon les alarmes reprogrammées porteraient celle par défaut.
+        val sound = runCatching { AppSettingsRepository(context).settings.first().alarmSound }.getOrNull()
+        val live = notes.filter { it.keyword == "timer" && !it.archived && !it.isVault }
+        withContext(Dispatchers.Main) {
+            if (this@TimerRegistry.context == null) attach(context)
+            sound?.let { alarmSound = it }
+            val missed = restoreAll(live.map { it.uuid }.toSet())
+            if (followTimeZone) followTimeZoneChange()
+            sessions.values.filter { it.state == TimerSession.State.RUNNING && it.mode != TimerSession.Mode.STOPWATCH }
+                .forEach { TimerAlarms.update(context, it, alarmSound) }
+            if (notifyMissed) {
+                missed.forEach { gone -> TimerAlarms.notifyMissed(context, gone, live.firstOrNull { it.uuid == gone.noteUUID }?.effectiveTitle.orEmpty()) }
+            }
+        }
     }
 
     internal fun persist(session: TimerSession) {
         val all = stored().toMutableMap()
-        all[session.id] = session.snapshot.value
+        // Un minuteur arrêté n'a rien à garder : la note (ligne de réglage) fait foi.
+        if (session.state == TimerSession.State.STOPPED) all.remove(session.id) else all[session.id] = session.snapshot.value
         save(all)
         context?.let { TimerAlarms.update(it, session, alarmSound) }
     }
 
-    private fun prefs() = context?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs() = preferences ?: context?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun stored(): Map<String, TimerSession.Snapshot> {
+    /** Les minuteurs arrêtés enregistrés par les versions précédentes sont ignorés : ils masquaient la note. */
+    internal fun stored(): Map<String, TimerSession.Snapshot> {
         val raw = prefs()?.getString(KEY, null) ?: return emptyMap()
         return runCatching {
             val root = JSONObject(raw)
             val out = mutableMapOf<String, TimerSession.Snapshot>()
             root.keys().forEach { key ->
                 val o = root.getJSONObject(key)
-                out[key] = TimerSession.Snapshot(
+                val snapshot = TimerSession.Snapshot(
                     mode = TimerSession.Mode.fromStored(o.getString("mode")),
                     state = TimerSession.State.valueOf(o.getString("state")),
                     targetSeconds = o.getDouble("target"),
@@ -313,6 +530,7 @@ class TimerRegistry private constructor() {
                     soundPlaying = false,
                     alarmTime = o.optInt("alarmTime", 7 * 3600)
                 )
+                if (snapshot.state != TimerSession.State.STOPPED) out[key] = snapshot
             }
             out
         }.getOrDefault(emptyMap())
@@ -338,24 +556,64 @@ class TimerRegistry private constructor() {
         /**
          * Mode et réglage lus dans le contenu d'une note timer (défaut : minuteur
          * 10 min). Pour une alarme (« alarm 07:30 »), le réglage est l'heure, en
-         * secondes depuis minuit.
+         * secondes depuis minuit. Seule la ligne de réglage compte (celle
+         * qu'écrit [contentWithTimerLine]) : une ligne de rappel ou un
+         * commentaire qui contient une heure ne change pas le minuteur. Une
+         * ancienne note sans ligne de réglage est lue en entier, sans ses rappels
+         * ni ses commentaires. Mêmes règles que NoteStore.timerParameters :
+         * docs/vectors/timer-notes.json.
          */
         fun parameters(content: String): Pair<TimerSession.Mode, Int> {
+            val lines = content.split("\n")
             var mode = TimerSession.Mode.COUNTDOWN
-            var pair: Pair<Int, Int>? = null
-            for (line in content.split("\n")) {
-                TimerSession.Mode.fromKeyword(line)?.let { mode = it }
-                Regex("(\\d+):(\\d{1,2})").find(line)?.let { match ->
-                    val first = match.groupValues[1].toIntOrNull() ?: return@let
-                    val second = match.groupValues[2].toIntOrNull() ?: return@let
-                    pair = first to second
+            var seconds: Long?
+            val setting = lines.firstOrNull { settingWord(it) != null }
+            if (setting != null) {
+                mode = settingWord(setting)?.let { TimerSession.Mode.fromKeyword(it) } ?: TimerSession.Mode.COUNTDOWN
+                seconds = settingSeconds(setting, alarm = mode == TimerSession.Mode.ALARM)
+            } else {
+                var pair: Pair<Long, Long>? = null
+                for (line in lines) {
+                    if (Reminders.isReminderLine(line) || line.trim().startsWith("//")) continue
+                    TimerSession.Mode.fromKeyword(line)?.let { mode = it }
+                    numbers(CLOCK, line)?.let { pair = it[0] to it[1] }
+                }
+                seconds = pair?.let { (first, second) ->
+                    if (mode == TimerSession.Mode.ALARM) first * 3600 + second * 60 else first * 60 + second
                 }
             }
-            if (mode == TimerSession.Mode.ALARM) {
-                val (hours, minutes) = pair ?: (7 to 0)
-                return mode to TimerSession.normalizedClock(hours * 3600 + minutes * 60)
+            // Valeur démesurée : illisible (au-delà d'un Int), comme sur Mac.
+            if (seconds != null && seconds > Int.MAX_VALUE) seconds = null
+            if (mode == TimerSession.Mode.ALARM) return mode to TimerSession.normalizedClock(seconds?.toInt() ?: (7 * 3600))
+            return mode to (seconds?.toInt() ?: 600)
+        }
+
+        private val MODE_WORDS = setOf("countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono")
+        private val CLOCK = Regex("(\\d+):(\\d{1,2})")
+        private val LONG_CLOCK = Regex("(\\d+):(\\d{1,2}):(\\d{1,2})")
+        private val HOUR_CLOCK = Regex("(?<!\\d)(\\d{1,2})\\s*h\\s*(\\d{1,2})?(?!\\d)")
+
+        /** Le mot de mode qui ouvre une ligne de réglage (« countdown 4:30 »), ou null. */
+        private fun settingWord(line: String): String? =
+            line.trim().lowercase().split(" ").first().takeIf { it in MODE_WORDS }
+
+        /** Réglage d'une ligne : « 4:30 », « 1:30:00 » (durée) ; « 07:30 », « 7h30 » (alarme). */
+        private fun settingSeconds(line: String, alarm: Boolean): Long? {
+            if (alarm) return (numbers(CLOCK, line) ?: numbers(HOUR_CLOCK, line))?.let { it[0] * 3600 + it[1] * 60 }
+            numbers(LONG_CLOCK, line)?.let { return it[0] * 3600 + it[1] * 60 + it[2] }
+            return numbers(CLOCK, line)?.let { it[0] * 60 + it[1] }
+        }
+
+        /**
+         * Nombres des groupes de la première correspondance (0 pour un groupe
+         * absent) ; null sans correspondance ou pour un nombre au-delà d'un Int.
+         */
+        private fun numbers(regex: Regex, line: String): List<Long>? {
+            val match = regex.find(line) ?: return null
+            return (1 until match.groups.size).map { index ->
+                val text = match.groups[index]?.value ?: return@map 0L
+                text.toIntOrNull()?.toLong() ?: return null
             }
-            return mode to (pair?.let { it.first * 60 + it.second } ?: 600)
         }
 
         /** Ligne de réglage écrite dans la note (« countdown 4:30 », « stopwatch »). */
@@ -373,8 +631,7 @@ class TimerRegistry private constructor() {
         fun contentWithTimerLine(content: String, mode: TimerSession.Mode, seconds: Int): String {
             val lines = content.split("\n").toMutableList()
             val line = timerLine(mode, seconds)
-            val modeWords = setOf("countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono")
-            val index = lines.indexOfFirst { it.trim().lowercase().split(" ").first() in modeWords }
+            val index = lines.indexOfFirst { settingWord(it) != null }
             if (index >= 0) {
                 lines[index] = line
             } else {

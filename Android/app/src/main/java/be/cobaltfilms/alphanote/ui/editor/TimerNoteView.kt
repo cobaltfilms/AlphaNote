@@ -1,8 +1,10 @@
 package be.cobaltfilms.alphanote.ui.editor
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -28,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,7 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
@@ -65,7 +72,19 @@ fun TimerNoteView(
     var pickingTime by remember { mutableStateOf(false) }
     // App fermée, c'est une notification qui sonne : Android 13+ demande l'accord.
     val context = LocalContext.current
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // Notifications refusées : hors de l'écran, rien ne sonnerait. Relu au retour dans l'app.
+    var notificationsOn by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     LaunchedEffect(snapshot.state) {
         if (snapshot.state == TimerSession.State.RUNNING && snapshot.mode != TimerSession.Mode.STOPWATCH &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -74,7 +93,14 @@ fun TimerNoteView(
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    // Écrit dans la note quand le réglage change ici, pas à l'ouverture : la
+    // première composition réécrivait un réglage plus ancien sur celui de la
+    // note (reçu par synchro), qui repartait ensuite vers les autres appareils.
+    var written by remember { mutableStateOf(Triple(snapshot.mode, snapshot.targetSeconds, snapshot.alarmTime)) }
     LaunchedEffect(snapshot.mode, snapshot.targetSeconds, snapshot.alarmTime) {
+        val current = Triple(snapshot.mode, snapshot.targetSeconds, snapshot.alarmTime)
+        if (current == written) return@LaunchedEffect
+        written = current
         onSettingsChange(snapshot.mode, if (isAlarm) snapshot.alarmTime else snapshot.targetSeconds.roundToInt())
     }
     if (pickingTime) {
@@ -145,6 +171,20 @@ fun TimerNoteView(
                     color = palette.secondary, fontSize = 12.sp
                 )
             }
+        }
+
+        if (!notificationsOn && snapshot.mode != TimerSession.Mode.STOPWATCH) {
+            Text(
+                "Notifications refusées : le minuteur ne sonnera que si AlphaNote est à l'écran",
+                color = palette.timer, fontSize = 13.sp, textAlign = TextAlign.Center
+            )
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    )
+                }
+            }) { Text("Autoriser les notifications", color = palette.accent) }
         }
 
         if (snapshot.soundPlaying) {
