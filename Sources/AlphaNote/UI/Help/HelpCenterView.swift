@@ -286,6 +286,8 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - `⌥⌘L` ouvre le volet des notes à gauche (recherche, épinglées, archives). Il pousse l'éditeur et reste ouvert tant que vous ne le refermez pas ; ↑ / ↓ dans la recherche changent de note.
             - Swipe horizontal sur le trackpad, ou `⌥⌘←` / `⌥⌘→`, pour passer d'une note à l'autre.
             - `⌘K` ouvre la demande en langage naturel (« minuteur 25 min », « courses : pain, lait »). Les règles d'AlphaNote décident de l'action ; une phrase non reconnue va dans la note « Boîte de réception ». « Annuler » (dans le message, 10 s, ou Notes › « Annuler la dernière action de la barre ») la défait.
+            - Rappels : « rappelle-moi demain à 9h d'appeler Marc », « dans 20 minutes sortir le linge ». Quand l'heure manque (« … demain », « … ce soir », « … lundi »), la barre propose des heures et « Autre heure… » : rien n'est créé avant le choix, Échap garde la demande.
+            - Rappels répétés : « rappel chaque lundi à 9h : sport », « rappelle-moi toutes les 2 heures de boire de l'eau », « … jusqu'au 31 décembre ». « réveille-moi tous les jours à 7h » crée une alarme répétée. La notification a un bouton « Arrêter » qui retire la répétition de la note, sur tous les appareils.
 
             ## Principes
 
@@ -298,7 +300,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             # Raccourcis
 
             - Raccourci global (par défaut `⌥A`) : afficher / masquer AlphaNote
-            - `Échap` : fermer la demande ⌘K, sinon cacher la fenêtre (Échap dans la recherche referme le volet)
+            - `Échap` : fermer la question d'un rappel, sinon la demande ⌘K, sinon cacher la fenêtre (Échap dans la recherche referme le volet)
             - `⌥⌘N` : nouvelle note
             - `⌥⌘←` / `⌥⌘→` : note précédente / suivante
             - `⌥⌘L` : afficher / masquer le volet des notes
@@ -392,6 +394,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - Toujours au premier plan, Dock, barre des menus.
             - Suppression des notes vides quand la fenêtre se cache.
             - Minuteur : la sonnerie de fin (▶︎ pour l'écouter).
+            - Rappels : « Afficher le texte des rappels sur l'écran verrouillé » (désactivé par défaut : la notification dit seulement « Rappel AlphaNote » et l'heure, partout, même Mac déverrouillé).
 
             ## Apparence
 

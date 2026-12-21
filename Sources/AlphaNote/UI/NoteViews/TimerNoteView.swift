@@ -7,6 +7,8 @@ struct TimerNoteView: View {
     /// Réglage lu dans la note : changé ailleurs (synchro, autre appareil), un
     /// minuteur à l'arrêt le reprend. Nil : pas de suivi.
     var noteSetting: (mode: TimerSession.Mode, seconds: Int)? = nil
+    /// La répétition de l'alarme écrite dans la note (« répéter : chaque jour »).
+    var noteRepeatDays: Set<Int>? = nil
     /// iOS : espacements resserrés, pour que le minuteur tienne au-dessus de
     /// quelques lignes de la note (le Mac garde les siens).
     var compact = false
@@ -120,7 +122,8 @@ struct TimerNoteView: View {
                 .accessibilityLabel(playLabel)
 
                 Button {
-                    session.reset()
+                    // Une alarme répétée remise à zéro reste désarmée ici.
+                    session.disarm()
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 18, weight: .semibold))
@@ -135,8 +138,10 @@ struct TimerNoteView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Hors de l'évaluation de la vue ; sa propre écriture dans la note
         // revient avec les mêmes valeurs et ne change rien.
-        .task(id: noteSetting.map { "\($0.mode.rawValue) \($0.seconds)" } ?? "") {
-            if let noteSetting { session.adoptNoteSetting(mode: noteSetting.mode, seconds: noteSetting.seconds) }
+        .task(id: (noteSetting.map { "\($0.mode.rawValue) \($0.seconds)" } ?? "") + " \(noteRepeatDays.map { $0.sorted() } ?? [])") {
+            if let noteSetting {
+                session.adoptNoteSetting(mode: noteSetting.mode, seconds: noteSetting.seconds, repeatDays: noteRepeatDays)
+            }
         }
         .onChange(of: session.mode) { _, mode in onSettingsChange(mode, session.settingSeconds) }
         .onChange(of: session.targetDuration) { _, _ in onSettingsChange(session.mode, session.settingSeconds) }

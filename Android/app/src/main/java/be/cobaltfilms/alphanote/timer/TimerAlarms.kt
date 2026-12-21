@@ -35,6 +35,8 @@ object TimerAlarms {
     private const val EXTRA_TITLE = "title"
     internal const val ACTION_FIRE = "be.cobaltfilms.alphanote.TIMER_FIRE"
     internal const val ACTION_STOP = "be.cobaltfilms.alphanote.TIMER_STOP"
+    internal const val ACTION_STOP_REPEAT = "be.cobaltfilms.alphanote.TIMER_STOP_REPEAT"
+    private const val EXTRA_REPEATS = "repeats"
 
     fun update(context: Context, session: TimerSession, sound: AlarmSound) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
@@ -92,6 +94,61 @@ object TimerAlarms {
             .putExtra(EXTRA_NOTE, session.id)
             .putExtra(EXTRA_TITLE, title)
             .putExtra(EXTRA_SOUND, sound.raw)
+            .putExtra(EXTRA_REPEATS, session.mode == TimerSession.Mode.ALARM && session.repeatDays != null)
+    }
+
+    /** Les boutons de la notification d'alarme : « Arrêter », et « Arrêter la répétition » pour une alarme répétée. */
+    internal fun actions(repeats: Boolean): List<String> = listOf("Arrêter") + if (repeats) listOf("Arrêter la répétition") else emptyList()
+
+    /**
+     * « Arrêter la répétition » : la ligne « répéter » part (ancienne forme :
+     * les jours de la ligne de réglage), la note est enregistrée une fois ; les
+     * autres appareils désarment la leur à la synchro. Rend le nouveau texte, ou null.
+     */
+    internal suspend fun stopRepeat(repository: NoteRepository, noteUUID: String): String? {
+        val note = repository.getNoteByUuid(noteUUID)?.takeIf { !it.isDeleted && !it.isVault } ?: return null
+        val content = TimerRegistry.withoutAlarmRepeat(note.content) ?: return null
+        repository.updateNote(note.copy(content = content))
+        return content
+    }
+
+    /**
+     * Ce que fait le bouton (sur le fil principal : le registre y vit ; Room
+     * suspend hors de lui) : note réécrite, seule cette alarme désarmée (les
+     * désarmements à la main des autres notes restent), synchro tout de suite
+     * ([requestSync]). Note supprimée ou au coffre : [notFound] le dit.
+     */
+    internal suspend fun handleStopRepeat(
+        repository: NoteRepository, registry: TimerRegistry, noteUUID: String,
+        requestSync: suspend () -> Unit, notFound: () -> Unit
+    ): be.cobaltfilms.alphanote.reminders.RepeatStop.Outcome {
+        val note = repository.getNoteByUuid(noteUUID)?.takeIf { !it.isDeleted && !it.isVault }
+            ?: run { notFound(); return be.cobaltfilms.alphanote.reminders.RepeatStop.Outcome.NotFound }
+        val content = TimerRegistry.withoutAlarmRepeat(note.content)
+            ?: return be.cobaltfilms.alphanote.reminders.RepeatStop.Outcome.AlreadyStopped
+        val updated = repository.updateNote(note.copy(content = content))
+        registry.applyRepeats(mapOf(noteUUID to content), complete = false)
+        requestSync()
+        return be.cobaltfilms.alphanote.reminders.RepeatStop.Outcome.Stopped(updated)
+    }
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    internal fun onStopRepeat(context: Context, noteUUID: String, pending: BroadcastReceiver.PendingResult) {
+        cancelNotification(context, noteUUID)
+        TimerRegistry.shared.stopSound(noteUUID)
+        val app = context.applicationContext
+        GlobalScope.launch(Dispatchers.Main) {
+            try {
+                if (TimerRegistry.shared.context == null) TimerRegistry.shared.attach(app)
+                runCatching {
+                    handleStopRepeat(NoteRepository(app), TimerRegistry.shared, noteUUID,
+                        requestSync = { be.cobaltfilms.alphanote.reminders.RepeatStop.requestSync(app) },
+                        notFound = { be.cobaltfilms.alphanote.reminders.RepeatStop.notifyNotFound(app) })
+                }
+            } finally {
+                pending.finish()
+            }
+        }
     }
 
     private fun firePendingIntent(context: Context, session: TimerSession, sound: AlarmSound): PendingIntent =
@@ -118,6 +175,8 @@ object TimerAlarms {
         // Sonné sans session vivante : enregistré terminé (le registre a son
         // Context depuis AlphaNoteApp.onCreate, lancé avant ce récepteur).
         TimerRegistry.shared.recordFired(noteUUID)
+        // Alarme répétée : l'alarme système suivante est programmée tout de suite.
+        TimerRegistry.shared.rearmFired(noteUUID)?.let { update(context, it, TimerRegistry.shared.alarmSound) }
         ringWithNoteTitle(context.applicationContext, intent, pending)
     }
 
@@ -155,7 +214,9 @@ object TimerAlarms {
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(what)
-            .setContentText(listOf(noteTitle.ifBlank { null }, "le téléphone était éteint").filterNotNull().joinToString(" — "))
+            // Décision 7 : le titre de la note seulement si le réglage le permet.
+            .setContentText(be.cobaltfilms.alphanote.reminders.TimerNotificationText.missed(
+                noteTitle, be.cobaltfilms.alphanote.reminders.ReminderScheduler.showsWordsOnLockScreen(context)))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(open)
             .setAutoCancel(true)
@@ -196,12 +257,24 @@ object TimerAlarms {
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(intent.getStringExtra(EXTRA_TITLE) ?: "AlphaNote")
-            .setContentText(noteTitle?.ifBlank { null } ?: "AlphaNote")
+            .setContentText(be.cobaltfilms.alphanote.reminders.TimerNotificationText.ringing(
+                noteTitle, be.cobaltfilms.alphanote.reminders.ReminderScheduler.showsWordsOnLockScreen(context)))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .addAction(0, "Arrêter", stop)
+            .addAction(0, actions(false).first(), stop)
+            .apply {
+                if (intent.getBooleanExtra(EXTRA_REPEATS, false)) {
+                    val stopRepeat = PendingIntent.getBroadcast(
+                        context, 2,
+                        Intent(context, TimerAlarmReceiver::class.java).setAction(ACTION_STOP_REPEAT)
+                            .setData(android.net.Uri.parse("alphanote-timer://$noteUUID")).putExtra(EXTRA_NOTE, noteUUID),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    )
+                    addAction(0, actions(true).last(), stopRepeat)
+                }
+            }
             .build()
             // Sonne en boucle jusqu'à ce qu'on touche la notification.
             .apply { flags = flags or Notification.FLAG_INSISTENT }
@@ -219,6 +292,9 @@ class TimerAlarmReceiver : BroadcastReceiver() {
             TimerAlarms.ACTION_STOP -> intent.getStringExtra("note")?.let { note ->
                 TimerAlarms.cancelNotification(context, note)
                 TimerRegistry.shared.stopSound(note)
+            }
+            TimerAlarms.ACTION_STOP_REPEAT -> intent.getStringExtra("note")?.let { note ->
+                TimerAlarms.onStopRepeat(context, note, goAsync())
             }
         }
     }

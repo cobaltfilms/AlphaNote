@@ -126,14 +126,22 @@ final class TimerReminderSchedulingTests: XCTestCase {
         XCTAssertEqual(Set(mac.pending.keys), Set(ids))
     }
 
-    /// Le choix des plus proches, seul.
+    /// Le choix des plus proches, seul (rappels simples).
     func testNearestRemindersSelection() {
         let now = Date()
-        let dates = ["c": now.addingTimeInterval(300), "a": now.addingTimeInterval(100), "b": now.addingTimeInterval(200)]
-        XCTAssertEqual(ReminderScheduler.nearest(dates, limit: 2), ["a", "b"])
-        XCTAssertEqual(ReminderScheduler.nearest(dates, limit: 5), ["a", "b", "c"])
-        XCTAssertEqual(ReminderScheduler.nearest(dates, limit: nil), ["a", "b", "c"])
-        XCTAssertEqual(ReminderScheduler.nearest(["x": now, "w": now], limit: 1), ["w"], "à égalité : l'ordre des identifiants")
+        func entry(_ uuid: String, _ offsets: [TimeInterval]) -> ReminderScheduler.Entry {
+            .init(uuid: uuid, title: "", reminders: offsets.map { Reminder(at: now.addingTimeInterval($0), kinds: [.notification]) },
+                  archived: false)
+        }
+        let entries = [entry("c", [300]), entry("a", [100]), entry("b", [200])]
+        func chosen(_ limit: Int?) -> Set<String> {
+            Set(ReminderScheduler.plan(entries, now: now, limit: limit).chosen.map(\.noteUUID))
+        }
+        XCTAssertEqual(chosen(2), ["a", "b"])
+        XCTAssertEqual(chosen(5), ["a", "b", "c"])
+        XCTAssertEqual(chosen(nil), ["a", "b", "c"])
+        let tie = ReminderScheduler.plan([entry("x", [60]), entry("w", [60])], now: now, limit: 1).chosen.map(\.noteUUID)
+        XCTAssertEqual(tie, ["w"], "à égalité : l'ordre des identifiants")
     }
 
     /// Après une synchro, la note supprimée sur un autre appareil, ou dont le
@@ -182,6 +190,9 @@ final class TimerReminderSchedulingTests: XCTestCase {
     /// programmé pour l'écran verrouillé. Même scénario qu'Android
     /// (ReminderSchedulerTest.vaultNoteKeepsNoReminderOnTheLockScreen).
     func testVaultNoteKeepsNoReminderOnTheLockScreen() {
+        // Mots affichés (réglage de la décision 7) : on vérifie que le titre ne reste pas.
+        UserDefaults.standard.set(true, forKey: ReminderNotificationText.showWordsKey)
+        defer { UserDefaults.standard.removeObject(forKey: ReminderNotificationText.showWordsKey) }
         let center = FakeReminderCenter()
         let scheduler = ReminderScheduler(center: center)
         let stamp = futureStamp(days: 2)

@@ -126,6 +126,9 @@ object KeywordIntentRouter {
     val LIST_MARKERS = Regex("""(?<![\p{L}])(?:todo|to-do|checklists?|check-list|listes?|courses|ingredients|taches)(?![\p{L}])""")
     val TIMER_MARKERS = Regex("""(?<![\p{L}])(?:timers?|minuteurs?|chrono|chronometre|countdown|stopwatch|alarmes?|alarm|reveil|reveille|reveiller|wake)(?![\p{L}])""")
 
+    /** Un mot de minuteur ou d'alarme ([TIMER_MARKERS]), accents et casse ignorés : « dans 10 minutes lance le minuteur » n'est pas un rappel. */
+    fun hasTimerMarker(text: String): Boolean = TIMER_MARKERS.containsMatchIn(normalized(text.replace('’', '\'')))
+
     fun isTimerRequest(question: String, noteKeyword: String?): Boolean {
         if (noteKeyword.orEmpty().lowercase() == "timer") return true
         val query = normalized(question)

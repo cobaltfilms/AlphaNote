@@ -1,0 +1,10 @@
+{
+  "comment": "Texte de la notification d'un rappel (et de sa notification « manqué » sur Android), le même sur Mac, iPhone et Android (lot B, décision 7 du 21 décembre 2026). Lu par ReminderBarTests.swift (Mac, iOS) et ReminderNotificationTextTest.kt (Android). 'words' : les mots du rappel, c'est-à-dire le titre affiché de la note (sa première ligne quand elle n'a pas de titre écrit ; un rappel demandé dans la barre crée une note dont la première ligne est la tâche, au-dessus de la ligne « rappel … »). 'at' : l'heure locale du rappel. 'showWords' : le réglage « Afficher le texte des rappels sur l'écran verrouillé » (désactivé par défaut). 'title' et 'body' : le titre et le texte réellement postés, sur les trois plateformes. Réglage désactivé : ni les mots ni le titre de la note ne sont dans la notification, ni sur l'écran verrouillé, ni dans le centre ou l'historique des notifications, ni téléphone déverrouillé ; il faut ouvrir AlphaNote pour les lire. Activé : les mots sont le titre (Android : visibilité publique ; Mac et iPhone : selon l'aperçu des notifications choisi dans les réglages du système).",
+  "cases": [
+    { "words": "Sortir le linge", "at": "2026-12-20 08:20", "showWords": true, "title": "Sortir le linge", "body": "Rappel de 08:20" },
+    { "words": "Sortir le linge", "at": "2026-12-20 08:20", "showWords": false, "title": "Rappel AlphaNote", "body": "Rappel de 08:20" },
+    { "words": "", "at": "2026-12-21 09:00", "showWords": true, "title": "Rappel", "body": "Rappel de 09:00" },
+    { "words": "   ", "at": "2026-12-21 09:05", "showWords": false, "title": "Rappel AlphaNote", "body": "Rappel de 09:05" },
+    { "words": "Appeler Marc", "at": "2026-12-21 18:00", "showWords": false, "title": "Rappel AlphaNote", "body": "Rappel de 18:00" }
+  ]
+}

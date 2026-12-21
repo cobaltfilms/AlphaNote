@@ -288,21 +288,39 @@ rédige qu'une chose : une formule, en mode math.
 - `timer` : crée une note minuteur / chrono / alarme (« minuteur 1h30 »,
   « sonne à 18h15 »). Un rappel daté (« rappelle-moi d'appeler le dentiste
   demain à 9h », « rappel le 24 décembre à 18h : acheter du pain ») devient une
-  ligne de rappel ordinaire (`rappel 2026-12-24 18:00 : notification, sonnerie`)
-  sous le texte de la tâche, dans la note si elle est vide, sinon dans une
-  nouvelle note. Une alarme sans jour (« mets une alarme à 7h ») reste une
+  ligne de rappel ordinaire (`rappel 2026-12-24 18:00 : notification, sonnerie,
+  vibration`) sous le texte de la tâche, dans la note si elle est vide, sinon
+  dans une nouvelle note : la première ligne de la note est la tâche, et c'est
+  elle que dit la notification. « dans 20 minutes sortir le linge » (la durée en
+  tête de phrase) ou « rappelle-moi dans 1h30 d'appeler Marc » programme un
+  rappel à l'heure dite, avec tes mots ; « dans 10 minutes » seul reste un
+  minuteur. **Quand l'heure manque ou n'est pas sûre, la barre demande** au lieu
+  de deviner : « rappelle-moi d'appeler Marc demain » propose 9:00, 12:00,
+  18:00 et « Autre heure… » ; « demain matin » propose 8, 9 ou 10 h, « ce soir »
+  18, 19 ou 20 h ; « rappelle-moi d'appeler Marc » sans jour ni heure propose
+  les prochaines 9:00, 12:00 et 18:00 ; « lundi à 9h » dit un lundi avant 9 h
+  propose aujourd'hui ou lundi prochain (« ce lundi » veut dire aujourd'hui,
+  « lundi prochain » dans une semaine). Un choix crée le rappel (« Annuler »
+  pendant 10 s) ; Échap ou « Annuler » ne crée rien et garde la demande dans la
+  barre. Une alarme sans jour (« mets une alarme à 7h ») reste une
   alarme armée ; avec un jour (« alarme demain à 7h »), elle devient un rappel
   daté. « Soir » ne compte que dit avec le jour ou l'heure (« demain soir à
   8h », « 8h du soir ») : dans la tâche (« préparer le dîner de ce soir »), il
   ne change pas l'heure. Une date qu'AlphaNote ne sait pas lire (« la semaine
   prochaine ») n'est pas devinée : rien n'est programmé et la barre dit
-  pourquoi. Un rappel ou une alarme qui se répète (« tous les lundis »,
-  « chaque matin », « toutes les 2 heures ») n'est pas pris en charge : rien
-  n'est programmé, plutôt qu'un seul rappel qui ferait manquer les suivants,
-  et la barre cite les mots en cause. Seule l'échéance compte : une répétition
-  qui fait partie de la tâche, après les deux-points (« rappel demain à 9h :
-  planning de chaque semaine ») ou après un nom (« le planning de chaque
-  semaine »), ne bloque pas le rappel.
+  pourquoi. Un rappel qui se répète devient un rappel répété (§5.11) :
+  « rappel chaque lundi à 9h : sport », « rappel tous les lundis et jeudis à
+  20h : poubelles », « rappelle-moi toutes les 2 heures de boire de l'eau »,
+  « rappelle-moi le 1er de chaque mois à 9h de payer le loyer », « rappel
+  chaque 24 décembre à 9h : anniversaire de Léa », « rappel chaque jour à 7h
+  jusqu'au 31 décembre : vitamines ». Sans heure (« rappel tous les jours :
+  médicaments »), la barre demande l'heure et garde la répétition. Une alarme
+  qui revient chaque jour ou certains jours (« réveille-moi tous les jours à
+  7h », « mets une alarme chaque lundi à 7h ») est une vraie alarme répétée,
+  dans une note minuteur. « Annuler » retire ce qui a été créé et le désarme.
+  Seule l'échéance compte : une répétition qui fait partie de la tâche, après
+  les deux-points (« rappel demain à 9h : planning de chaque semaine ») ou
+  après un nom (« le planning de chaque semaine »), reste du texte.
 - `code` : passe la note en mode code, quand la demande parle de la note
   (« passe cette note en code ») ou que la note est vide. AlphaNote n'écrit
   pas de code : « écris une fonction… » laisse la note telle quelle.
@@ -353,17 +371,28 @@ réseau). Sans rien de proche : « Aucun résultat ».
 Un rappel est une ligne de la note :
 
 ```
-rappel 2026-12-24 18:00 : notification, sonnerie
+rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 ```
 
 - Date `AAAA-MM-JJ`, heure `HH:MM` sur 24 h, puis les natures :
   `notification`, `sonnerie`, `vibration`. Une date ou une heure qui n'existe
   pas (`2026-02-30`, `24:00`) est ignorée, sur tous les appareils.
 - Pour l'ajouter : « Rappel… » dans le menu de la note (Mac, Android), ou une
-  demande ⌘K (« rappelle-moi d'appeler le dentiste demain à 9h », voir §5.9).
+  demande ⌘K (« rappelle-moi d'appeler le dentiste demain à 9h », « dans 20
+  minutes sortir le linge », voir §5.9). Par défaut, un rappel sonne, vibre et
+  notifie (la vibration reste écrite sur Mac, où elle ne sert pas, pour le
+  téléphone).
   Effacer la ligne annule le rappel. Une note sécurisée n'a pas de rappel.
-- La notification porte le titre de la note et l'heure, et s'affiche même si
-  AlphaNote est fermée. Sur Android, un rappel dont l'heure passe pendant que
+- La notification dit « Rappel de 18:00 » et s'affiche même si AlphaNote est
+  fermée. Ses mots (le titre de la note) n'y figurent que si le réglage
+  « Afficher le texte des rappels sur l'écran verrouillé » est activé
+  (désactivé par défaut) : Mac, Réglages › Général › Rappels ; iPhone et
+  Android, Réglages › Minuteur et rappels. Désactivé, la notification s'appelle
+  « Rappel AlphaNote » partout : écran verrouillé, centre et historique des
+  notifications, appareil déverrouillé, et aussi la notification « manqué »
+  d'Android ; il faut ouvrir AlphaNote pour lire les mots. Le même réglage
+  cache le titre de la note dans la notification de fin d'un minuteur ou d'une
+  alarme (iPhone et Android). Sur Android, un rappel dont l'heure passe pendant que
   le téléphone est éteint est signalé une fois, sans sonnerie, au redémarrage.
 - Chaque appareil programme ses propres alertes à partir du texte de la note :
   un rappel écrit sur le Mac sonne aussi sur le téléphone après la
@@ -383,6 +412,54 @@ rappel 2026-12-24 18:00 : notification, sonnerie
   minutes de retard.
 - iPhone : les rappels des notes (écrits ici ou sur un autre appareil)
   s'affichent ; le menu « Rappel… » n'y existe pas encore.
+
+### 5.11 Rappels et alarmes répétés
+
+- Une ligne de rappel peut se répéter : la répétition suit les natures.
+
+      rappel 2026-12-21 07:00 : notification, sonnerie, vibration, chaque jour
+      rappel 2026-12-21 20:00 : notification, chaque lundi et jeudi, jusqu'au 2027-06-30
+
+  Répétitions : `chaque jour`, `tous les 2 jours`, `chaque semaine`, `chaque
+  lundi et jeudi`, `chaque mois`, `chaque année`, `toutes les heures`,
+  `toutes les 2 heures`, `toutes les 30 minutes` (15 minutes au moins) ; puis,
+  si on veut, `jusqu'au AAAA-MM-JJ`. La date de la ligne est la première fois ;
+  elle ne change jamais.
+- `chaque mois` le 31 sonne le dernier jour des mois plus courts (30 avril,
+  28 février) ; `chaque année` le 29 février sonne le 28 les autres années.
+  `toutes les N heures` compte des heures vraies, même la nuit du changement
+  d'heure.
+- La notification d'un rappel répété a un bouton **Arrêter** : il retire la
+  répétition de la ligne, dans la note ; après la synchronisation, aucun
+  appareil ne la fait plus sonner. Effacer les mots de la répétition fait
+  la même chose.
+- Mac et iPhone programment les 30 prochains jours (50 fois au plus par
+  ligne ; un rappel annuel, même lointain, est programmé tout de suite), et
+  complètent en rouvrant l'app, à la synchronisation, et sur le Mac à l'heure
+  due. Sur iPhone, les rappels simples passent toujours avant les répétés
+  (50 places au total) ; Android
+  arme la prochaine fois, puis la suivante quand elle sonne. Téléphone éteint
+  une semaine : seule la dernière fois manquée est signalée.
+- Une alarme répétée est une note minuteur avec une ligne « répéter » sous
+  l'heure :
+
+      timer: Réveil
+      alarm 07:00
+      répéter : chaque jour
+
+  (ou `répéter : chaque lundi et jeudi`).
+
+  Elle est armée d'elle-même sur chaque appareil (au lancement et à la
+  synchronisation) et se réarme après chaque sonnerie ; couper le son ne la
+  désarme pas. La désarmer à la main (ou la remettre à zéro) la laisse
+  désarmée sur cet appareil tant que ses lignes ne changent pas. Pour
+  l'arrêter partout : « Arrêter la répétition » sur la notification (iPhone,
+  Android) ou effacer la ligne « répéter ».
+- Archiver une note arrête ses rappels et son alarme répétés ; la désarchiver
+  les fait reprendre.
+- Un appareil resté en version 0.7.0 fait sonner un rappel répété une seule
+  fois, à sa date ; il lit une alarme répétée comme une alarme simple à cette
+  heure, à armer soi-même, et garde la ligne « répéter » telle quelle.
 
 ## 6. Réglages
 

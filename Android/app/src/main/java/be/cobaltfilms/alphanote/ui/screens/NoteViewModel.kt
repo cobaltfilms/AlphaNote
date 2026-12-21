@@ -13,6 +13,8 @@ import be.cobaltfilms.alphanote.ai.BarToast
 import be.cobaltfilms.alphanote.ai.BarToastAction
 import be.cobaltfilms.alphanote.ai.CommandBarPlanner
 import be.cobaltfilms.alphanote.ai.CommandBarSession
+import be.cobaltfilms.alphanote.ai.ReminderChoiceState
+import be.cobaltfilms.alphanote.ai.RouteSource
 import be.cobaltfilms.alphanote.ai.AISettingsRepository
 import be.cobaltfilms.alphanote.ai.FormulaDraftFeature
 import be.cobaltfilms.alphanote.ai.JEVOutcome
@@ -53,6 +55,7 @@ import be.cobaltfilms.alphanote.domain.NoteThemes
 import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.domain.RecipeIngredientExtractor
 import be.cobaltfilms.alphanote.domain.Reminders
+import be.cobaltfilms.alphanote.domain.ReminderRepeat
 import be.cobaltfilms.alphanote.domain.ReminderKind
 import be.cobaltfilms.alphanote.domain.ReminderRequest
 import be.cobaltfilms.alphanote.reminders.ReminderScheduler
@@ -235,6 +238,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** La dernière action de la barre, annulable. En mémoire seulement, jamais sur disque (règle du coffre). */
     private val barSession = CommandBarSession(barNotes)
 
+    /** La barre demande l'heure d'un rappel (décision 8) : ses choix, affichés sous le champ. */
+    private val reminderBar = be.cobaltfilms.alphanote.ai.ReminderBarFlow(barSession)
+    private val reminderChoices = reminderBar.choices
+    val reminderChoice: StateFlow<be.cobaltfilms.alphanote.ai.PendingReminderChoice?> = reminderChoices.choice
+
     /** Écritures de la note courante en cours : une relecture faite pendant ce temps est déjà dépassée. */
     private var savesInFlight = 0
     /** Dernière note demandée par open() : une ouverture plus ancienne qui finit après elle
@@ -345,6 +353,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun open(noteId: Long) {
+        // Une autre note : la question d'heure laissée sans réponse ne vaut plus.
+        if (_currentNote.value?.id != noteId) reminderBar.dismiss()
         requestedNoteId = noteId
         viewModelScope.launch {
             flush()
@@ -388,6 +398,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      *  et la lecture, tenus par ce ViewModel, continuent dans l'écran recréé. */
     fun close(recreating: Boolean = false) {
         if (!recreating) {
+            // Note quittée : la question d'heure en attente disparaît, rien n'est créé.
+            reminderBar.dismiss()
             stopVoiceNote()
             voicePlayer.stop()
         }
@@ -515,6 +527,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 if (note.archived) continue
                 repository.archiveNote(note)
                 if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(archived = true)
+                followArchiving(note.id)
             }
             // Après le toast d'archivage de la liste : les minuteurs arrêtés avec les notes.
             stoppedTimers?.let { showToast(it) }
@@ -758,6 +771,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             val toast = TimerRegistry.shared.stopForArchivedNote(note.uuid)
             repository.archiveNote(note)
             updateShownFlags(note.id) { it.copy(archived = true) }
+            followArchiving(note.id)
             showToast(toast)
             noteChanged()
         }
@@ -768,6 +782,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             flush()
             repository.unarchiveNote(note)
             updateShownFlags(note.id) { it.copy(archived = false) }
+            followArchiving(note.id)
             noteChanged()
         }
     }
@@ -995,7 +1010,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Demande en langage naturel (⌘K) ----
 
     /** Issue d'une demande : la barre se ferme seulement quand une note a changé. */
-    enum class RouteResult { APPLIED, UNCHANGED }
+    /** ASKING : l'heure du rappel manque, la barre montre les choix ; rien n'est écrit, le brouillon reste. */
+    enum class RouteResult { APPLIED, UNCHANGED, ASKING }
 
     /** Ce qu'une demande fait à la note. Jamais d'écrasement : un texte garde son texte. */
     sealed class NoteEdit {
@@ -1029,6 +1045,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         // celle dont l'en-tête « vault » vient d'être effacé (ligne enregistrée scellée).
         if (note?.isVault == true || currentIsVault.value) { showToast("Note sécurisée : la barre de commande et l'IA n'y ont pas accès."); return }
         val request = ++routeGeneration
+        // Une nouvelle demande remplace la question d'heure laissée sans réponse.
+        reminderChoices.dismiss()
         // Le résultat va à la note de la demande, relue par son id au moment d'écrire.
         val noteId = note?.id
         // Levé tout de suite (pas dans la coroutine) : l'écran garde la barre
@@ -1054,6 +1072,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     is BarPlan.Rule -> {
                         _lastRoute.value = plan.decision
                         outcome = perform(noteId, trimmed, inbox = false) { apply(plan.decision, trimmed, noteId, request, ai) } ?: return@launch
+                        // L'heure du rappel manque : la barre demande, sans message.
+                        if (outcome.asks) {
+                            if (request == routeGeneration) onResult(RouteResult.ASKING)
+                            return@launch
+                        }
                         message = routeMessage(plan.decision, outcome.detail)
                     }
                     is BarPlan.Inbox -> {
@@ -1129,6 +1152,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 flush()
                 var decision: ModeDecision? = null
+                var asked = false
                 val outcome = barSession.applySuggestion(actionId,
                     originAvailable = { id -> id == null || repository.getNoteById(id)?.let { !it.isDeleted && !it.isVault } == true },
                     applyMode = { action, suggestion ->
@@ -1138,8 +1162,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                         val ai = aiForRequest()
                         try { apply(chosen, action.question, action.originNoteId, request, ai) }
                         catch (stop: RouteStop) { stop.detail?.let { RouteOutcome(it, wrote = false) } }
+                            ?.also { asked = it.asks }
                     }) ?: return@launch
                 if (request != routeGeneration) return@launch
+                // L'heure du rappel manque : la question s'affiche, la demande reste dans la Boîte de réception.
+                if (asked) return@launch
                 val applied = decision
                 if (applied != null && outcome.wrote) announce(routeMessage(applied, outcome.detail), wrote = true)
                 else if (applied != null) showToast(routeMessage(applied, outcome.detail))
@@ -1155,6 +1182,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     /** ✕ ou retour pendant l'attente : la demande en cours n'écrira rien, même si sa réponse arrive plus tard. */
     fun cancelRouting() {
+        reminderChoices.dismiss()
         if (!_isRouting.value) return
         routeGeneration++
         routeJob?.cancel()
@@ -1162,6 +1190,49 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         _isRouting.value = false
         showToast("Demande annulée : rien n'est écrit.")
     }
+
+    // ---- Heure du rappel choisie (décision 8) ----
+
+    /**
+     * Un choix de la question « à quelle heure ? » : le rappel est écrit et
+     * programmé comme un rappel tapé avec son heure, annulable comme toute
+     * action de la barre. [choiceId] : la question pour laquelle le bouton
+     * s'est affiché ; une question remplacée depuis ne crée rien.
+     */
+    fun chooseReminderTime(at: LocalDateTime, choiceId: Long, onResult: (RouteResult) -> Unit = {}) {
+        if (_isRouting.value) return
+        // Heure passée : refusée, la question reste pour en choisir une autre.
+        val current = reminderChoices.choice.value?.takeIf { it.id == choiceId } ?: return
+        ReminderChoiceState.refusal(at, LocalDateTime.now())?.let { showToast(it); onResult(RouteResult.UNCHANGED); return }
+        val request = ++routeGeneration
+        _isRouting.value = true
+        routeJob = viewModelScope.launch {
+            try {
+                val decision = ModeDecision(NoteMode.TIMER, RouteSource.MOTS_CLES)
+                _lastRoute.value = decision
+                val result = reminderBar.choose(current.id, at, LocalDateTime.now()) { choice, reminder ->
+                    try { applyReminder(reminder, choice.originNoteId, request, choice.question) }
+                    catch (stop: RouteStop) { stop.detail?.let { RouteOutcome(it, wrote = false) } }
+                }
+                val outcome = when (result) {
+                    is be.cobaltfilms.alphanote.ai.ReminderBarFlow.Result.Done -> result.outcome
+                    is be.cobaltfilms.alphanote.ai.ReminderBarFlow.Result.Refused -> { showToast(result.reason); onResult(RouteResult.UNCHANGED); return@launch }
+                    be.cobaltfilms.alphanote.ai.ReminderBarFlow.Result.Gone -> return@launch
+                }
+                if (request != routeGeneration) return@launch
+                announce(routeMessage(decision, outcome.detail), outcome.wrote)
+                onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
+            } finally {
+                if (request == routeGeneration) {
+                    _isRouting.value = false
+                    routeJob = null
+                }
+            }
+        }
+    }
+
+    /** Échap, ✕ ou un brouillon modifié devant la question : rien n'est créé, le brouillon reste. */
+    fun dismissReminderChoice() = reminderChoices.dismiss()
 
     /**
      * La note telle qu'elle est au moment d'écrire, relue par son id : le texte
@@ -1184,13 +1255,13 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun apply(decision: ModeDecision, question: String, noteId: Long?, request: Int, ai: AISettings): RouteOutcome = when (decision.mode) {
         NoteMode.MATH -> applyMath(question, noteId, request, ai)
         NoteMode.LIST -> applyList(question, noteId, request)
-        NoteMode.TIMER -> ReminderRequest.parse(question, LocalDateTime.now())?.let { applyReminder(it, noteId, request) }
+        NoteMode.TIMER -> ReminderRequest.parse(question, LocalDateTime.now())?.let { applyReminder(it, noteId, request, question) }
             ?: applyTimer(question, noteId, request)
         NoteMode.CODE -> applyCode(question, noteId, request)
         // Jamais appelé par la barre (une demande non reconnue va dans la Boîte
         // de réception) ; un rappel daté explicite reste un rappel.
         NoteMode.PLAIN, NoteMode.VAULT -> ReminderRequest.parse(question, LocalDateTime.now(), requireMarker = true)
-            ?.let { applyReminder(it, noteId, request) }
+            ?.let { applyReminder(it, noteId, request, question) }
             ?: RouteOutcome(NOTHING_APPLIED, wrote = false)
     }
 
@@ -1338,14 +1409,32 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      * de la tâche, programmée comme celles de « Rappel… ». Une note vide le
      * reçoit ; sinon il va dans une nouvelle note.
      */
-    private suspend fun applyReminder(reminder: ReminderRequest, noteId: Long?, request: Int): RouteOutcome = when (reminder) {
+    private suspend fun applyReminder(reminder: ReminderRequest, noteId: Long?, request: Int, question: String): RouteOutcome = when (reminder) {
         is ReminderRequest.Unreadable -> RouteOutcome("${reminder.reason} Rien n'est programmé.", wrote = false)
+        is ReminderRequest.Ask -> {
+            // Rien n'est écrit : la barre demande l'heure (décision 8). La note est
+            // relue pour que la question ne survive pas à sa suppression ou au coffre.
+            liveNote(noteId, request)
+            reminderChoices.ask(question, noteId, reminder.question)
+            RouteOutcome.ASKING
+        }
         is ReminderRequest.Reminder -> {
             val content = reminderContent(reminder)
             val note = liveNote(noteId, request)
             scheduleReminders(if (note != null && note.content.isBlank()) replaceCurrent(note, content) else createAndOpen(content, ""))
             val what = if (reminder.text.isEmpty()) "" else " : ${reminder.text}"
-            RouteOutcome("Rappel programmé ${ReminderRequest.describe(reminder.at)}$what.", wrote = true)
+            val again = reminder.repeating?.let { ", puis ${it.pieces.joinToString(", ")}" }.orEmpty()
+            RouteOutcome("Rappel programmé ${ReminderRequest.describe(reminder.at)}$again$what.", wrote = true)
+        }
+        is ReminderRequest.Alarm -> {
+            // « réveille-moi tous les jours à 7h » : une vraie alarme répétée, dans
+            // une note minuteur, armée tout de suite (et sur chaque appareil d'après le texte).
+            val content = alarmContent(reminder)
+            val note = liveNote(noteId, request)
+            val target = if (note != null && note.content.isBlank()) replaceCurrent(note, content) else createAndOpen(content, "timer")
+            barSession.recorder?.armed(target.uuid)
+            TimerRegistry.shared.session(target.uuid, TimerSession.Mode.ALARM, reminder.clock).armRepeating(reminder.clock, reminder.days)
+            RouteOutcome("Alarme ${TimerSession.clock(reminder.clock)} armée, ${repeatText(reminder.days)}.", wrote = true)
         }
     }
 
@@ -1445,7 +1534,20 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      *  coffre sont annulés, comme sur macOS/iOS. Reçoit la version écrite (scellée). */
     private fun scheduleReminders(note: Note) {
         val (title, content) = VaultNotes.reminderSource(note)
-        ReminderScheduler.sync(getApplication(), note.uuid, title, content, TimerRegistry.shared.alarmSound)
+        ReminderScheduler.sync(getApplication(), note.uuid, title, content, TimerRegistry.shared.alarmSound, archived = note.archived)
+    }
+
+    /**
+     * Archivée ou désarchivée (Paul, 21 décembre 2026) : une note archivée ne
+     * répète plus ses rappels ni son alarme ; désarchivée, ils reprennent
+     * d'après son texte. Les rappels simples ne changent pas.
+     */
+    private suspend fun followArchiving(noteId: Long) {
+        val stored = repository.getNoteById(noteId) ?: return
+        scheduleReminders(stored)
+        if (!stored.archived && !stored.isVault && !stored.isDeleted && stored.keyword == "timer") {
+            TimerRegistry.shared.applyRepeats(mapOf(stored.uuid to stored.content), complete = false)
+        }
     }
 
     fun setAiEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setEnabled(enabled) }
@@ -1774,7 +1876,15 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
         /** Texte de la note d'un rappel daté : la tâche, puis la ligne de rappel ordinaire. */
         internal fun reminderContent(reminder: ReminderRequest.Reminder): String =
-            "${reminder.text.ifEmpty { "Rappel" }}\n${Reminders.line(reminder.at, ReminderRequest.DEFAULT_KINDS)}"
+            "${reminder.text.ifEmpty { "Rappel" }}\n${Reminders.line(reminder.at, ReminderRequest.DEFAULT_KINDS, reminder.repeating)}"
+
+        /** Les jours d'une alarme répétée, sous leur forme écrite (« chaque jour », « chaque lundi et jeudi »). */
+        internal fun repeatText(days: Set<Int>): String =
+            (if (days.size == 7) ReminderRepeat(ReminderRepeat.Rule.Days(1)) else ReminderRepeat(ReminderRepeat.Rule.Weekly(days))).text
+
+        /** Note d'une alarme répétée : « timer », « alarm 07:00 », puis « répéter : chaque jour » (mêmes lignes que le Mac). */
+        internal fun alarmContent(alarm: ReminderRequest.Alarm): String =
+            "timer\nalarm ${TimerSession.clock(alarm.clock)}\n${TimerRegistry.repeatLineText(alarm.days)}"
 
         /** « 3 x 12 » : x entre deux nombres est le signe de multiplication, comme pour l'évaluateur. */
         private val TIMES_SIGN = Regex("""(?<=[\d)%])\s*[xX]\s*(?=[\d(])""")

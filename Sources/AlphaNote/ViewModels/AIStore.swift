@@ -19,15 +19,33 @@ final class AIStore {
         case unchanged
         /// Demande annulée (Échap, ✕) ou remplacée par une autre : rien n'est écrit.
         case cancelled
+        /// L'heure du rappel manque ou n'est pas sûre (décision 8) : la barre
+        /// montre les choix (`NoteStore.reminderChoice`), rien n'est écrit, le
+        /// brouillon reste dans le champ.
+        case asking
+    }
+
+    /// Rappel en attente d'une heure : la question, et d'où venait la demande.
+    /// En mémoire seulement ; une demande faite depuis une note du coffre n'en a jamais.
+    struct ReminderChoice: Equatable, Identifiable {
+        let id = UUID()
+        let question: String
+        let originNoteID: Int64
+        /// Vérifié au rechargement des notes : une autre base peut réutiliser l'id.
+        var originUUID = ""
+        let ask: ReminderQuestion
     }
 
     /// Ce que l'application d'un mode a fait : le détail affiché, et si une note a changé.
     struct Outcome: Equatable {
         let detail: String
         let wroteNote: Bool
+        /// Rien n'est écrit : l'app demande l'heure du rappel.
+        var asks = false
 
         static func wrote(_ detail: String) -> Outcome { Outcome(detail: detail, wroteNote: true) }
         static func unchanged(_ detail: String) -> Outcome { Outcome(detail: detail, wroteNote: false) }
+        static let asking = Outcome(detail: "", wroteNote: false, asks: true)
     }
 
     /// Arrêt avant d'écrire : demande annulée (`outcome == nil`) ou note devenue inaccessible.
@@ -151,6 +169,7 @@ final class AIStore {
 
         generation += 1
         let request = generation
+        noteStore.reminderChoice = nil
         noteStore.isAIProcessing = true
         defer { if request == generation { noteStore.isAIProcessing = false } }
 
@@ -165,6 +184,7 @@ final class AIStore {
                                               server: server) else {
                 return .cancelled
             }
+            if outcome.asks { return .asking }
             noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
             return outcome.wroteNote ? .applied : .unchanged
         }
@@ -384,6 +404,8 @@ final class AIStore {
                                           request: request, server: server) else {
             return .cancelled
         }
+        // L'heure manque : la question s'affiche, la demande reste dans la Boîte de réception.
+        if outcome.asks { return .asking }
         var detail = outcome.detail
         if outcome.wroteNote, lastAction?.id != action.id {
             if undoBlocker(action) == nil {
@@ -404,6 +426,47 @@ final class AIStore {
     func cancelPendingRoute() {
         generation += 1
         noteStore.isAIProcessing = false
+    }
+
+    // MARK: - Heure du rappel choisie (décision 8)
+
+    /// Un choix de la question : le rappel est écrit et programmé comme un
+    /// rappel tapé avec son heure, annulable comme toute action de la barre.
+    /// `expected` : la question pour laquelle le bouton s'est affiché.
+    func chooseReminderTime(_ date: Date, expected: UUID? = nil) async -> RouteResult {
+        guard let choice = noteStore.reminderChoice else { return .cancelled }
+        if let expected, expected != choice.id { return .cancelled }
+        // Heure passée (la question est restée ouverte) : la question reste, pour en choisir une autre.
+        guard date > now() else {
+            noteStore.aiStatusMessage = "Cette heure est déjà passée : choisis-en une autre."
+            return .unchanged
+        }
+        noteStore.reminderChoice = nil
+        generation += 1
+        let request = generation
+        let decision = ModeDecision(mode: .timer, source: .motsCles)
+        noteStore.lastRoute = decision
+        pending = BarAction(originNoteID: choice.originNoteID, question: choice.question)
+        defer { pending = nil }
+        let outcome: Outcome
+        do {
+            let chosen: ReminderRequest = choice.ask.repeating.map { .repeating(at: date, text: choice.ask.text, rule: $0) }
+                ?? .reminder(at: date, text: choice.ask.text)
+            outcome = try applyReminder(chosen, noteID: choice.originNoteID, request: request)
+        } catch let stop as Stop {
+            guard let stopped = stop.outcome else { return .cancelled }
+            outcome = stopped
+        } catch {
+            return .cancelled
+        }
+        if outcome.wroteNote, let action = pending, !action.isEmpty { lastAction = action }
+        noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
+        return outcome.wroteNote ? .applied : .unchanged
+    }
+
+    /// Échap, ✕ ou une autre demande : la question disparaît, rien n'est créé.
+    func dismissReminderChoice() {
+        noteStore.reminderChoice = nil
     }
 
     /// « Mode X via source — détail », et la raison de l'échec du serveur
@@ -698,8 +761,20 @@ final class AIStore {
         switch reminder {
         case let .unreadable(reason):
             return .unchanged("\(reason) Rien n'est programmé.")
-        case let .reminder(at, text):
-            let content = "\(text.isEmpty ? "Rappel" : text)\n\(Reminders.line(at: at, kinds: ReminderRequest.defaultKinds))"
+        case let .ask(question):
+            // Rien n'est écrit : la barre demande l'heure (décision 8).
+            let note = try liveNote(noteID, request: request)
+            guard let id = note.id else { return .unchanged("Aucune note courante sélectionnée.") }
+            noteStore.reminderChoice = ReminderChoice(question: pending?.question ?? question.text, originNoteID: id,
+                                                      originUUID: note.uuid, ask: question)
+            return .asking
+        case let .alarm(clock, days):
+            return try applyRepeatingAlarm(clock: clock, days: days, noteID: noteID, request: request)
+        case let .reminder(at, text, stamp), let .repeating(at, text, _, stamp):
+            var repeating: ReminderRepeat?
+            if case let .repeating(_, _, rule, _) = reminder { repeating = rule }
+            let line = Reminders.line(at: at, kinds: ReminderRequest.defaultKinds, repeating: repeating, stamp: stamp)
+            let content = "\(text.isEmpty ? "Rappel" : text)\n\(line)"
             let note = try liveNote(noteID, request: request)
             if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 var updated = note
@@ -717,8 +792,40 @@ final class AIStore {
             let refused = ReminderScheduler.shared.notificationsAllowed == false
                 ? " Mais les notifications d'AlphaNote sont refusées : autorise-les dans les réglages du système, sinon il ne s'affichera pas."
                 : ""
+            if let repeating {
+                let end = repeating.untilText.map { ", \($0)" } ?? ""
+                return .wrote("Rappel répété programmé, \(repeating.text)\(end), à partir du \(ReminderRequest.describe(at))\(what).\(refused)")
+            }
             return .wrote("Rappel programmé \(ReminderRequest.describe(at))\(what).\(refused)")
         }
+    }
+
+    /// « réveille-moi tous les jours à 7h » : une note minuteur dont la ligne de
+    /// réglage porte la répétition (« alarm 07:00 chaque jour »), armée tout de
+    /// suite ; chaque appareil l'arme aussi d'après le texte, à la synchro.
+    private func applyRepeatingAlarm(clock: Int, days: Set<Int>, noteID: Int64, request: Int) throws -> Outcome {
+        let rule = days.count == 7 ? ReminderRepeat(rule: .days(1)) : ReminderRepeat(rule: .weekly(days))
+        let time = TimerSession.clock(clock)
+        let content = NoteStore.repeatingAlarmContent(clock: clock, days: days)
+        let label = "Alarme \(time) \(rule.text)"
+        let note = try liveNote(noteID, request: request)
+        let uuid: String
+        if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var updated = note
+            updated.content = content
+            save(updated, before: note.content)
+            uuid = updated.uuid
+        } else {
+            guard noteStore.createNote(keyword: "timer", content: content), let created = currentNote else {
+                return .unchanged("Création impossible.")
+            }
+            didCreate(created.id)
+            uuid = created.uuid
+        }
+        pending?.armedTimers.append(uuid)
+        TimerRegistry.shared.forgetDisarmed(uuid)
+        TimerRegistry.shared.session(for: uuid, defaultMode: .alarm, defaultSeconds: clock).arm(alarmTime: clock, repeatDays: days)
+        return .wrote("\(label) armée.")
     }
 
     /// Une alarme demandée est armée tout de suite : on n'attend pas qu'on

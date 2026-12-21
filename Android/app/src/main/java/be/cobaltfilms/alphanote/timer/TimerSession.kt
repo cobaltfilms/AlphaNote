@@ -64,9 +64,14 @@ class TimerSession internal constructor(
     enum class State { STOPPED, RUNNING, PAUSED, FINISHED }
 
     /** [alarmTime] : heure de l'alarme, en secondes depuis minuit. */
+    /**
+     * [repeatDays] : alarme répétée (« alarm 07:00 chaque jour ») armée d'après
+     * la note, jours ISO (1 = lundi) ; null pour une alarme simple. Absent des
+     * états enregistrés par les versions précédentes : null.
+     */
     data class Snapshot(
         val mode: Mode, val state: State, val targetSeconds: Double, val elapsed: Double, val runStartMillis: Long?,
-        val soundPlaying: Boolean, val alarmTime: Int = 7 * 3600
+        val soundPlaying: Boolean, val alarmTime: Int = 7 * 3600, val repeatDays: Set<Int>? = null
     )
 
     private val _snapshot = MutableStateFlow(Snapshot(mode, State.STOPPED, targetSeconds, 0.0, null, false, normalizedClock(alarmTime)))
@@ -90,6 +95,7 @@ class TimerSession internal constructor(
     val remaining: Double get() = maxOf(0.0, targetSeconds - elapsed)
     val progress: Float get() = if (mode == Mode.STOPWATCH || targetSeconds <= 0) 0f else (elapsed / targetSeconds).coerceIn(0.0, 1.0).toFloat()
     val alarmTime: Int get() = _snapshot.value.alarmTime
+    val repeatDays: Set<Int>? get() = _snapshot.value.repeatDays
     val displayTime: String get() = when (mode) {
         Mode.ALARM -> clock(alarmTime)
         Mode.STOPWATCH -> format(elapsed)
@@ -105,7 +111,8 @@ class TimerSession internal constructor(
         val leavingAlarm = mode == Mode.ALARM
         reset()
         // La durée servait au compte à rebours jusqu'à l'alarme.
-        _snapshot.value = _snapshot.value.copy(mode = newMode, targetSeconds = if (leavingAlarm) 10 * 60.0 else targetSeconds)
+        _snapshot.value = _snapshot.value.copy(mode = newMode, targetSeconds = if (leavingAlarm) 10 * 60.0 else targetSeconds,
+            repeatDays = if (leavingAlarm) null else repeatDays)
         persist()
     }
 
@@ -113,7 +120,8 @@ class TimerSession internal constructor(
     fun setAlarmTime(secondsSinceMidnight: Int) {
         val value = normalizedClock(secondsSinceMidnight)
         _snapshot.value = if (mode == Mode.ALARM && state == State.RUNNING) {
-            _snapshot.value.copy(alarmTime = value, elapsed = 0.0, runStartMillis = System.currentTimeMillis(), targetSeconds = secondsUntil(value))
+            _snapshot.value.copy(alarmTime = value, elapsed = 0.0, runStartMillis = System.currentTimeMillis(),
+                targetSeconds = secondsUntil(value, ZonedDateTime.now(), repeatDays))
         } else {
             _snapshot.value.copy(alarmTime = value)
         }
@@ -131,11 +139,41 @@ class TimerSession internal constructor(
         setAlarmTime(alarmTime)
     }
 
-    /** Passe en alarme à cette heure et l'arme (demande en langage naturel). */
+    /**
+     * Alarme répétée lue dans la note (« alarm 07:00 chaque jour ») : armée
+     * pour le prochain jour dit, puis réarmée à chaque sonnerie. Rien ne
+     * change si elle l'est déjà ainsi (une sonnerie en cours continue).
+     */
+    fun armRepeating(alarmTime: Int, days: Set<Int>) {
+        val clock = normalizedClock(alarmTime)
+        if (mode == Mode.ALARM && state == State.RUNNING && repeatDays == days && this.alarmTime == clock) return
+        registry.forgetDisarmed(id)
+        if (mode != Mode.ALARM) setMode(Mode.ALARM)
+        val playing = _snapshot.value.soundPlaying
+        if (state == State.RUNNING) {
+            tickJob?.cancel(); tickJob = null
+            _snapshot.value = _snapshot.value.copy(state = State.STOPPED)
+        } else if (!playing) reset()
+        _snapshot.value = _snapshot.value.copy(alarmTime = clock, repeatDays = days)
+        finishedLate = false
+        if (mode == Mode.ALARM) _snapshot.value = _snapshot.value.copy(elapsed = 0.0, targetSeconds = secondsUntil(clock, ZonedDateTime.now(), days))
+        _snapshot.value = _snapshot.value.copy(state = State.RUNNING, runStartMillis = System.currentTimeMillis())
+        scheduleTick()
+        persist()
+    }
+
+    /** La répétition a quitté la note (ici ou ailleurs) : l'alarme qu'elle armait est désarmée. */
+    fun clearRepeat() {
+        if (repeatDays == null) return
+        _snapshot.value = _snapshot.value.copy(repeatDays = null)
+        reset()
+    }
+
+    /** Passe en alarme à cette heure et l'arme (demande en langage naturel). Alarme simple : sans répétition. */
     fun arm(alarmTime: Int) {
         if (mode != Mode.ALARM) setMode(Mode.ALARM)
         reset()
-        _snapshot.value = _snapshot.value.copy(alarmTime = normalizedClock(alarmTime))
+        _snapshot.value = _snapshot.value.copy(alarmTime = normalizedClock(alarmTime), repeatDays = null)
         start()
     }
 
@@ -154,14 +192,15 @@ class TimerSession internal constructor(
      * dit. En marche, en pause ou terminé, il garde le sien. Rien n'est
      * enregistré : un minuteur arrêté n'a pas d'état à garder.
      */
-    fun adoptNoteSetting(newMode: Mode, seconds: Int) {
+    fun adoptNoteSetting(newMode: Mode, seconds: Int, repeatDays: Set<Int>? = null) {
         if (state != State.STOPPED) return
         val current = _snapshot.value
         _snapshot.value = when (newMode) {
+            // Alarme répétée (« répéter : chaque jour ») : armée à la main, elle se répète.
             Mode.ALARM -> {
                 val clock = normalizedClock(seconds)
-                if (current.mode == Mode.ALARM && current.alarmTime == clock) return
-                current.copy(mode = Mode.ALARM, alarmTime = clock)
+                if (current.mode == Mode.ALARM && current.alarmTime == clock && current.repeatDays == repeatDays) return
+                current.copy(mode = Mode.ALARM, alarmTime = clock, repeatDays = repeatDays)
             }
             Mode.COUNTDOWN -> {
                 val duration = maxOf(1, seconds).toDouble()
@@ -173,9 +212,12 @@ class TimerSession internal constructor(
     }
 
     fun toggle() {
+        // Alarme répétée qui sonne : le bouton arrête le son, pas la répétition.
+        if (state == State.RUNNING && _snapshot.value.soundPlaying) { stopSound(); return }
         when (state) {
-            // Une alarme ne se met pas en pause : on la désarme.
-            State.RUNNING -> if (mode == Mode.ALARM) reset() else pause()
+            // Une alarme ne se met pas en pause : on la désarme. Répétée, elle le
+            // reste sur cet appareil tant que sa ligne ne change pas.
+            State.RUNNING -> if (mode == Mode.ALARM) disarm() else pause()
             State.STOPPED, State.PAUSED -> start()
             State.FINISHED -> { reset(); start() }
         }
@@ -183,9 +225,11 @@ class TimerSession internal constructor(
 
     fun start() {
         if (state == State.RUNNING) return
+        // Armée à la main : un désarmement à la main précédent est oublié.
+        if (mode == Mode.ALARM) repeatDays?.let { registry.forgetDisarmed(id) }
         finishedLate = false
         stopSound()
-        if (mode == Mode.ALARM) _snapshot.value = _snapshot.value.copy(elapsed = 0.0, targetSeconds = secondsUntil(alarmTime))
+        if (mode == Mode.ALARM) _snapshot.value = _snapshot.value.copy(elapsed = 0.0, targetSeconds = secondsUntil(alarmTime, ZonedDateTime.now(), repeatDays))
         _snapshot.value = _snapshot.value.copy(state = State.RUNNING, runStartMillis = System.currentTimeMillis())
         scheduleTick()
         persist()
@@ -199,12 +243,26 @@ class TimerSession internal constructor(
         persist()
     }
 
+    /**
+     * Remise à zéro. Les jours d'une alarme répétée restent (comme sur Mac) :
+     * l'armer de nouveau la fait se répéter. Voir [disarm] pour les boutons.
+     */
     fun reset() {
         finishedLate = false
         tickJob?.cancel(); tickJob = null
         stopSound()
         _snapshot.value = _snapshot.value.copy(state = State.STOPPED, elapsed = 0.0, runStartMillis = null)
         persist()
+    }
+
+    /**
+     * « Désarmer » et « Réinitialiser » : une alarme répétée désarmée à la
+     * main le reste sur cet appareil tant que sa ligne ne change pas (la
+     * synchro ne la réarme pas), puis remise à zéro.
+     */
+    fun disarm() {
+        if (mode == Mode.ALARM && state != State.STOPPED) repeatDays?.let { registry.recordDisarmed(id, repeatSignature(alarmTime, it)) }
+        reset()
     }
 
     fun stopSound() {
@@ -218,7 +276,7 @@ class TimerSession internal constructor(
         tickJob?.cancel()
         tickJob = registry.scope.launch {
             while (isActive) {
-                delay(100)
+                delay(tickDelayMillis(if (mode == Mode.STOPWATCH) null else targetSeconds - elapsed))
                 if (state != State.RUNNING) break
                 syncElapsed()
                 if (mode != Mode.STOPWATCH && elapsed >= targetSeconds) { finish(); break }
@@ -234,9 +292,27 @@ class TimerSession internal constructor(
 
     private fun finish() {
         tickJob?.cancel(); tickJob = null
+        val days = repeatDays
+        if (mode == Mode.ALARM && days != null) {
+            // Alarme répétée : elle sonne et se réarme aussitôt pour le jour
+            // suivant, compté depuis l'heure prévue (jamais la même occurrence).
+            val start = _snapshot.value.runStartMillis
+            val plannedEnd = if (start == null) null else start + ((targetSeconds - elapsed) * 1000).toLong()
+            rearm(days, plannedEnd)
+            playSound()
+            return
+        }
         _snapshot.value = _snapshot.value.copy(state = State.FINISHED, elapsed = targetSeconds, runStartMillis = null)
         persist()
         playSound()
+    }
+
+    /** Réarme l'alarme répétée pour sa prochaine occurrence après [plannedEndMillis] (voir [rearmTarget]). */
+    private fun rearm(days: Set<Int>, plannedEndMillis: Long?, nowMillis: Long = System.currentTimeMillis()) {
+        _snapshot.value = _snapshot.value.copy(state = State.RUNNING, elapsed = 0.0, runStartMillis = nowMillis,
+            targetSeconds = rearmTarget(alarmTime, days, plannedEndMillis, nowMillis))
+        scheduleTick()
+        persist()
     }
 
     private fun playSound() {
@@ -268,7 +344,14 @@ class TimerSession internal constructor(
         var next = saved
         if (saved.state == State.RUNNING && saved.runStartMillis != null) {
             val elapsedNow = saved.elapsed + (nowMillis - saved.runStartMillis) / 1000.0
-            next = if (saved.mode != Mode.STOPWATCH && elapsedNow >= saved.targetSeconds) {
+            next = if (saved.mode == Mode.ALARM && saved.repeatDays != null && elapsedNow >= saved.targetSeconds) {
+                // Alarme répétée passée app fermée : dite une fois (le registre),
+                // et réarmée pour la prochaine occurrence.
+                finishedLate = true
+                val now = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(nowMillis), java.time.ZoneId.systemDefault())
+                saved.copy(state = State.RUNNING, elapsed = 0.0, runStartMillis = nowMillis, soundPlaying = false,
+                    targetSeconds = secondsUntil(saved.alarmTime, now, saved.repeatDays))
+            } else if (saved.mode != Mode.STOPWATCH && elapsedNow >= saved.targetSeconds) {
                 finishedLate = true
                 saved.copy(state = State.FINISHED, elapsed = saved.targetSeconds, runStartMillis = null, soundPlaying = false)
             } else {
@@ -311,12 +394,15 @@ class TimerSession internal constructor(
          * fois en octobre sonne à la prochaine des deux. Mêmes règles que
          * TimerSession.swift : docs/vectors/timer-notes.json.
          */
-        fun secondsUntil(secondsSinceMidnight: Int, now: ZonedDateTime = ZonedDateTime.now()): Double {
+        fun secondsUntil(secondsSinceMidnight: Int, now: ZonedDateTime = ZonedDateTime.now(), repeatDays: Set<Int>? = null): Double {
             val value = normalizedClock(secondsSinceMidnight)
             val time = LocalTime.of(value / 3600, (value % 3600) / 60)
             val from = now.toInstant()
-            for (days in 0L..2L) {
-                val wall = now.toLocalDate().plusDays(days).atTime(time)
+            // Alarme répétée : seulement les jours dits (ISO, 1 = lundi).
+            for (days in 0L..(if (repeatDays == null) 2L else 8L)) {
+                val day = now.toLocalDate().plusDays(days)
+                if (repeatDays != null && day.dayOfWeek.value !in repeatDays) continue
+                val wall = day.atTime(time)
                 val offsets = now.zone.rules.getValidOffsets(wall)
                 // Aucun décalage valable : heure sautée, décalée de la durée du saut.
                 val instants = if (offsets.isEmpty()) listOf(wall.atZone(now.zone).toInstant()) else offsets.map { wall.toInstant(it) }
@@ -325,6 +411,43 @@ class TimerSession internal constructor(
                 }
             }
             return 24 * 3600.0
+        }
+
+        /**
+         * Alarme répétée qui vient de sonner : délai, compté depuis [nowMillis],
+         * jusqu'à l'occurrence suivante. Cherchée après max(maintenant, heure
+         * prévue) + 30 s : une sonnerie un peu en avance (ou la seconde près)
+         * ne peut pas réarmer la même occurrence.
+         */
+        fun rearmTarget(
+            alarmTime: Int, days: Set<Int>, plannedEndMillis: Long?, nowMillis: Long,
+            zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+        ): Double {
+            val base = maxOf(nowMillis, plannedEndMillis ?: nowMillis) + REARM_MARGIN_MILLIS
+            val from = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(base), zone)
+            return (base - nowMillis) / 1000.0 + secondsUntil(alarmTime, from, days)
+        }
+
+        internal const val REARM_MARGIN_MILLIS = 30_000L
+
+        /** Pas du tic d'affichage : 100 ms près de la fin (ou chrono), 1 s quand il reste plus d'une minute. */
+        internal fun tickDelayMillis(remainingSeconds: Double?): Long =
+            if (remainingSeconds != null && remainingSeconds > 61.0) 1_000L else 100L
+
+        /** Ce qui identifie une alarme répétée (heure et jours) : désarmée à la main, elle le reste tant qu'il ne change pas. */
+        fun repeatSignature(alarmTime: Int, days: Set<Int>): String = "${normalizedClock(alarmTime)}|${days.sorted().joinToString(",")}"
+
+        /** Alarme répétée manquée : la dernière fois que l'horloge a affiché cette heure un des jours dits, avant [now]. */
+        fun lastAlarm(secondsSinceMidnight: Int, repeatDays: Set<Int>, now: ZonedDateTime): ZonedDateTime? {
+            val value = normalizedClock(secondsSinceMidnight)
+            val time = LocalTime.of(value / 3600, (value % 3600) / 60)
+            for (days in 0L..8L) {
+                val day = now.toLocalDate().minusDays(days)
+                if (day.dayOfWeek.value !in repeatDays) continue
+                val at = day.atTime(time).atZone(now.zone)
+                if (!at.isAfter(now)) return at
+            }
+            return null
         }
     }
 }
@@ -437,7 +560,14 @@ class TimerRegistry internal constructor() {
             sessions[uuid] = session
             // Fuseau changé app fermée : l'alarme se recale sur l'heure du lieu.
             session.followTimeZone(nowMillis)
-            if (session.state == TimerSession.State.FINISHED) {
+            if (session.finishedLate && session.repeatDays != null) {
+                // Alarme répétée manquée : la dernière occurrence dite une fois, déjà réarmée.
+                session.persist()
+                val days = session.repeatDays.orEmpty()
+                val zone = java.time.ZoneId.systemDefault()
+                val last = TimerSession.lastAlarm(saved.alarmTime, days, ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(nowMillis), zone))
+                missed += Missed(uuid, saved.mode, last?.toInstant()?.toEpochMilli() ?: nowMillis, saved.alarmTime)
+            } else if (session.state == TimerSession.State.FINISHED) {
                 // Enregistré terminé, une fois. L'alarme système, si elle est
                 // encore en attente (alarme approchée retardée), n'est pas
                 // annulée : elle sonnera (voir TimerAlarms.onFire).
@@ -455,13 +585,85 @@ class TimerRegistry internal constructor() {
      * marche, et un redémarrage du téléphone le disait manqué alors qu'il a
      * sonné. Une session vivante s'enregistre elle-même en finissant.
      */
-    fun recordFired(noteUUID: String) {
+    fun recordFired(noteUUID: String, nowMillis: Long = System.currentTimeMillis()) {
         if (sessions.containsKey(noteUUID)) return
         val all = stored().toMutableMap()
         val saved = all[noteUUID] ?: return
         if (saved.state != TimerSession.State.RUNNING || saved.mode == TimerSession.Mode.STOPWATCH) return
-        all[noteUUID] = saved.copy(state = TimerSession.State.FINISHED, elapsed = saved.targetSeconds, runStartMillis = null, soundPlaying = false)
+        val days = saved.repeatDays
+        all[noteUUID] = if (saved.mode == TimerSession.Mode.ALARM && days != null) {
+            // Alarme répétée : réarmée pour la prochaine occurrence après l'heure prévue (voir [rearmFired]).
+            val plannedEnd = saved.runStartMillis?.let { it + ((saved.targetSeconds - saved.elapsed) * 1000).toLong() }
+            saved.copy(elapsed = 0.0, runStartMillis = nowMillis, soundPlaying = false,
+                targetSeconds = TimerSession.rearmTarget(saved.alarmTime, days, plannedEnd, nowMillis))
+        } else {
+            saved.copy(state = TimerSession.State.FINISHED, elapsed = saved.targetSeconds, runStartMillis = null, soundPlaying = false)
+        }
         save(all)
+    }
+
+    /**
+     * Après [recordFired] d'une alarme répétée sans session vivante : la session
+     * reprend l'état réarmé, pour reprogrammer l'alarme système suivante.
+     */
+    fun rearmFired(noteUUID: String): TimerSession? {
+        // Session vivante : elle a sonné et s'est réarmée elle-même.
+        if (sessions.containsKey(noteUUID)) return null
+        val saved = stored()[noteUUID] ?: return null
+        if (saved.repeatDays == null || saved.state != TimerSession.State.RUNNING) return null
+        return session(noteUUID, TimerSession.Mode.ALARM, saved.alarmTime)
+    }
+
+    /**
+     * Alarmes répétées écrites dans les notes (« alarm 07:00 chaque jour ») :
+     * armées sur cet appareil d'après le texte, sans qu'on les touche ; celle
+     * dont la répétition a quitté la note est désarmée. [notes] : uuid → texte
+     * des notes minuteur vivantes. Au lancement et après chaque synchro.
+     * [complete] : [notes] est la liste de toutes les notes minuteur (les
+     * désarmements des autres notes sont alors oubliés) ; faux pour une
+     * seule note (arrêt depuis la notification, désarchivage).
+     */
+    fun applyRepeats(notes: Map<String, String>, complete: Boolean = true) {
+        val disarmed = disarmed().toMutableMap()
+        for ((uuid, content) in notes) {
+            val days = alarmRepeatDays(content)
+            if (days == null) {
+                disarmed.remove(uuid)
+                val known = sessions[uuid] ?: stored()[uuid]?.takeIf { it.repeatDays != null }?.let { session(uuid, it.mode, it.alarmTime) }
+                known?.clearRepeat()
+                continue
+            }
+            val (_, clock) = parameters(content)
+            val signature = TimerSession.repeatSignature(clock, days)
+            // Désarmée à la main sur cet appareil : elle le reste tant que la ligne ne change pas.
+            if (disarmed[uuid] == signature) continue
+            disarmed.remove(uuid)
+            session(uuid, TimerSession.Mode.ALARM, clock).armRepeating(clock, days)
+        }
+        // Les notes qui ne sont plus des minuteurs : oubliées (seulement quand toutes sont là).
+        if (complete) disarmed.keys.retainAll(notes.keys)
+        saveDisarmed(disarmed)
+    }
+
+    /** L'alarme répétée [signature] de la note a été désarmée à la main sur cet appareil. */
+    internal fun recordDisarmed(noteUUID: String, signature: String) {
+        saveDisarmed(disarmed() + (noteUUID to signature))
+    }
+
+    /** Armée à la main ou par la barre : le désarmement à la main est oublié. */
+    internal fun forgetDisarmed(noteUUID: String) {
+        val all = disarmed()
+        if (noteUUID in all) saveDisarmed(all - noteUUID)
+    }
+
+    private fun disarmed(): Map<String, String> {
+        val raw = prefs()?.getString(DISARMED_KEY, null) ?: return emptyMap()
+        return runCatching { JSONObject(raw).let { o -> o.keys().asSequence().associateWith { o.getString(it) } } }.getOrDefault(emptyMap())
+    }
+
+    private fun saveDisarmed(all: Map<String, String>) {
+        if (all == disarmed()) return
+        prefs()?.edit()?.putString(DISARMED_KEY, JSONObject(all as Map<*, *>).toString())?.apply()
     }
 
     /**
@@ -494,6 +696,8 @@ class TimerRegistry internal constructor() {
             if (this@TimerRegistry.context == null) attach(context)
             sound?.let { alarmSound = it }
             val missed = restoreAll(live.map { it.uuid }.toSet())
+            // Alarmes répétées : armées d'après le texte, sur chaque appareil.
+            applyRepeats(live.associate { it.uuid to it.content })
             if (followTimeZone) followTimeZoneChange()
             sessions.values.filter { it.state == TimerSession.State.RUNNING && it.mode != TimerSession.Mode.STOPWATCH }
                 .forEach { TimerAlarms.update(context, it, alarmSound) }
@@ -528,7 +732,8 @@ class TimerRegistry internal constructor() {
                     elapsed = o.getDouble("elapsed"),
                     runStartMillis = if (o.isNull("runStart")) null else o.getLong("runStart"),
                     soundPlaying = false,
-                    alarmTime = o.optInt("alarmTime", 7 * 3600)
+                    alarmTime = o.optInt("alarmTime", 7 * 3600),
+                    repeatDays = o.optJSONArray("repeatDays")?.let { days -> (0 until days.length()).map { days.getInt(it) }.toSet() }
                 )
                 if (snapshot.state != TimerSession.State.STOPPED) out[key] = snapshot
             }
@@ -543,7 +748,8 @@ class TimerRegistry internal constructor() {
                 .put("mode", s.mode.name).put("state", s.state.name)
                 .put("target", s.targetSeconds).put("elapsed", s.elapsed)
                 .put("runStart", s.runStartMillis ?: JSONObject.NULL)
-                .put("alarmTime", s.alarmTime))
+                .put("alarmTime", s.alarmTime)
+                .apply { s.repeatDays?.let { put("repeatDays", org.json.JSONArray(it.sorted())) } })
         }
         prefs()?.edit()?.putString(KEY, root.toString())?.apply()
     }
@@ -552,6 +758,8 @@ class TimerRegistry internal constructor() {
         val shared = TimerRegistry()
         private const val PREFS = "alphanote_timers"
         private const val KEY = "timerSessionsV1"
+        /** Alarmes répétées désarmées à la main sur cet appareil (même nom que sur Mac et iPhone). */
+        private const val DISARMED_KEY = "timerRepeatDisarmedV1"
 
         /**
          * Mode et réglage lus dans le contenu d'une note timer (défaut : minuteur
@@ -616,6 +824,76 @@ class TimerRegistry internal constructor() {
             }
         }
 
+        /**
+         * Alarme répétée : la ligne « répéter : chaque jour » (ou « … chaque
+         * lundi et jeudi ») sous la ligne de réglage. Elle est sur sa propre
+         * ligne pour qu'une version 0.7.0, qui réécrit la ligne de réglage
+         * (« alarm HH:MM ») quand elle adopte une heure, ne la perde pas.
+         * L'ancienne forme sur la ligne de réglage (« alarm 07:00 chaque jour »)
+         * est encore lue. Les jours ISO (les sept pour « chaque jour »), ou null.
+         * Même règle que NoteStore.alarmRepeatDays.
+         */
+        fun alarmRepeatDays(content: String): Set<Int>? {
+            if (alarmSettingSplit(content) == null) return null
+            repeatLine(content)?.let { (_, rule) -> return alarmDays(rule) }
+            val (_, rest) = alarmSettingSplit(content) ?: return null
+            return alarmDays(rest)
+        }
+
+        private fun alarmDays(raw: String): Set<Int>? =
+            when (val rule = be.cobaltfilms.alphanote.domain.ReminderRepeat.parseRule(raw)) {
+                is be.cobaltfilms.alphanote.domain.ReminderRepeat.Rule.Days -> if (rule.n == 1) (1..7).toSet() else null
+                is be.cobaltfilms.alphanote.domain.ReminderRepeat.Rule.Weekly -> rule.days.takeIf { it.isNotEmpty() }
+                else -> null
+            }
+
+        /** « répéter : … » (majuscules, accents et espaces libres). */
+        private val REPEAT_LINE = Regex("""^\s*r[ée]p[ée]ter\s*:\s*(.+?)\s*$""")
+
+        /** La première ligne « répéter : <jours> » lisible : (index, jours). */
+        private fun repeatLine(content: String): Pair<Int, String>? {
+            content.split("\n").forEachIndexed { index, raw ->
+                val match = REPEAT_LINE.matchEntire(raw.removeSuffix("\r").lowercase()) ?: return@forEachIndexed
+                if (alarmDays(match.groupValues[1]) != null) return index to match.groupValues[1]
+            }
+            return null
+        }
+
+        /** La ligne écrite sous le réglage d'une alarme répétée : « répéter : chaque jour ». */
+        fun repeatLineText(days: Set<Int>): String {
+            val rule = if (days.size == 7) be.cobaltfilms.alphanote.domain.ReminderRepeat.Rule.Days(1)
+                else be.cobaltfilms.alphanote.domain.ReminderRepeat.Rule.Weekly(days)
+            return "répéter : ${be.cobaltfilms.alphanote.domain.ReminderRepeat(rule).text}"
+        }
+
+        /**
+         * « Arrêter la répétition » : la ligne « répéter » part (ou, ancienne
+         * forme, les jours de la ligne de réglage) ; l'heure reste. Null : rien à arrêter.
+         */
+        fun withoutAlarmRepeat(content: String): String? {
+            if (alarmRepeatDays(content) == null) return null
+            val lines = content.split("\n").toMutableList()
+            repeatLine(content)?.let { (index, _) ->
+                lines.removeAt(index)
+                return lines.joinToString("\n")
+            }
+            val (head, _) = alarmSettingSplit(content) ?: return null
+            val index = lines.indexOfFirst { settingWord(it) != null }
+            if (index < 0) return null
+            lines[index] = head + if (lines[index].endsWith("\r")) "\r" else ""
+            return lines.joinToString("\n")
+        }
+
+        private val ALARM_CLOCK = Regex("(\\d+):(\\d{1,2})|(?<!\\d)(\\d{1,2})\\s*h\\s*(\\d{1,2})?(?!\\d)")
+
+        /** La ligne de réglage d'une alarme coupée après l'heure : (« alarm 07:00 », « chaque jour »). */
+        private fun alarmSettingSplit(content: String): Pair<String, String>? {
+            val line = content.split("\n").firstOrNull { settingWord(it) != null } ?: return null
+            if (settingWord(line)?.let { TimerSession.Mode.fromKeyword(it) } != TimerSession.Mode.ALARM) return null
+            val clock = ALARM_CLOCK.find(line) ?: return null
+            return line.substring(0, clock.range.last + 1) to line.substring(clock.range.last + 1)
+        }
+
         /** Ligne de réglage écrite dans la note (« countdown 4:30 », « stopwatch »). */
         fun timerLine(mode: TimerSession.Mode, seconds: Int): String = when (mode) {
             TimerSession.Mode.STOPWATCH -> "stopwatch"
@@ -630,8 +908,13 @@ class TimerRegistry internal constructor() {
          */
         fun contentWithTimerLine(content: String, mode: TimerSession.Mode, seconds: Int): String {
             val lines = content.split("\n").toMutableList()
-            val line = timerLine(mode, seconds)
+            var line = timerLine(mode, seconds)
             val index = lines.indexOfFirst { settingWord(it) != null }
+            // Alarme répétée, ancienne forme sur la ligne de réglage : l'heure
+            // change, les jours restent. La ligne « répéter » n'est pas touchée.
+            if (mode == TimerSession.Mode.ALARM && repeatLine(content) == null && alarmRepeatDays(content) != null) {
+                alarmSettingSplit(content)?.second?.trim()?.takeIf { it.isNotEmpty() }?.let { line += " $it" }
+            }
             if (index >= 0) {
                 lines[index] = line
             } else {

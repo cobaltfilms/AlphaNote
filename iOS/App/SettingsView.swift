@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.autoCleanupKey) private var autoCleanup = true
     @AppStorage(AppSettings.confirmDeleteKey) private var confirmDelete = true
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
+    @AppStorage(ReminderNotificationText.showWordsKey) private var reminderWords = false
 
     @AppStorage(SyncEngine.syncEnabledKey) private var syncEnabled = false
     @AppStorage(SyncEngine.syncIntervalMinutesKey) private var syncIntervalMinutes = 5
@@ -38,7 +39,7 @@ struct SettingsView: View {
                 Section {
                     page("Apparence", systemImage: "paintbrush", color: .indigo) { appearanceSection }
                     page("Notes", systemImage: "note.text", color: .orange) { notesSection }
-                    page("Minuteur", systemImage: "timer", color: .red) { timerSection }
+                    page("Minuteur et rappels", systemImage: "timer", color: .red) { timerSection; reminderSection }
                 }
                 Section {
                     page("Synchronisation", systemImage: "arrow.triangle.2.circlepath", color: .blue) { syncSection }
@@ -147,6 +148,19 @@ struct SettingsView: View {
             Text("Minuteur")
         } footer: {
             Text("La sonnerie joue en boucle à la fin d'un compte à rebours. App en arrière-plan : une notification sonne à sa place.")
+        }
+    }
+
+    private var reminderSection: some View {
+        Section {
+            Toggle("Afficher le texte des rappels sur l'écran verrouillé", isOn: $reminderWords)
+                .accessibilityIdentifier("reminderWordsToggle")
+                // Les rappels déjà programmés reprennent le réglage.
+                .onChange(of: reminderWords) { _, _ in ReminderScheduler.shared.rescheduleAll() }
+        } header: {
+            Text("Rappels")
+        } footer: {
+            Text("Désactivé : la notification dit seulement « Rappel AlphaNote » et l'heure, partout (écran verrouillé, centre de notifications, appareil déverrouillé), sans tes mots ni le titre de la note.")
         }
     }
 

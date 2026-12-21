@@ -17,7 +17,11 @@ import be.cobaltfilms.alphanote.R
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.domain.Reminder
 import be.cobaltfilms.alphanote.domain.ReminderKind
+import be.cobaltfilms.alphanote.domain.ReminderRepeat
 import be.cobaltfilms.alphanote.domain.Reminders
+import be.cobaltfilms.alphanote.domain.lastMissed
+import be.cobaltfilms.alphanote.domain.occurrences
+import java.time.Instant
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import be.cobaltfilms.alphanote.timer.TimerRegistry
@@ -51,7 +55,24 @@ object ReminderScheduler {
     private const val EXTRA_AT = "at"
     private const val EXTRA_KINDS = "kinds"
     private const val EXTRA_SOUND = "sound"
+    /** Ancre d'un rappel répété (« 2026-12-21 07:00 ») : le bouton « Arrêter » la retire. */
+    private const val EXTRA_STAMP = "stamp"
+    internal const val ACTION_STOP_REPEAT = "be.cobaltfilms.alphanote.REMINDER_STOP_REPEAT"
+    private const val EXTRA_NOTIFICATION = "notification"
+    /** Répétition d'un rappel répété (« chaque jour, jusqu'au 2027-01-31 ») : la suivante est armée dès la sonnerie. */
+    private const val EXTRA_RULE = "rule"
+    /** Instant de l'occurrence (ms) : distingue les deux 02:30 du passage à l'heure d'hiver. */
+    private const val EXTRA_OCCURRENCE = "occurrence"
     private const val KEY_SOUND = "sound"
+    /** Réglage « Afficher le texte des rappels sur l'écran verrouillé » (décision 7) : désactivé par défaut. */
+    private const val KEY_SHOW_WORDS = "show_words_on_lock_screen"
+
+    /** Lu à l'heure du rappel, sans attendre (récepteur d'alarme). */
+    fun showsWordsOnLockScreen(context: Context): Boolean = prefs(context).getBoolean(KEY_SHOW_WORDS, false)
+
+    fun setShowsWordsOnLockScreen(context: Context, show: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_WORDS, show).apply()
+    }
     /** Une alarme approchée peut arriver quelques minutes après l'heure ; une heure suffit largement. */
     private const val PAST_GRACE_MILLIS = 60 * 60 * 1000L
 
@@ -82,15 +103,45 @@ object ReminderScheduler {
         TimerRegistry.shared.reconcile(context, repository)
     }
 
+    /** [archived] : une note archivée ne programme aucun rappel répété (désarchivée, ils reprennent). */
+    fun sync(context: Context, noteUUID: String, title: String, content: String, sound: AlarmSound, archived: Boolean) {
+        sync(prefs(context), SystemAlarms(context), noteUUID, title, content, sound, archived = archived)
+    }
+
     internal fun sync(
         prefs: SharedPreferences, alarms: ReminderAlarms, noteUUID: String, title: String, content: String, sound: AlarmSound,
-        nowMillis: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()
+        nowMillis: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(), archived: Boolean = false
     ) {
         val key = key(noteUUID)
         val previous = prefs.getStringSet(key, emptySet()).orEmpty()
 
         val scheduled = mutableSetOf<String>()
+        val previousArmed = prefs.getStringSet(armedKey(noteUUID), emptySet()).orEmpty()
+        val armed = mutableSetOf<String>()
         for (reminder in Reminders.parse(content)) {
+            if (reminder.repeating != null) {
+                // Note archivée : la répétition s'arrête (Paul, 21 décembre 2026) ; son alarme est annulée.
+                if (archived) continue
+                // Rappel répété : une seule alarme, pour la prochaine occurrence
+                // (réarmée quand elle sonne, au lancement, au démarrage, après
+                // une synchro, au changement de fuseau).
+                val now = Instant.ofEpochMilli(nowMillis)
+                // La précédente, passée depuis peu : son alarme approchée peut encore arriver.
+                reminder.lastMissed(now.minusMillis(PAST_GRACE_MILLIS), now, zone)?.let { recent ->
+                    val code = occurrenceCode(noteUUID, recent)
+                    if (code.toString() in previous) {
+                        scheduled += code.toString()
+                        armed += previousArmed.filter { it.startsWith("$code|") }
+                    }
+                }
+                val next = reminder.occurrences(now, limit = 1, zone = zone).firstOrNull() ?: continue
+                val local = next.atZone(zone).toLocalDateTime()
+                val code = occurrenceCode(noteUUID, next)
+                alarms.schedule(noteUUID, code, title, reminder.copy(at = local, anchorStamp = reminder.stamp), sound, next.toEpochMilli())
+                scheduled += code.toString()
+                armed += "$code|${reminder.stamp}|$next"
+                continue
+            }
             val millis = Reminders.instant(reminder.at, zone).toEpochMilli()
             val code = code(noteUUID, reminder)
             if (millis <= nowMillis) {
@@ -111,9 +162,12 @@ object ReminderScheduler {
         // d'une entrée vide par note enregistrée.
         val keepsKey = scheduled.isNotEmpty()
         val soundChanged = keepsKey && prefs.getString(KEY_SOUND, null) != sound.raw
-        if (scheduled == previous && !soundChanged && (keepsKey || !prefs.contains(key))) return
+        val armedChanged = armed != previousArmed
+        if (scheduled == previous && !soundChanged && !armedChanged && (keepsKey || !prefs.contains(key))) return
         val editor = prefs.edit()
         if (keepsKey) editor.putStringSet(key, scheduled) else editor.remove(key)
+        // L'occurrence armée de chaque rappel répété, pour dire la dernière manquée.
+        if (armed.isNotEmpty()) editor.putStringSet(armedKey(noteUUID), armed) else editor.remove(armedKey(noteUUID))
         if (soundChanged) editor.putString(KEY_SOUND, sound.raw)
         editor.apply()
     }
@@ -128,7 +182,7 @@ object ReminderScheduler {
         nowMillis: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()
     ) {
         val withReminders = notes.filter { !it.isVault && it.content.contains("rappel", ignoreCase = true) }
-        withReminders.forEach { sync(prefs, alarms, it.uuid, it.effectiveTitle, it.content, sound, nowMillis, zone) }
+        withReminders.forEach { sync(prefs, alarms, it.uuid, it.effectiveTitle, it.content, sound, nowMillis, zone, archived = it.archived) }
         val kept = withReminders.map { it.uuid }.toSet()
         prefs.all.keys.filter { it.startsWith(CODES_PREFIX) }.map { it.removePrefix(CODES_PREFIX) }
             .filter { it !in kept }
@@ -150,6 +204,11 @@ object ReminderScheduler {
         val left = codes - code.toString()
         val editor = prefs.edit()
         if (left.isEmpty()) editor.remove(key) else editor.putStringSet(key, left)
+        val armed = prefs.getStringSet(armedKey(noteUUID), null)
+        if (armed != null) {
+            val keptArmed = armed.filterNot { it.startsWith("$code|") }.toSet()
+            if (keptArmed.isEmpty()) editor.remove(armedKey(noteUUID)) else editor.putStringSet(armedKey(noteUUID), keptArmed)
+        }
         editor.apply()
     }
 
@@ -169,7 +228,23 @@ object ReminderScheduler {
         for (note in notes) {
             if (note.isVault) continue
             val codes = prefs.getStringSet(key(note.uuid), null) ?: continue
+            val armedEntries = prefs.getStringSet(armedKey(note.uuid), null).orEmpty()
             for (reminder in Reminders.parse(note.content)) {
+                if (reminder.repeating != null) {
+                    // Rappel répété : seule la dernière occurrence passée depuis
+                    // celle qui était armée est dite, une fois.
+                    for (entry in armedEntries) {
+                        val parts = entry.split('|')
+                        if (parts.size != 3 || parts[1] != reminder.stamp || parts[0] !in codes) continue
+                        val code = parts[0].toIntOrNull() ?: continue
+                        val armedInstant = armedOccurrence(parts[2], zone) ?: continue
+                        if (armedInstant.toEpochMilli() > nowMillis || stillArmed(note.uuid, code)) continue
+                        val last = reminder.lastMissed(armedInstant, Instant.ofEpochMilli(nowMillis), zone)
+                        if (last != null) missed += Missed(note.uuid, note.effectiveTitle, reminder.copy(at = last.atZone(zone).toLocalDateTime()))
+                        recordFired(prefs, note.uuid, code)
+                    }
+                    continue
+                }
                 val code = code(note.uuid, reminder)
                 if (code.toString() !in codes || Reminders.instant(reminder.at, zone).toEpochMilli() > nowMillis) continue
                 // Alarme encore armée (approchée, en retard de quelques minutes) : elle sonnera.
@@ -222,14 +297,17 @@ object ReminderScheduler {
             context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val today = LocalDate.now()
+        val showWords = showsWordsOnLockScreen(context)
         for (gone in missed) {
+            val text = ReminderNotificationText.build(gone.title, missedText(gone.reminder.at, today, atLaunch), showWords)
             val notification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(gone.title.ifBlank { "Rappel" })
-                .setContentText(missedText(gone.reminder.at, today, atLaunch))
+                .setContentTitle(text.title)
+                .setContentText(text.body)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setContentIntent(open)
                 .setAutoCancel(true)
+                .setVisibility(visibility(text))
                 .build()
             runCatching { manager.notify(gone.noteUUID, (gone.noteUUID + gone.reminder.at).hashCode(), notification) }
         }
@@ -239,15 +317,70 @@ object ReminderScheduler {
 
     private const val CODES_PREFIX = "codes_"
     private fun key(noteUUID: String) = "$CODES_PREFIX$noteUUID"
+    /** Occurrences armées des rappels répétés d'une note : « code|ancre|occurrence ». */
+    private fun armedKey(noteUUID: String) = "armed_$noteUUID"
     /** Code de requête de l'alarme d'un rappel, enregistré tant qu'elle est suivie. */
-    private fun code(noteUUID: String, reminder: Reminder) = "$noteUUID|${reminder.at}".hashCode()
+    private fun code(noteUUID: String, reminder: Reminder) = code(noteUUID, reminder.at)
+    /** Code de l'alarme d'un rappel simple (uuid|date haché). */
+    internal fun code(noteUUID: String, at: LocalDateTime) = "$noteUUID|$at".hashCode()
+
+    /**
+     * Code de l'alarme d'une occurrence d'un rappel répété : son instant, pas
+     * son heure affichée. Les deux 02:30 du passage à l'heure d'hiver (toutes
+     * les 30 minutes) ont ainsi chacune leur alarme et leur enregistrement.
+     */
+    internal fun occurrenceCode(noteUUID: String, at: Instant) = "$noteUUID|@${at.epochSecond}".hashCode()
+
+    /** L'occurrence d'une entrée « code|ancre|occurrence » : un instant (ou, écrit avant, une heure locale). */
+    private fun armedOccurrence(raw: String, zone: ZoneId): Instant? =
+        runCatching { Instant.parse(raw) }.getOrNull()
+            ?: runCatching { Reminders.instant(LocalDateTime.parse(raw), zone) }.getOrNull()
+
+    /**
+     * Un rappel répété vient de sonner (ReminderReceiver) : son occurrence
+     * suivante est armée tout de suite, d'après ce que porte l'alarme
+     * (ancre, répétition, natures), avant de relire toutes les notes. Ainsi
+     * la base lente ou un processus tué ne perd pas la suivante. Rend son instant.
+     */
+    internal fun armNext(
+        prefs: SharedPreferences, alarms: ReminderAlarms, noteUUID: String, title: String,
+        stamp: String, rule: String, kinds: Set<ReminderKind>, firedAtMillis: Long?, sound: AlarmSound,
+        nowMillis: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()
+    ): Instant? {
+        val anchor = Reminders.parse("rappel $stamp : notification").singleOrNull()?.at ?: return null
+        val pieces = rule.split(',')
+        val repeating = pieces.firstNotNullOfOrNull { ReminderRepeat.parseRule(it) }
+            ?.let { ReminderRepeat(it, pieces.firstNotNullOfOrNull { piece -> ReminderRepeat.parseUntil(piece) }) } ?: return null
+        val reminder = Reminder(anchor, kinds.ifEmpty { setOf(ReminderKind.NOTIFICATION) }, repeating)
+        // Après l'occurrence qui vient de sonner (même arrivée un peu en avance), jamais elle.
+        val after = Instant.ofEpochMilli(maxOf(nowMillis, firedAtMillis ?: nowMillis))
+        val next = reminder.occurrences(after, limit = 1, zone = zone).firstOrNull() ?: return null
+        val code = occurrenceCode(noteUUID, next)
+        alarms.schedule(noteUUID, code, title, reminder.copy(at = next.atZone(zone).toLocalDateTime(), anchorStamp = stamp), sound, next.toEpochMilli())
+        val editor = prefs.edit()
+        editor.putStringSet(key(noteUUID), prefs.getStringSet(key(noteUUID), emptySet()).orEmpty() + code.toString())
+        editor.putStringSet(armedKey(noteUUID), prefs.getStringSet(armedKey(noteUUID), emptySet()).orEmpty() + "$code|$stamp|$next")
+        editor.apply()
+        return next
+    }
+
+    /** [armNext] d'après l'alarme qui vient de sonner. */
+    internal fun armNext(context: Context, intent: Intent) {
+        val noteUUID = intent.getStringExtra(EXTRA_NOTE) ?: return
+        val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return
+        val rule = intent.getStringExtra(EXTRA_RULE) ?: return
+        val kinds = intent.getStringArrayExtra(EXTRA_KINDS).orEmpty().mapNotNull { ReminderKind.fromRaw(it) }.toSet()
+        val fired = intent.getLongExtra(EXTRA_OCCURRENCE, -1L).takeIf { it >= 0 }
+        armNext(prefs(context), SystemAlarms(context), noteUUID, intent.getStringExtra(EXTRA_TITLE).orEmpty(), stamp, rule, kinds, fired,
+            AlarmSound.fromRaw(intent.getStringExtra(EXTRA_SOUND)))
+    }
 
     /** AlarmManager : alarme exacte quand c'est permis, sinon approchée. */
     private class SystemAlarms(private val context: Context) : ReminderAlarms {
         private val manager: AlarmManager? = context.getSystemService(AlarmManager::class.java)
 
         override fun cancel(noteUUID: String, code: Int) {
-            manager?.cancel(fireIntent(context, noteUUID, code, null, null, null))
+            manager?.cancel(fireIntent(context, noteUUID, code, null, null, null, null))
         }
 
         /** Le PendingIntent de l'alarme existe encore : un arrêt forcé ou un redémarrage les retire tous. */
@@ -256,7 +389,7 @@ object ReminderScheduler {
 
         override fun schedule(noteUUID: String, code: Int, title: String, reminder: Reminder, sound: AlarmSound, atMillis: Long) {
             val manager = manager ?: return
-            val fire = fireIntent(context, noteUUID, code, title, reminder, sound)
+            val fire = fireIntent(context, noteUUID, code, title, reminder, sound, atMillis)
             val show = PendingIntent.getActivity(
                 context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
@@ -280,7 +413,7 @@ object ReminderScheduler {
      */
     private fun fireIntent(
         context: Context, noteUUID: String, code: Int,
-        title: String?, reminder: Reminder?, sound: AlarmSound?
+        title: String?, reminder: Reminder?, sound: AlarmSound?, atMillis: Long?
     ): PendingIntent {
         val intent = fireIntentOf(context, noteUUID, code)
             .putExtra(EXTRA_NOTE, noteUUID)
@@ -288,6 +421,9 @@ object ReminderScheduler {
             .putExtra(EXTRA_AT, reminder?.at?.toString())
             .putExtra(EXTRA_KINDS, reminder?.kinds?.map { it.raw }?.toTypedArray())
             .putExtra(EXTRA_SOUND, sound?.raw)
+            .putExtra(EXTRA_STAMP, reminder?.takeIf { it.repeating != null }?.let { it.anchorStamp ?: it.stamp })
+            .putExtra(EXTRA_RULE, reminder?.repeating?.pieces?.joinToString(", "))
+            .apply { if (reminder?.repeating != null && atMillis != null) putExtra(EXTRA_OCCURRENCE, atMillis) }
         return PendingIntent.getBroadcast(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
@@ -312,17 +448,101 @@ object ReminderScheduler {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notification = NotificationCompat.Builder(context, channelId)
+        // Les mots du rappel : le titre affiché de la note (la tâche, pour un rappel de la barre).
+        val showWords = showsWordsOnLockScreen(context)
+        val words = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val text = if (at != null) ReminderNotificationText.build(words, at, showWords)
+            else ReminderNotificationText.build(words, "AlphaNote", showWords)
+        val stamp = intent.getStringExtra(EXTRA_STAMP)
+        // Une notification par occurrence : les deux 02:30 d'octobre ont chacune la leur.
+        val occurrence = intent.getLongExtra(EXTRA_OCCURRENCE, -1L)
+        val notificationId = if (occurrence >= 0) (noteUUID + "@" + occurrence).hashCode() else (noteUUID + at).hashCode()
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(intent.getStringExtra(EXTRA_TITLE)?.ifBlank { null } ?: "Rappel")
-            .setContentText(at?.let { "Rappel de ${it.toLocalTime()}" } ?: "AlphaNote")
+            .setContentTitle(text.title)
+            .setContentText(text.body)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .build()
-        runCatching { manager.notify(noteUUID, (noteUUID + at).hashCode(), notification) }
+            .setVisibility(visibility(text))
+        // Rappel répété : « Arrêter » retire la répétition de la note (synchronisée partout).
+        for (label in actions(stamp)) {
+            val stop = PendingIntent.getBroadcast(
+                context, notificationId,
+                Intent(context, ReminderReceiver::class.java).setAction(ACTION_STOP_REPEAT)
+                    .setData(Uri.parse("alphanote-reminder-stop://$noteUUID/$notificationId"))
+                    .putExtra(EXTRA_NOTE, noteUUID).putExtra(EXTRA_STAMP, stamp).putExtra(EXTRA_NOTIFICATION, notificationId),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, label, stop)
+        }
+        runCatching { manager.notify(noteUUID, notificationId, builder.build()) }
     }
+
+    /** Les boutons de la notification : « Arrêter » pour un rappel répété ([stamp] : son ancre), rien sinon. */
+    internal fun actions(stamp: String?): List<String> = if (stamp.isNullOrEmpty()) emptyList() else listOf("Arrêter")
+
+    /** Le rappel qui vient de sonner se répète : la suivante est à armer. */
+    internal fun isRepeating(intent: Intent): Boolean = !intent.getStringExtra(EXTRA_STAMP).isNullOrEmpty()
+
+    /**
+     * « Arrêter » : la ligne de cette ancre perd sa répétition, la note est
+     * enregistrée (elle partira à la prochaine synchro, et les autres appareils
+     * cessent aussi) et ses rappels reprogrammés. Rend le nouveau texte, ou
+     * null s'il n'y avait rien à arrêter (déjà arrêté ailleurs, note au coffre).
+     */
+    internal suspend fun stopRepeat(repository: NoteRepository, noteUUID: String, stamp: String): Note? =
+        (stopRepeatOutcome(repository, noteUUID, stamp) as? RepeatStop.Outcome.Stopped)?.note
+
+    /** Comme [stopRepeat], en disant pourquoi rien n'a été écrit. */
+    internal suspend fun stopRepeatOutcome(repository: NoteRepository, noteUUID: String, stamp: String): RepeatStop.Outcome {
+        // Une note supprimée (dans la corbeille de la synchro) ou au coffre n'est jamais réécrite.
+        val note = repository.getNoteByUuid(noteUUID)?.takeIf { !it.isDeleted && !it.isVault } ?: return RepeatStop.Outcome.NotFound
+        val content = Reminders.withoutRepeat(note.content, stamp) ?: return RepeatStop.Outcome.AlreadyStopped
+        return RepeatStop.Outcome.Stopped(repository.updateNote(note.copy(content = content)))
+    }
+
+    /**
+     * Le bouton « Arrêter » touché (ReminderReceiver) : la note est réécrite
+     * une fois, ses rappels reprogrammés, puis une synchro part tout de suite
+     * ([requestSync]) pour que les autres appareils cessent aussi. Note
+     * introuvable : [notFound] le dit.
+     */
+    internal suspend fun handleStopRepeat(
+        repository: NoteRepository, prefs: SharedPreferences, alarms: ReminderAlarms, noteUUID: String, stamp: String,
+        requestSync: suspend () -> Unit, notFound: () -> Unit,
+        nowMillis: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()
+    ): RepeatStop.Outcome {
+        val outcome = stopRepeatOutcome(repository, noteUUID, stamp)
+        when (outcome) {
+            is RepeatStop.Outcome.Stopped -> {
+                val note = outcome.note
+                sync(prefs, alarms, noteUUID, note.effectiveTitle, note.content, AlarmSound.fromRaw(prefs.getString(KEY_SOUND, null)),
+                    nowMillis, zone, archived = note.archived)
+                requestSync()
+            }
+            RepeatStop.Outcome.NotFound -> notFound()
+            RepeatStop.Outcome.AlreadyStopped -> Unit
+        }
+        return outcome
+    }
+
+    internal suspend fun onStopRepeat(context: Context, intent: Intent) {
+        val noteUUID = intent.getStringExtra(EXTRA_NOTE) ?: return
+        val stamp = intent.getStringExtra(EXTRA_STAMP) ?: return
+        context.getSystemService(NotificationManager::class.java)
+            ?.cancel(noteUUID, intent.getIntExtra(EXTRA_NOTIFICATION, 0))
+        handleStopRepeat(NoteRepository(context), prefs(context), SystemAlarms(context), noteUUID, stamp,
+            requestSync = { RepeatStop.requestSync(context) }, notFound = { RepeatStop.notifyNotFound(context) })
+    }
+
+    /**
+     * Décision 7 : réglage activé, les mots sont visibles partout ; sinon le
+     * contenu posté est déjà générique (« Rappel AlphaNote »).
+     */
+    internal fun visibility(text: ReminderNotificationText): Int =
+        if (text.publicVisibility) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE
 
     /**
      * Canal selon les natures : la sonnerie et la vibration sont fixées par le canal
@@ -363,8 +583,28 @@ object ReminderScheduler {
 
 /** Déclenchement d'une alarme de rappel. Non exporté : seul AlarmManager l'appelle. */
 class ReminderReceiver : BroadcastReceiver() {
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ReminderScheduler.ACTION_FIRE) ReminderScheduler.show(context, intent)
+        val app = context.applicationContext
+        when (intent.action) {
+            ReminderScheduler.ACTION_FIRE -> {
+                ReminderScheduler.show(context, intent)
+                if (!ReminderScheduler.isRepeating(intent)) return
+                // Rappel répété : l'occurrence suivante est armée tout de suite,
+                // d'après l'alarme elle-même, puis toutes les notes sont relues.
+                runCatching { ReminderScheduler.armNext(app, intent) }
+                val pending = goAsync()
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try { runCatching { ReminderScheduler.rescheduleAll(app, NoteRepository(app)) } } finally { pending.finish() }
+                }
+            }
+            ReminderScheduler.ACTION_STOP_REPEAT -> {
+                val pending = goAsync()
+                kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    try { runCatching { ReminderScheduler.onStopRepeat(app, intent) } } finally { pending.finish() }
+                }
+            }
+        }
     }
 }
 

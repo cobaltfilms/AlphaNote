@@ -80,7 +80,7 @@ final class CommandRequestTests: XCTestCase {
         XCTAssertEqual(content(of: note), "Réunion lundi", "la note d'origine reste intacte")
         let created = try XCTUnwrap(store.currentNote)
         XCTAssertNotEqual(created.id, note.id)
-        XCTAssertEqual(created.content, "Acheter du pain\nrappel 2030-12-24 18:00 : notification, sonnerie")
+        XCTAssertEqual(created.content, "Acheter du pain\nrappel 2030-12-24 18:00 : notification, sonnerie, vibration")
         XCTAssertEqual(Reminders.parse(created.content).first?.at,
                        Reminders.formatter().date(from: "2030-12-24 18:00"))
     }
@@ -106,9 +106,9 @@ final class CommandRequestTests: XCTestCase {
     /// pour titre ; « soir » dans la tâche ne décale pas l'heure.
     func testDatedAlarmAndEveningWordsInTheTask() async throws {
         let now = try XCTUnwrap(Reminders.formatter().date(from: "2030-12-20 08:00"))
-        let cases = ["mets une alarme demain à 7h": "Rappel\nrappel 2030-12-21 07:00 : notification, sonnerie",
+        let cases = ["mets une alarme demain à 7h": "Rappel\nrappel 2030-12-21 07:00 : notification, sonnerie, vibration",
                      "rappel demain à 9h : préparer le dîner de ce soir":
-                        "Préparer le dîner de ce soir\nrappel 2030-12-21 09:00 : notification, sonnerie"]
+                        "Préparer le dîner de ce soir\nrappel 2030-12-21 09:00 : notification, sonnerie, vibration"]
         for (question, expected) in cases {
             store.aiStore = AIStore(noteStore: store, now: { now })
             let note = try XCTUnwrap(store.addNote(content: ""))

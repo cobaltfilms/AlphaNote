@@ -55,7 +55,8 @@ class SyncEngine(
     private val settingsRepository: SyncSettingsRepository
 ) {
     private val appContext = context.applicationContext
-    private val gate = SyncRunGate()
+    /** Une passe à la fois dans le processus, même lancée hors de l'app ([syncOnce]). */
+    private val gate = sharedGate
     private var schedulerJob: Job? = null
 
     private val _state = MutableStateFlow<SyncRunState>(SyncRunState.Idle)
@@ -276,6 +277,22 @@ class SyncEngine(
     }
 
     companion object {
+        private val sharedGate = SyncRunGate()
+
+        /**
+         * Une passe tout de suite, sans écran (bouton d'une notification :
+         * « Arrêter » d'un rappel ou d'une alarme répétée), pour que l'arrêt
+         * gagne les autres appareils sans attendre l'ouverture de l'app. Rien
+         * si la synchro est désactivée. Si une passe tourne déjà (l'app), elle
+         * sera refaite juste après elle, comme une modification locale.
+         */
+        suspend fun syncOnce(context: Context) {
+            val app = context.applicationContext
+            val settings = SyncSettingsRepository(app)
+            if (!settings.currentSettings().syncEnabled) return
+            SyncEngine(app, NoteRepository(app), settings).runSync(SyncRunTrigger.SCHEDULED)
+        }
+
         private const val LOCAL_CHANGE_DEBOUNCE_MS = 30_000L
         private const val NETWORK_RETRY_MS = 30_000L
 

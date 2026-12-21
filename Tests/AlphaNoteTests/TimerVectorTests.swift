@@ -111,6 +111,12 @@ final class TimerVectorTests: XCTestCase {
             if instant.string(from: reminder.at) != fires || readKinds != kinds {
                 failures.append("\(line) : attendu \(fires) \(kinds), obtenu \(instant.string(from: reminder.at)) \(readKinds)")
             }
+            // Rappels répétés : la répétition et la date de fin lues, sous leur forme écrite.
+            let repeatText = item["repeat"] as? String
+            let untilText = (item["until"] as? String).map { "jusqu'au " + $0 }
+            if reminder.repeating?.text != repeatText || reminder.repeating?.untilText != untilText {
+                failures.append("\(line) : attendu \(repeatText ?? "sans répétition") \(untilText ?? ""), obtenu \(String(describing: reminder.repeating?.pieces))")
+            }
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }

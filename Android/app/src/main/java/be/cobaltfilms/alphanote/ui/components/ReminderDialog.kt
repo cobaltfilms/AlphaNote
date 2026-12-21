@@ -36,7 +36,8 @@ fun ReminderDialog(onDismiss: () -> Unit, onConfirm: (LocalDateTime, Set<Reminde
     val initial = remember { LocalDateTime.now().plusHours(1).truncatedTo(ChronoUnit.MINUTES) }
     var date by remember { mutableStateOf(initial.toLocalDate().toString()) }
     var time by remember { mutableStateOf(initial.toLocalTime().toString().take(5)) }
-    var kinds by remember { mutableStateOf(setOf(ReminderKind.NOTIFICATION, ReminderKind.SONNERIE)) }
+    // Décision 8 : sonnerie, vibration et notification par défaut.
+    var kinds by remember { mutableStateOf(be.cobaltfilms.alphanote.domain.ReminderRequest.DEFAULT_KINDS) }
 
     val parsed = remember(date, time) {
         runCatching { LocalDateTime.of(LocalDate.parse(date), LocalTime.parse(time)) }.getOrNull()
@@ -89,4 +90,43 @@ private fun kindLabel(kind: ReminderKind): String = when (kind) {
     ReminderKind.NOTIFICATION -> "Notification"
     ReminderKind.SONNERIE -> "Sonnerie"
     ReminderKind.VIBRATION -> "Vibration"
+}
+
+/**
+ * « Autre heure… » de la question de la barre (décision 8) : une date et une
+ * heure, ouvertes sur [initial]. Une heure passée est refusée.
+ */
+@Composable
+fun ReminderTimeDialog(initial: LocalDateTime, onDismiss: () -> Unit, onConfirm: (LocalDateTime) -> Unit) {
+    val palette = LocalAlphaPalette.current
+    var date by remember { mutableStateOf(initial.toLocalDate().toString()) }
+    var time by remember { mutableStateOf(initial.toLocalTime().toString().take(5)) }
+    val parsed = remember(date, time) {
+        runCatching { LocalDateTime.of(LocalDate.parse(date), LocalTime.parse(time)) }.getOrNull()
+    }
+    val inFuture = parsed != null && parsed.isAfter(LocalDateTime.now())
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Autre heure") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = date, onValueChange = { date = it }, singleLine = true,
+                    label = { Text("Date (AAAA-MM-JJ)") }, modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = time, onValueChange = { time = it }, singleLine = true,
+                    label = { Text("Heure (HH:MM)") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                when {
+                    parsed == null -> Text("Date ou heure invalide.", color = palette.timer)
+                    !inFuture -> Text("Cette heure est déjà passée.", color = palette.timer)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = inFuture, onClick = { parsed?.let(onConfirm) }) { Text("Créer le rappel") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } }
+    )
 }

@@ -172,9 +172,10 @@ intégrées au projet (non commitées).
     autre hôte ne recevra plus le jeton d'accès.
 - **Rappels et alarmes, suite.**
   - « 3h de l'après-midi » donne 15:00 ; « wake me in 20 minutes » donne un minuteur.
-  - Une demande qui se répète (« tous les jours à 7h », « chaque lundi ») est refusée
-    avec un message, ce qui laisse le choix ouvert (décision ajoutée en section 7). Le
-    mot « chaque » dans le texte du rappel ne compte pas.
+  - Une demande qui se répète (« tous les jours à 7h », « chaque lundi ») devient un
+    rappel répété, ou une alarme répétée pour « réveille-moi tous les jours à 7h »
+    (décision 14, codée le 21 décembre 2026 : docs/RAPPELS-REPETES.md). Le mot
+    « chaque » dans le texte du rappel ne compte pas.
   - Un rappel manqué pendant que le téléphone était éteint est signalé.
 - **Un lien seul** dans la barre ne passe plus par le modèle local : la règle des
   mots-clés en fait une liste. JEV répond encore en premier : le mettre après la règle
@@ -402,7 +403,8 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
     coffre ne vont jamais vers JEV.
 12. TVA : **21 % par défaut**, modifiable dans un réglage.
 13. Journal local de mesure : **d'accord**.
-14. Rappels et alarmes qui se répètent : **à gérer**.
+14. Rappels et alarmes qui se répètent : **à gérer** — fait le 21 décembre 2026, format A
+    et vraie alarme répétée (docs/RAPPELS-REPETES.md, « Décisions de Paul »).
 15. Un lien seul : **la règle d'abord**, sans appeler JEV.
 
 ---

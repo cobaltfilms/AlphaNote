@@ -197,7 +197,9 @@ struct NoteEditScreen: View {
         let session = TimerRegistry.shared.session(for: note.uuid, defaultMode: parameters.mode, defaultSeconds: parameters.seconds)
         // Espacements resserrés : le minuteur tient en portrait sur iPhone, et en
         // paysage sur iPad, avec quelques lignes de la note.
-        return TimerNoteView(session: session, noteSetting: parameters, compact: true) { mode, seconds in
+        return TimerNoteView(session: session, noteSetting: parameters,
+                             noteRepeatDays: note.isVault ? nil : NoteStore.alarmRepeatDays(content: note.content),
+                             compact: true) { mode, seconds in
             store.updateTimerLine(noteID: note.id, mode: mode, seconds: seconds)
         }
         .id(note.uuid)

@@ -6,7 +6,8 @@ struct ReminderSheet: View {
     let onCancel: () -> Void
 
     @State private var date = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
-    @State private var kinds: Set<ReminderKind> = [.notification, .sonnerie]
+    /// Décision 8 : sonnerie, vibration et notification, chacune décochable.
+    @State private var kinds: Set<ReminderKind> = ReminderRequest.defaultKinds
 
     private var isValid: Bool { date > Date() && !kinds.isEmpty }
 
@@ -18,8 +19,9 @@ struct ReminderSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Alertes").font(.subheadline).foregroundStyle(.secondary)
-                // Pas de vibration sur Mac : le Mac n'a pas de moteur de vibration.
-                ForEach(ReminderKind.allCases.filter { $0 != .vibration }, id: \.self) { kind in
+                // La vibration ne sert pas sur le Mac (pas de moteur de vibration) :
+                // elle est écrite dans la ligne pour le téléphone, après la synchro.
+                ForEach(ReminderKind.allCases, id: \.self) { kind in
                     Toggle(label(kind), isOn: Binding(
                         get: { kinds.contains(kind) },
                         set: { isOn in
@@ -52,7 +54,7 @@ struct ReminderSheet: View {
         switch kind {
         case .notification: return "Notification"
         case .sonnerie: return "Sonnerie"
-        case .vibration: return "Vibration"
+        case .vibration: return "Vibration (sur le téléphone)"
         }
     }
 }

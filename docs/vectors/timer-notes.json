@@ -1,5 +1,5 @@
 {
-  "comment": "Notes minuteur et alarmes. Lu par TimerVectorTests.swift (Mac, iOS) et TimerVectorsTest.kt (Android) : les deux doivent rendre la même chose. 'settings' : réglage lu dans le texte d'une note timer (NoteStore.timerParameters, TimerRegistry.parameters) ; seule la ligne de réglage compte (première ligne dont le premier mot est un mode : countdown, minuteur, pomodoro, alarm, alarme, stopwatch, chrono) ; sans elle, l'ancienne lecture de toute la note, sans les lignes de rappel ni les commentaires. 'seconds' : durée, ou heure en secondes depuis minuit pour une alarme ; valeur illisible : 10 min, ou 07:00 pour une alarme. 'until' : délai d'une alarme armée à 'now' (heure locale du fuseau 'zone') jusqu'à la prochaine fois que l'horloge affiche 'alarm' ; une heure sautée au passage à l'heure d'été sonne décalée d'autant (02:30 → 03:30), une heure vécue deux fois en octobre sonne à la prochaine des deux.",
+  "comment": "Notes minuteur et alarmes. Lu par TimerVectorTests.swift (Mac, iOS) et TimerVectorsTest.kt (Android) : les deux doivent rendre la même chose. 'settings' : réglage lu dans le texte d'une note timer (NoteStore.timerParameters, TimerRegistry.parameters) ; seule la ligne de réglage compte (première ligne dont le premier mot est un mode : countdown, minuteur, pomodoro, alarm, alarme, stopwatch, chrono) ; sans elle, l'ancienne lecture de toute la note, sans les lignes de rappel ni les commentaires. 'seconds' : durée, ou heure en secondes depuis minuit pour une alarme ; valeur illisible : 10 min, ou 07:00 pour une alarme. 'until' : délai d'une alarme armée à 'now' (heure locale du fuseau 'zone') jusqu'à la prochaine fois que l'horloge affiche 'alarm' ; une heure sautée au passage à l'heure d'été sonne décalée d'autant (02:30 → 03:30), une heure vécue deux fois en octobre sonne à la prochaine des deux. Alarme répétée (« alarm 07:00 chaque jour », « … chaque lundi et jeudi ») : l'heure se lit comme avant, la répétition est après elle (reminder-repeats.json, 'alarms'). Alarme répétée : la répétition est sur sa propre ligne (« répéter : chaque jour »), que la lecture du réglage ignore ; une version 0.7.0 qui réécrit la ligne de réglage ne la touche donc pas. L'ancienne forme sur la ligne de réglage (« alarm 07:00 chaque jour ») reste lue.",
   "settings": [
     { "content": "timer", "mode": "countdown", "seconds": 600 },
     { "content": "timer\ncountdown 10:00", "mode": "countdown", "seconds": 600 },
@@ -28,6 +28,10 @@
     { "content": "timer\ncountdown 10:00\n// 6:30 pour mollet, 9:00 pour dur", "mode": "countdown", "seconds": 600 },
     { "content": "timer: Lessive\ncountdown 45:00\nrappel 2026-12-21 18:00 : notification", "mode": "countdown", "seconds": 2700 },
     { "content": "timer\nalarm 07:30\nrappel 2026-12-21 18:00 : notification", "mode": "alarm", "seconds": 27000 },
+    {"content": "timer: Réveil\nalarm 07:00 chaque jour", "mode": "alarm", "seconds": 25200},
+    {"content": "timer: Réveil\nalarm 07:00\nrépéter : chaque jour", "mode": "alarm", "seconds": 25200},
+    {"content": "timer\nrépéter : chaque jour\nalarm 06:15", "mode": "alarm", "seconds": 22500},
+    {"content": "timer\nalarm 06:30 chaque lundi et jeudi", "mode": "alarm", "seconds": 23400},
     { "content": "timer\ncountdown 99999999999:00", "mode": "countdown", "seconds": 600 },
     { "content": "timer\ncountdown 99999999:00", "mode": "countdown", "seconds": 600 },
     { "content": "timer\n25:00", "mode": "countdown", "seconds": 1500 },

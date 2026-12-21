@@ -43,9 +43,9 @@ class CommandRequestTest {
     fun datedReminderIsAnOrdinaryReminderLine() {
         val now = LocalDateTime.of(2026, 12, 20, 8, 0)
         val reminder = ReminderRequest.parse("rappel le 24 décembre 2030 à 18h : acheter du pain", now) as ReminderRequest.Reminder
-        assertEquals("Acheter du pain\nrappel 2030-12-24 18:00 : notification, sonnerie", NoteViewModel.reminderContent(reminder))
+        assertEquals("Acheter du pain\nrappel 2030-12-24 18:00 : notification, sonnerie, vibration", NoteViewModel.reminderContent(reminder))
         val bare = ReminderRequest.parse("réveille-moi mardi à 6h45", now) as ReminderRequest.Reminder
-        assertEquals("Rappel\nrappel 2026-12-22 06:45 : notification, sonnerie", NoteViewModel.reminderContent(bare))
+        assertEquals("Rappel\nrappel 2026-12-22 06:45 : notification, sonnerie, vibration", NoteViewModel.reminderContent(bare))
     }
 
     /**
@@ -66,9 +66,9 @@ class CommandRequestTest {
             assertEquals(question, KeywordIntentRouter.TimerType.ALARM to seconds, KeywordIntentRouter.parseTimerRequest(question))
         }
         val dated = ReminderRequest.parse("mets une alarme demain à 7h", now) as ReminderRequest.Reminder
-        assertEquals("Rappel\nrappel 2030-12-21 07:00 : notification, sonnerie", NoteViewModel.reminderContent(dated))
+        assertEquals("Rappel\nrappel 2030-12-21 07:00 : notification, sonnerie, vibration", NoteViewModel.reminderContent(dated))
         val evening = ReminderRequest.parse("rappel demain à 9h : préparer le dîner de ce soir", now) as ReminderRequest.Reminder
-        assertEquals("Préparer le dîner de ce soir\nrappel 2030-12-21 09:00 : notification, sonnerie", NoteViewModel.reminderContent(evening))
+        assertEquals("Préparer le dîner de ce soir\nrappel 2030-12-21 09:00 : notification, sonnerie, vibration", NoteViewModel.reminderContent(evening))
     }
 
     /** AlphaNote n'écrit pas de code : une demande d'écrire du code laisse une note de texte intacte (ai-19). */

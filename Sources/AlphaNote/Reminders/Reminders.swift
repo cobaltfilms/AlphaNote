@@ -12,9 +12,18 @@ enum ReminderKind: String, CaseIterable {
 }
 
 /// Un rappel : une date et heure locales, et les natures d'alerte à cette heure.
+/// `repeating` : la répétition (rappels répétés, 21 décembre 2026) ; `at` est
+/// alors l'ancre, la première occurrence. `stamp` : la date telle qu'écrite.
 struct Reminder: Equatable {
     let at: Date
     let kinds: Set<ReminderKind>
+    var repeating: ReminderRepeat? = nil
+    var stamp: String = ""
+
+    /// La date écrite ne compte pas : deux rappels au même instant sont le même.
+    static func == (lhs: Reminder, rhs: Reminder) -> Bool {
+        lhs.at == rhs.at && lhs.kinds == rhs.kinds && lhs.repeating == rhs.repeating
+    }
 }
 
 /// Rappels stockés dans le texte de la note, une ligne chacun :
@@ -52,21 +61,52 @@ enum Reminders {
                   let kindsRange = Range(match.range(at: 2), in: raw),
                   let at = date(String(raw[stampRange]), calendar: calendar)
             else { return nil }
-            let kinds = Set(raw[kindsRange].split(separator: ",").compactMap { ReminderKind.parse(String($0)) })
-            return kinds.isEmpty ? nil : Reminder(at: at, kinds: kinds)
+            let pieces = raw[kindsRange].split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let kinds = Set(pieces.compactMap { ReminderKind.parse($0) })
+            guard !kinds.isEmpty else { return nil }
+            // La première répétition lisible compte ; une date de fin n'a de
+            // sens qu'avec elle. Un morceau inconnu est jeté, comme en 0.7.0.
+            var repeating = pieces.lazy.compactMap { ReminderRepeat.parseRule($0) }.first.map { ReminderRepeat(rule: $0) }
+            if repeating != nil { repeating?.until = pieces.lazy.compactMap { ReminderRepeat.parseUntil($0) }.first }
+            return Reminder(at: at, kinds: kinds, repeating: repeating, stamp: String(raw[stampRange]))
         }
     }
 
     /// La ligne de rappel. Les natures sont écrites dans l'ordre de `ReminderKind`.
-    static func line(at: Date, kinds: Set<ReminderKind>) -> String {
-        let names = ReminderKind.allCases.filter { kinds.contains($0) }.map(\.rawValue).joined(separator: ", ")
-        return "rappel \(formatter().string(from: at)) : \(names)"
+    /// La répétition suit les natures (format A) : « …, sonnerie, chaque jour ».
+    /// `stamp` : la date déjà écrite (heure sautée dite telle quelle), sinon celle de `at`.
+    static func line(at: Date, kinds: Set<ReminderKind>, repeating: ReminderRepeat? = nil, stamp: String? = nil) -> String {
+        let names = ReminderKind.allCases.filter { kinds.contains($0) }.map(\.rawValue) + (repeating?.pieces ?? [])
+        return "rappel \(stamp ?? formatter().string(from: at)) : \(names.joined(separator: ", "))"
     }
 
     /// Ajoute un rappel en fin de texte, sur sa propre ligne.
-    static func withReminder(_ content: String, at: Date, kinds: Set<ReminderKind>) -> String {
+    static func withReminder(_ content: String, at: Date, kinds: Set<ReminderKind>, repeating: ReminderRepeat? = nil) -> String {
         let separator = content.isEmpty || content.hasSuffix("\n") ? "" : "\n"
-        return content + separator + line(at: at, kinds: kinds)
+        return content + separator + line(at: at, kinds: kinds, repeating: repeating)
+    }
+
+    /// Bouton « Arrêter » d'un rappel répété : la ligne de cette ancre perd sa
+    /// répétition et sa date de fin, le reste est gardé tel qu'écrit. Écrit
+    /// dans la note, l'arrêt se synchronise sur tous les appareils. Nil : pas
+    /// de ligne répétée de cette ancre (déjà arrêtée, ailleurs peut-être).
+    static func withoutRepeat(_ content: String, stamp: String) -> String? {
+        var lines = content.components(separatedBy: "\n")
+        for (index, raw) in lines.enumerated() {
+            let range = NSRange(raw.startIndex..., in: raw)
+            guard let match = line.firstMatch(in: raw, range: range),
+                  let stampRange = Range(match.range(at: 1), in: raw), raw[stampRange] == stamp,
+                  let kindsRange = Range(match.range(at: 2), in: raw) else { continue }
+            let pieces = raw[kindsRange].split(separator: ",").map(String.init)
+            let kept = pieces.filter { ReminderRepeat.parseRule($0) == nil && ReminderRepeat.parseUntil($0) == nil }
+            guard kept.count != pieces.count else { continue }
+            // Seule la première ligne répétée de cette ancre ; la fin de ligne
+            // (espaces, « \r » d'un texte Windows) est gardée telle quelle.
+            lines[index] = raw[..<kindsRange.lowerBound] + kept.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ")
+                + raw[kindsRange.upperBound...]
+            return lines.joined(separator: "\n")
+        }
+        return nil
     }
 
     /// « 2026-11-10 18:00 » → instant local. Nil pour une date ou une heure
@@ -80,6 +120,16 @@ enum Reminders {
               let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
               let days = calendar.range(of: .day, in: .month, for: first), days.contains(day) else { return nil }
         return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))
+    }
+
+    /// Le calendrier des rappels : grégorien, dans le fuseau de `base` (le
+    /// calendrier du système peut être bouddhiste ou japonais ; les dates des
+    /// lignes et leurs répétitions sont grégoriennes).
+    static func gregorian(like base: Calendar = .current) -> Calendar {
+        guard base.identifier != .gregorian else { return base }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = base.timeZone
+        return calendar
     }
 
     /// Formatteur strict, heure locale : « 2026-11-10 18:00 » ↔ Date.

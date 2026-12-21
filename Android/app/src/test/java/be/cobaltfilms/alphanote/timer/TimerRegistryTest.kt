@@ -263,4 +263,85 @@ class TimerRegistryTest {
         assertEquals("10:00", session.displayTime)
         assertEquals(0f, session.progress, 0f)
     }
+
+    // ---- Alarme répétée (21 décembre 2026) ----
+
+    /** « alarm 07:00 chaque jour » : armée d'après le texte, sans qu'on la touche ; la répétition retirée la désarme. */
+    @Test
+    fun repeatingAlarmIsArmedFromTheTextAndDisarmedWhenTheRepeatGoes() {
+        registry.applyRepeats(mapOf("wake" to "timer: Réveil\nalarm 07:00 chaque lundi et jeudi", "plain" to "timer\nalarm 07:00"))
+        val session = registry.liveSession("wake")!!
+        assertEquals(TimerSession.State.RUNNING, session.state)
+        assertEquals(setOf(1, 4), session.repeatDays)
+        assertEquals(7 * 3600, session.alarmTime)
+        assertNull("une alarme simple n'est pas armée d'elle-même", registry.liveSession("plain"))
+        // Enregistré avec ses jours, relu tel quel.
+        assertEquals(setOf(1, 4), registry.stored()["wake"]?.repeatDays)
+        // Inchangé : rien ne bouge (une sonnerie en cours continuerait).
+        val start = session.snapshot.value.runStartMillis
+        registry.applyRepeats(mapOf("wake" to "timer: Réveil\nalarm 07:00 chaque lundi et jeudi"))
+        assertEquals(start, session.snapshot.value.runStartMillis)
+        // La répétition retirée (ici ou sur un autre appareil) : désarmée.
+        registry.applyRepeats(mapOf("wake" to "timer: Réveil\nalarm 07:00"))
+        assertEquals(TimerSession.State.STOPPED, session.state)
+        assertNull(session.repeatDays)
+    }
+
+    /** Un état enregistré par 0.7.0 (sans « repeatDays ») se relit : alarme simple. */
+    @Test
+    fun oldSnapshotsReadWithoutRepeat() {
+        store("old" to running("ALARM", 3600.0, 0))
+        assertNull(registry.stored()["old"]?.repeatDays)
+    }
+
+    /** Passée app fermée : dite une fois (la dernière occurrence), et réarmée pour la suivante. */
+    @Test
+    fun missedRepeatingAlarmIsSaidOnceAndRearmed() {
+        store("wake" to running("ALARM", 60.0, 3 * 24 * 3600 * 1000L).put("repeatDays", org.json.JSONArray(listOf(1, 2, 3, 4, 5, 6, 7))))
+        val missed = registry.restoreAll(setOf("wake"))
+        assertEquals(listOf("wake"), missed.map { it.noteUUID })
+        val session = registry.liveSession("wake")!!
+        assertEquals(TimerSession.State.RUNNING, session.state)
+        assertTrue(session.remaining in 1.0..(24 * 3600.0 + 3600))
+        assertEquals("RUNNING", storedState("wake"))
+        assertTrue("une fois", registry.restoreAll(setOf("wake")).isEmpty())
+    }
+
+    /** Sonnée sans session vivante (app fermée) : réarmée, pas terminée. */
+    @Test
+    fun firedRepeatingAlarmWithoutSessionIsRearmed() {
+        store("wake" to running("ALARM", 60.0, 61_000).put("repeatDays", org.json.JSONArray(listOf(1, 2, 3, 4, 5, 6, 7))))
+        registry.recordFired("wake")
+        assertEquals("RUNNING", storedState("wake"))
+        val session = registry.rearmFired("wake")!!
+        assertEquals(TimerSession.State.RUNNING, session.state)
+        assertTrue(session.remaining > 3600)
+        // Une alarme simple, elle, est enregistrée terminée.
+        store("plain" to running("ALARM", 60.0, 61_000))
+        registry.recordFired("plain")
+        assertEquals("FINISHED", storedState("plain"))
+        assertNull(registry.rearmFired("plain"))
+    }
+
+    /** Les boutons de la notification d'alarme. */
+    @Test
+    fun alarmNotificationActions() {
+        assertEquals(listOf("Arrêter"), TimerAlarms.actions(false))
+        assertEquals(listOf("Arrêter", "Arrêter la répétition"), TimerAlarms.actions(true))
+    }
+
+    /** Désarmée à la main sur cet appareil : la répétition ne la réarme pas tant que sa ligne ne change pas. */
+    @Test
+    fun repeatingAlarmDisarmedByHandStaysDisarmedUntilItsLineChanges() {
+        registry.applyRepeats(mapOf("wake" to "timer\nalarm 07:00 chaque jour"))
+        val session = registry.liveSession("wake")!!
+        session.toggle()
+        assertEquals(TimerSession.State.STOPPED, session.state)
+        registry.applyRepeats(mapOf("wake" to "timer\nalarm 07:00 chaque jour"))
+        assertEquals(TimerSession.State.STOPPED, session.state)
+        // Ligne changée (ici ou ailleurs) : armée de nouveau.
+        registry.applyRepeats(mapOf("wake" to "timer\nalarm 07:30 chaque jour"))
+        assertEquals(TimerSession.State.RUNNING, session.state)
+        assertEquals(7 * 3600 + 1800, session.alarmTime)
+    }
 }

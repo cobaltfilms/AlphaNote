@@ -39,6 +39,8 @@ final class NoteStore: ObservableObject {
     @Published var isAIProcessing = false
     @Published var lastRoute: ModeDecision?
     @Published var aiStatusMessage: String?
+    /// La barre ⌘K demande l'heure d'un rappel (décision 8) : ses choix.
+    @Published var reminderChoice: AIStore.ReminderChoice?
     @Published var semanticSearchResults: [SemanticSearchHit] = []
 
     @Published var toast: Toast?
@@ -94,6 +96,7 @@ final class NoteStore: ObservableObject {
     func loadNotes() {
         migrateLegacyArchiveIDsIfNeeded()
         reloadKeepingOpenNote()
+        dismissReminderChoiceIfOriginGone()
         reconcileTimers()
         let snapshot = notes + archivedNotes
         Task.detached(priority: .utility) {
@@ -119,6 +122,7 @@ final class NoteStore: ObservableObject {
         // minuteurs en marche seraient arrêtés et oubliés. Ils sont gardés.
         let missed = TimerRegistry.shared.restoreAll(liveTimerNotes: live,
                                                      keepingOthers: !DatabaseManager.shared.isChosenDatabaseOpen)
+        reconcileRepeatingAlarms()
         #if os(macOS)
         guard let first = missed.first else { return }
         let formatter = DateFormatter()
@@ -132,6 +136,75 @@ final class NoteStore: ObservableObject {
         showToast("\(what)\(name)\(others) \(ended) à \(formatter.string(from: first.end)) pendant qu'AlphaNote était fermée.",
                   symbol: "bell.badge", duration: 12)
         #endif
+    }
+
+    /// Alarmes répétées (« alarm 07:00 chaque jour ») : armées d'après le
+    /// texte sur chaque appareil, sans attendre qu'on touche « Armer » ici ;
+    /// la répétition retirée (ici ou ailleurs), l'alarme qu'elle armait est
+    /// désarmée. Une note du coffre n'en a jamais (texte chiffré).
+    private func reconcileRepeatingAlarms() {
+        for note in notes where note.keyword == NoteMode.timer.rawValue && !note.isVault {
+            if let days = Self.alarmRepeatDays(content: note.content) {
+                let clock = Self.timerParameters(content: note.content).seconds
+                TimerRegistry.shared.ensureRepeating(noteUUID: note.uuid, alarmTime: clock, days: days)
+            } else {
+                TimerRegistry.shared.dropRepeat(noteUUID: note.uuid)
+            }
+        }
+    }
+
+    // MARK: Arrêter une répétition
+
+    /// Les boutons « Arrêter » des notifications (rappel répété, alarme
+    /// répétée) passent par cette liste : la note est réécrite, la synchro
+    /// porte l'arrêt aux autres appareils. À appeler une fois, par la liste.
+    func handleStopRequests() {
+        ReminderScheduler.shared.onStopRepeat = { [weak self] uuid, anchor in
+            if anchor == ReminderScheduler.alarmAnchor { self?.stopAlarmRepeat(noteUUID: uuid) } else { self?.stopRepeat(noteUUID: uuid, anchor: anchor) }
+        }
+    }
+
+    /// « Arrêter » sur un rappel répété : sa ligne perd la répétition et la date de fin.
+    @discardableResult
+    func stopRepeat(noteUUID: String, anchor: String) -> Bool {
+        flushPendingSaves()
+        guard let note = (notes + archivedNotes).first(where: { $0.uuid == noteUUID }), !note.isVault else {
+            showToast("Note introuvable (supprimée ou dans le coffre) : rien à arrêter.", symbol: "bell.slash")
+            return false
+        }
+        guard let content = Reminders.withoutRepeat(note.content, stamp: anchor) else {
+            showToast("Cette répétition est déjà arrêtée.", symbol: "bell.slash")
+            return false
+        }
+        var updated = note
+        updated.content = content
+        // Écrite comme une modification de la barre : la note ouverte se met à
+        // jour (le texte affiché ne peut pas réécrire la répétition), la synchro
+        // et les rappels suivent (`updateNote` reprogramme la note, une fois).
+        updateNote(updated)
+        showToast("Répétition arrêtée : le rappel ne reviendra plus.", symbol: "bell.slash")
+        return true
+    }
+
+    /// « Arrêter la répétition » d'une alarme répétée : la ligne garde son
+    /// heure, l'alarme armée par la répétition est désarmée.
+    @discardableResult
+    func stopAlarmRepeat(noteUUID: String) -> Bool {
+        flushPendingSaves()
+        guard let note = notes.first(where: { $0.uuid == noteUUID }), !note.isVault else {
+            showToast("Note introuvable (supprimée, archivée ou dans le coffre) : rien à arrêter.", symbol: "alarm")
+            return false
+        }
+        guard let content = Self.withoutAlarmRepeat(note.content) else {
+            showToast("Cette répétition est déjà arrêtée.", symbol: "alarm")
+            return false
+        }
+        var updated = note
+        updated.content = content
+        updateNote(updated)
+        TimerRegistry.shared.dropRepeat(noteUUID: noteUUID)
+        showToast("Répétition de l'alarme arrêtée.", symbol: "alarm")
+        return true
     }
 
     /// La note quitte le mode minuteur : son minuteur s'arrête, et c'est dit
@@ -584,6 +657,8 @@ final class NoteStore: ObservableObject {
                 updateNote(note)
             } else {
                 Note.update(note)
+                // Archivée : ses rappels répétés ne sonnent plus.
+                ReminderScheduler.shared.sync(note: note)
             }
         }
         SyncEngine.shared.notifyLocalChange()
@@ -786,6 +861,8 @@ final class NoteStore: ObservableObject {
         updated.archived = false
         updateNote(updated)
         reloadNotes(selecting: note.id)
+        // Désarchivée : ses rappels répétés (updateNote) et son alarme répétée reprennent.
+        reconcileRepeatingAlarms()
     }
 
     func duplicateNote(_ note: Note) {
@@ -975,7 +1052,7 @@ final class NoteStore: ObservableObject {
     /// Le message de la demande, avec « Annuler » (et « Appliquer : … » pour
     /// une suggestion) pendant 10 s au moins quand une note a été écrite.
     private func showRouteToast(_ result: AIStore.RouteResult) {
-        guard result != .cancelled, let message = aiStatusMessage else { return }
+        guard result != .cancelled, result != .asking, let message = aiStatusMessage else { return }
         let failed = result == .unchanged || lastRoute?.echec != nil
         let actions = result == .applied ? Self.toastActions(for: aiStore.lastAction) : []
         var duration = Self.toastDuration(for: message, failure: failed)
@@ -1018,8 +1095,33 @@ final class NoteStore: ObservableObject {
 
     var canUndoBarAction: Bool { aiStore.lastAction != nil }
 
+    /// Un choix de la question « à quelle heure ? » : le rappel est créé
+    /// (« Annuler » pendant 10 s). `.applied` : la barre se ferme.
+    @discardableResult
+    func chooseReminderTime(_ date: Date, expected: UUID? = nil) async -> AIStore.RouteResult {
+        flushPendingSaves()
+        aiStatusMessage = nil
+        let result = await aiStore.chooseReminderTime(date, expected: expected)
+        showRouteToast(result)
+        return result
+    }
+
+    /// Notes rechargées (synchro, autre base) : une question dont la note
+    /// d'origine n'est plus là, ou est passée au coffre, disparaît.
+    func dismissReminderChoiceIfOriginGone() {
+        guard let choice = reminderChoice else { return }
+        let origin = (notes + archivedNotes).first { $0.id == choice.originNoteID }
+        if origin == nil || origin?.uuid != choice.originUUID || origin?.isVault == true { reminderChoice = nil }
+    }
+
+    /// Échap ou ✕ devant la question : rien n'est créé, le brouillon reste.
+    func dismissReminderChoice() {
+        aiStore.dismissReminderChoice()
+    }
+
     /// Échap ou ✕ pendant une demande : elle n'écrira rien.
     func cancelRouting() {
+        reminderChoice = nil
         guard isAIProcessing else { return }
         aiStore.cancelPendingRoute()
         showToast("Demande annulée : rien n'est écrit.", symbol: "xmark.circle")
@@ -1076,6 +1178,79 @@ final class NoteStore: ObservableObject {
             return (mode, TimerSession.normalizedClock(seconds.map { Int($0) } ?? 7 * 3600))
         }
         return (mode, seconds.map { Int($0) } ?? 600)
+    }
+
+    // MARK: Alarme répétée (21 décembre 2026)
+
+    /// La ligne qui répète une alarme, sous la ligne de réglage :
+    /// « répéter : chaque jour », « répéter : chaque lundi et jeudi ».
+    /// Sur sa propre ligne, une version 0.7.0 qui réécrit la ligne de réglage
+    /// (« alarm 07:15 ») ne peut pas l'effacer.
+    static let alarmRepeatPattern = #"^\s*r[ée]p[ée]ter\s*:\s*(.+?)\s*$"#
+
+    /// La ligne « répéter : … » (son indice et sa répétition).
+    private static func alarmRepeatLine(_ lines: [String]) -> (index: Int, rule: String)? {
+        guard let regex = try? NSRegularExpression(pattern: alarmRepeatPattern, options: [.caseInsensitive]) else { return nil }
+        for (index, line) in lines.enumerated() {
+            if let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let range = Range(match.range(at: 1), in: line) {
+                return (index, String(line[range]))
+            }
+        }
+        return nil
+    }
+
+    private static func alarmDays(_ rule: String) -> Set<Int>? {
+        switch ReminderRepeat.parseRule(rule) {
+        case .days(1)?: return Set(1...7)
+        case let .weekly(days)? where !days.isEmpty: return days
+        default: return nil
+        }
+    }
+
+    /// Les jours ISO où sonne l'alarme d'une note minuteur (les sept pour
+    /// « chaque jour »), ou nil pour une alarme simple. Seuls « chaque jour »
+    /// et des jours de la semaine comptent. Lu sur la ligne « répéter : … », ou
+    /// dans l'ancienne forme écrite un temps sur la ligne de réglage
+    /// (« alarm 07:00 chaque jour »). L'heure est lue par `timerParameters`
+    /// comme avant : la version 0.7.0 y lit une alarme ordinaire.
+    static func alarmRepeatDays(content: String) -> Set<Int>? {
+        guard alarmSettingSplit(content) != nil else { return nil }
+        let lines = content.components(separatedBy: "\n")
+        if let line = alarmRepeatLine(lines) { return alarmDays(line.rule) }
+        return alarmSettingSplit(content).flatMap { alarmDays($0.1) }
+    }
+
+    /// « alarm 07:00 » + « répéter : chaque jour » : le texte écrit par l'app.
+    static func repeatingAlarmContent(clock: Int, days: Set<Int>) -> String {
+        let rule = days.count == 7 ? ReminderRepeat(rule: .days(1)) : ReminderRepeat(rule: .weekly(days))
+        return "timer\nalarm \(TimerSession.clock(clock))\nrépéter : \(rule.text)"
+    }
+
+    /// « Arrêter la répétition » : la ligne « répéter » part (ou, ancienne
+    /// forme, les jours de la ligne de réglage) ; l'heure reste. Nil : pas
+    /// d'alarme répétée dans la note.
+    static func withoutAlarmRepeat(_ content: String) -> String? {
+        guard alarmRepeatDays(content: content) != nil else { return nil }
+        var lines = content.components(separatedBy: "\n")
+        if let line = alarmRepeatLine(lines) {
+            lines.remove(at: line.index)
+            return lines.joined(separator: "\n")
+        }
+        guard let (head, _) = alarmSettingSplit(content),
+              let index = lines.firstIndex(where: { timerSettingWord(of: $0) != nil }) else { return nil }
+        lines[index] = head
+        return lines.joined(separator: "\n")
+    }
+
+    /// La ligne de réglage d'une alarme coupée après l'heure : (« alarm 07:00 », « chaque jour »).
+    private static func alarmSettingSplit(_ content: String) -> (String, String)? {
+        guard let line = content.components(separatedBy: "\n").first(where: { timerSettingWord(of: $0) != nil }),
+              timerSettingWord(of: line).flatMap({ TimerSession.Mode(keyword: $0) }) == .alarm,
+              let regex = try? NSRegularExpression(pattern: #"(\d+):(\d{1,2})|(?<!\d)(\d{1,2})\s*h\s*(\d{1,2})?(?!\d)"#),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let clock = Range(match.range, in: line) else { return nil }
+        return (String(line[..<clock.upperBound]), String(line[clock.upperBound...]))
     }
 
     private static let timerModeWords = ["countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono"]
@@ -1141,7 +1316,10 @@ final class NoteStore: ObservableObject {
         var lines = content.components(separatedBy: "\n")
         let line = timerLine(mode: mode, seconds: seconds)
         if let index = lines.firstIndex(where: { timerSettingWord(of: $0) != nil }) {
-            lines[index] = line
+            // Alarme répétée : l'heure change, la répétition reste.
+            let repeatWords = mode == .alarm && alarmRepeatDays(content: content) != nil
+                ? alarmSettingSplit(content).map { $0.1 } ?? "" : ""
+            lines[index] = line + repeatWords
         } else {
             let headerIndex = lines.first.map { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("timer") } == true ? 1 : 0
             lines.insert(line, at: min(headerIndex, lines.count))

@@ -71,6 +71,7 @@ targets:
           - Sync/SyncEngine.swift
           - Sync/SyncModels.swift
           - UI/NoteViews/TimerNoteView.swift
+          - UI/ReminderChoiceView.swift
           - UI/NoteViews/NoteTitleField.swift
           - UI/NoteViews/VoiceNoteViews.swift
           - UI/Theme/AlphaNoteTheme.swift
@@ -185,6 +186,9 @@ targets:
           - TimerRequestTests.swift
           - RemindersTests.swift
           - ReminderRequestTests.swift
+          - ReminderBarTests.swift
+          - ReminderRepeatTests.swift
+          - RepeatBarTests.swift
           - MathVectorTests.swift
           - CommandRequestTests.swift
           - CommandRuleVectorTests.swift

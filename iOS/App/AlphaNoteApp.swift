@@ -99,6 +99,7 @@ struct AlphaNoteApp: App {
             }
             .onAppear {
                 store.loadNotes()
+                store.handleStopRequests()
                 SyncEngine.shared.start()
                 SharedInbox.importPending(into: store)
             }

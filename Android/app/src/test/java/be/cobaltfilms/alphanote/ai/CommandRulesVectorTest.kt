@@ -68,7 +68,9 @@ class CommandRulesVectorTest {
             assertEquals(question, CommandRule.MATH, CommandRule.match(question))
         }
         assertEquals(CommandRule.LIST, CommandRule.match("pain, lait, beurre"))
-        for (question in listOf("dîner chez Anne à 20h", "dans 20 minutes sortir le linge", "Anne arrive le 24/12", "rdv 12-14 mars",
+        // Lot B : la durée en tête de phrase est un rappel avec les mots.
+        assertEquals(CommandRule.REMINDER, CommandRule.match("dans 20 minutes sortir le linge"))
+        for (question in listOf("dîner chez Anne à 20h", "sortir le linge dans 20 minutes", "Anne arrive le 24/12", "rdv 12-14 mars",
             "écran 1920x1080", "Anne, Marc, Léa viennent samedi", "pommes, une grosse pastèque bien mûre, poires", "marmiton.org/recettes/crepes", "notes.md")) {
             assertEquals(question, null, CommandRule.match(question))
         }

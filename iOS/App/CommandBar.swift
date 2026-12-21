@@ -35,6 +35,13 @@ struct CommandBar: View {
                 .transition(.opacity)
             }
 
+            // L'heure du rappel manque : la barre demande (décision 8).
+            if let choice = store.reminderChoice {
+                ReminderChoiceView(choice: choice, onChoose: { choose($0, for: choice) },
+                                   onDismiss: { store.dismissReminderChoice() })
+                    .transition(.opacity)
+            }
+
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(Palette.accentColor)
@@ -66,6 +73,15 @@ struct CommandBar: View {
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Palette.lineColor))
         }
         .animation(.easeInOut(duration: 0.15), value: speech.isListening)
+        .animation(.easeInOut(duration: 0.15), value: store.reminderChoice?.id)
+        // Le brouillon change : la question ne vaut plus pour lui.
+        .onChange(of: query) { _, draft in
+            if let choice = store.reminderChoice, draft.trimmingCharacters(in: .whitespacesAndNewlines) != choice.question {
+                store.dismissReminderChoice()
+            }
+        }
+        // La barre disparaît (note fermée) : rien n'est créé.
+        .onDisappear { store.dismissReminderChoice() }
         // Texte partiel affiché pendant la dictée ; envoi quand elle s'arrête.
         .onChange(of: speech.transcript) { _, newValue in
             if !newValue.isEmpty, !dictationCancelled { query = newValue }
@@ -143,6 +159,14 @@ struct CommandBar: View {
             let result = await store.routeQuestion(question)
             guard !Task.isCancelled else { return }
             routeTask = nil
+            if result == .applied { query = "" }
+        }
+    }
+
+    /// Un choix de la question : le rappel est créé (« Annuler » 10 s), le champ se vide.
+    private func choose(_ date: Date, for choice: AIStore.ReminderChoice) {
+        Task {
+            let result = await store.chooseReminderTime(date, expected: choice.id)
             if result == .applied { query = "" }
         }
     }

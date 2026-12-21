@@ -320,4 +320,70 @@ class CommandBarTest {
         recorder.created(Note(id = 9, content = "vault: x\ny", keyword = "vault"))
         assertNull(recorder.build(1, "q", inbox = false))
     }
+
+    // ---- Heure du rappel demandée (décision 8, lot B) ----
+
+    /** L'heure manque : la règle reconnaît le rappel, mais rien n'est écrit avant le choix. */
+    @Test
+    fun missingTimeAsksAndWritesNothing() = runBlocking {
+        val memory = Memory()
+        val session = CommandBarSession(memory)
+        val choices = ReminderChoiceState()
+        val question = "rappelle-moi d'appeler Marc demain"
+        val plan = CommandBarPlanner.plan(question, now, server = null) { null }
+        assertTrue(plan is BarPlan.Rule && plan.rule == CommandRule.REMINDER)
+        val ask = be.cobaltfilms.alphanote.domain.ReminderRequest.parse(question, now)
+        assertTrue("$ask", ask is be.cobaltfilms.alphanote.domain.ReminderRequest.Ask)
+        val outcome = session.perform(null, question, inbox = false) {
+            choices.ask(question, null, (ask as be.cobaltfilms.alphanote.domain.ReminderRequest.Ask).question)
+            BarOutcome.ASKING
+        }
+        assertEquals(BarOutcome.ASKING, outcome)
+        assertNull(session.lastAction)
+        assertTrue(memory.notes.isEmpty())
+        assertEquals("Appeler Marc", choices.choice.value?.ask?.text)
+    }
+
+    /** Un choix crée le rappel, relevé comme une action : « Annuler » supprime la note créée. */
+    @Test
+    fun chosenTimeIsAnUndoableAction() = runBlocking {
+        val memory = Memory()
+        val session = CommandBarSession(memory)
+        val choices = ReminderChoiceState()
+        val ask = (be.cobaltfilms.alphanote.domain.ReminderRequest.parse("rappel demain : pain", now) as be.cobaltfilms.alphanote.domain.ReminderRequest.Ask).question
+        val pending = choices.ask("rappel demain : pain", null, ask)
+        val taken = choices.take(pending.id)
+        assertNotNull(taken)
+        // Une seule fois : un second toucher ne crée pas un second rappel.
+        assertNull(choices.take(pending.id))
+        assertNull(choices.choice.value)
+        val at = ask.options[1]
+        assertNull(ReminderChoiceState.refusal(at, now))
+        val outcome = session.perform(taken!!.originNoteId, taken.question, inbox = false) {
+            val content = be.cobaltfilms.alphanote.ui.screens.NoteViewModel.reminderContent(
+                be.cobaltfilms.alphanote.domain.ReminderRequest.Reminder(at, taken.ask.text))
+            session.recorder?.created(memory.create(content))
+            BarOutcome("Rappel programmé.", wrote = true)
+        }
+        assertEquals(true, outcome?.wrote)
+        assertEquals(1, memory.notes.size)
+        assertTrue(memory.notes.values.single().content.endsWith(": notification, sonnerie, vibration"))
+        assertTrue(session.undo(session.lastAction!!.id).first)
+        assertTrue(memory.notes.isEmpty())
+    }
+
+    /** Échap, ✕, un brouillon modifié ou une autre question : rien n'est créé. */
+    @Test
+    fun dismissedOrStaleChoiceCreatesNothing() {
+        val choices = ReminderChoiceState()
+        val ask = (be.cobaltfilms.alphanote.domain.ReminderRequest.parse("rappel demain : pain", now) as be.cobaltfilms.alphanote.domain.ReminderRequest.Ask).question
+        val first = choices.ask("rappel demain : pain", 1L, ask)
+        choices.dismiss()
+        assertNull(choices.take(first.id))
+        val second = choices.ask("rappel demain : pain", 1L, ask)
+        val third = choices.ask("rappel demain : pain", 1L, ask)
+        assertNull(choices.take(second.id))
+        assertNotNull(choices.take(third.id))
+        assertEquals(ReminderChoiceState.PAST, ReminderChoiceState.refusal(now.minusMinutes(1), now))
+    }
 }

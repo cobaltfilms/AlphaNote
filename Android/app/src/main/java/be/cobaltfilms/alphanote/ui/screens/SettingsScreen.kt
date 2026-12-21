@@ -209,6 +209,19 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 Text("Jouée en boucle sur le canal alarme à la fin d'un minuteur. Toucher un choix le fait entendre.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
 
+            if (page == "minuteur") SettingsCard("Rappels") {
+                // Décision 7 : désactivé par défaut ; lu à l'heure du rappel (ReminderScheduler.show).
+                var showWords by remember { mutableStateOf(be.cobaltfilms.alphanote.reminders.ReminderScheduler.showsWordsOnLockScreen(context)) }
+                SwitchSetting(
+                    "Afficher le texte des rappels sur l'écran verrouillé",
+                    "Désactivé : la notification montre seulement « Rappel AlphaNote » et l'heure, partout, même téléphone déverrouillé (minuteurs et alarmes : sans le titre de la note).",
+                    showWords
+                ) { show ->
+                    showWords = show
+                    be.cobaltfilms.alphanote.reminders.ReminderScheduler.setShowsWordsOnLockScreen(context, show)
+                }
+            }
+
             if (page == "synchro") SettingsCard("Mac sur le Wi-Fi") {
                 SwitchSetting("Synchroniser avec mon Mac", "Sur le même Wi-Fi, les notes passent directement, sans Nextcloud. Côté Mac : Réglages › Synchronisation › Réseau local.", lanEnabled, viewModel::setLanEnabled)
                 if (lanEnabled) {
@@ -520,7 +533,7 @@ private data class SettingsPage(val id: String, val title: String, val subtitle:
 private val SETTINGS_PAGES = listOf(
     SettingsPage("apparence", "Apparence", "Thème, couleurs, taille du texte", Icons.Default.Palette),
     SettingsPage("notes", "Notes", "Listes, notes vides, suppression", Icons.Default.Description),
-    SettingsPage("minuteur", "Minuteur", "Sonnerie", Icons.Default.Timer),
+    SettingsPage("minuteur", "Minuteur et rappels", "Sonnerie, écran verrouillé", Icons.Default.Timer),
     SettingsPage("synchro", "Synchronisation", "Mac sur le Wi-Fi, Nextcloud", Icons.Default.Sync),
     SettingsPage("coffre", "Coffre", "Notes sécurisées", Icons.Default.Lock),
     SettingsPage("ia", "Intelligence artificielle", "Modèle local, serveur JEV", Icons.Default.AutoAwesome),

@@ -207,7 +207,7 @@ fun TimerNoteView(
                     TimerSession.State.STOPPED -> "Démarrer"
                 })
             }
-            OutlinedButton(onClick = { session.reset() }) { Text("Réinitialiser", color = palette.secondary) }
+            OutlinedButton(onClick = { session.disarm() }) { Text("Réinitialiser", color = palette.secondary) }
         }
 
         if (isAlarm) {

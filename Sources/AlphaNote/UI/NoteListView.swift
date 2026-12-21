@@ -59,6 +59,7 @@ struct NoteListView: View {
             .animation(.easeInOut(duration: 0.2), value: store.toast)
             .onAppear {
                 store.loadNotes()
+                store.handleStopRequests()
                 // Micro arrêté seul (appel, micro débranché) : on garde ce qui a été capté.
                 voiceRecorder.onInterrupted = { finishVoiceNote(interrupted: true) }
                 // Après la mise à jour du protocole Wi-Fi : les anciens appairages
@@ -69,7 +70,17 @@ struct NoteListView: View {
             }
             .modifier(NotificationHandlers(view: self))
             // La barre de lecture suit la note affichée : une autre note, plus de lecture.
-            .onChange(of: store.currentNote?.uuid) { _, _ in voicePlayer.stop() }
+            .onChange(of: store.currentNote?.uuid) { _, _ in
+                voicePlayer.stop()
+                // Une autre note : la question d'un rappel ne vaut plus.
+                store.dismissReminderChoice()
+            }
+            // « Appliquer : … » qui demande l'heure : la barre s'ouvre sur la question.
+            .onChange(of: store.reminderChoice?.id) { _, id in
+                guard id != nil, let choice = store.reminderChoice, !isCommandVisible else { return }
+                commandDraft = choice.question
+                isCommandVisible = true
+            }
             .onChange(of: speechRecognizer.transcript) { _, newValue in
                 if !newValue.isEmpty, !dictationCancelled { commandDraft = newValue }
             }
@@ -181,10 +192,18 @@ struct NoteListView: View {
             }
 
             if isCommandVisible {
-                commandField
-                    .padding(.top, 44)
-                    .padding(.horizontal, 16)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(spacing: 8) {
+                    commandField
+                    // L'heure du rappel manque : la barre demande (décision 8).
+                    if let choice = store.reminderChoice {
+                        ReminderChoiceView(choice: choice, onChoose: { chooseReminderTime($0, for: choice) },
+                                           onDismiss: { store.dismissReminderChoice() })
+                            .transition(.opacity)
+                    }
+                }
+                .padding(.top, 44)
+                .padding(.horizontal, 16)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             toastView
@@ -527,7 +546,8 @@ struct NoteListView: View {
     private func timerView(for note: Note) -> TimerNoteView {
         let parameters = store.timerParameters(for: note)
         let session = TimerRegistry.shared.session(for: note.uuid, defaultMode: parameters.mode, defaultSeconds: parameters.seconds)
-        return TimerNoteView(session: session, noteSetting: parameters) { mode, seconds in
+        return TimerNoteView(session: session, noteSetting: parameters,
+                             noteRepeatDays: note.isVault ? nil : NoteStore.alarmRepeatDays(content: note.content)) { mode, seconds in
             store.updateTimerLine(noteID: note.id, mode: mode, seconds: seconds)
         }
     }
@@ -572,7 +592,15 @@ struct NoteListView: View {
                 .font(.system(size: 13))
                 .focused($isCommandFocused)
                 .onSubmit(submitCommand)
-                .onExitCommand { closeCommandField() }
+                // Échap devant la question d'un rappel : la question seule
+                // disparaît, rien n'est créé, le brouillon reste.
+                .onExitCommand { if store.reminderChoice != nil { store.dismissReminderChoice() } else { closeCommandField() } }
+                // Le brouillon change : la question ne vaut plus pour lui.
+                .onChange(of: commandDraft) { _, draft in
+                    if let choice = store.reminderChoice, draft.trimmingCharacters(in: .whitespacesAndNewlines) != choice.question {
+                        store.dismissReminderChoice()
+                    }
+                }
 
             if !commandDraft.trimmingCharacters(in: .whitespaces).isEmpty {
                 Text(rule == nil ? "BOÎTE ?" : "\(preview.label) ?")
@@ -648,6 +676,17 @@ struct NoteListView: View {
         }
     }
 
+    /// Un choix de la question : le rappel est créé (« Annuler » 10 s), la barre se ferme.
+    private func chooseReminderTime(_ date: Date, for choice: AIStore.ReminderChoice) {
+        Task {
+            let result = await store.chooseReminderTime(date, expected: choice.id)
+            if result == .applied {
+                commandDraft = ""
+                closeCommandField()
+            }
+        }
+    }
+
     /// Échap ou ✕ pendant l'attente : la demande n'écrira rien.
     private func cancelRouting() {
         guard isRouting else { return }
@@ -686,6 +725,7 @@ struct NoteListView: View {
     private func closeCommandField() {
         abandonDictation()
         cancelRouting()
+        store.dismissReminderChoice()
         isCommandVisible = false
         refocusEditor()
     }
@@ -1066,6 +1106,7 @@ struct NoteListView: View {
     fileprivate func toggleSidebar() {
         if isSidebarVisible { closeSidebar() } else {
             isCommandVisible = false
+            store.dismissReminderChoice()
             isSidebarVisible = true
             DispatchQueue.main.async { isSearchFocused = true }
         }
@@ -1081,11 +1122,14 @@ struct NoteListView: View {
     fileprivate func closeOverlays() {
         abandonDictation()
         cancelRouting()
+        store.dismissReminderChoice()
         isCommandVisible = false
     }
 
     fileprivate func handleEscape() {
-        if isCommandVisible {
+        if isCommandVisible, store.reminderChoice != nil {
+            store.dismissReminderChoice()
+        } else if isCommandVisible {
             closeCommandField()
         } else {
             NotificationCenter.default.post(name: .alphaNoteHideWindow, object: nil)

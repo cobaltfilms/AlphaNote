@@ -1,5 +1,5 @@
 {
-  "comment": "Lignes de rappel d'une note (« rappel AAAA-MM-JJ HH:MM : natures »). Lu par RemindersTests.swift (Mac, iOS) et RemindersTest.kt (Android) : une ligne est lue de la même façon partout, puisqu'elle se synchronise telle quelle. 'fires' : l'instant où le rappel sonne, dans le fuseau 'zone' ; 'kinds' : les natures, dans l'ordre fixe ; 'none' : ligne ignorée (date ou heure qui n'existe pas, forme ou nature inconnue). Une heure sautée au passage à l'heure d'été sonne décalée d'autant (02:30 → 03:30) ; une heure vécue deux fois sonne la première fois.",
+  "comment": "Lignes de rappel d'une note (« rappel AAAA-MM-JJ HH:MM : natures »). Lu par RemindersTests.swift (Mac, iOS) et RemindersTest.kt (Android) : une ligne est lue de la même façon partout, puisqu'elle se synchronise telle quelle. 'fires' : l'instant où le rappel sonne, dans le fuseau 'zone' ; 'kinds' : les natures, dans l'ordre fixe ; 'none' : ligne ignorée (date ou heure qui n'existe pas, forme ou nature inconnue). Une heure sautée au passage à l'heure d'été sonne décalée d'autant (02:30 → 03:30) ; une heure vécue deux fois sonne la première fois. Rappels répétés (format A de docs/RAPPELS-REPETES.md, validé le 21 décembre 2026) : la répétition est un morceau de plus après les natures, sans virgule, et 'repeat' la donne sous sa forme écrite (minuscules, espaces simples : chaque jour, tous les N jours, chaque semaine, chaque lundi et jeudi, chaque mois, chaque année, toutes les heures, toutes les N heures, toutes les N minutes avec N ≥ 15) ; 'until' : la date de fin facultative (« jusqu'au AAAA-MM-JJ »). Une répétition illisible (« toutes les 10 minutes », « ; chaque jour ») est jetée comme une nature inconnue : la ligne reste un rappel simple, comme le lit la version 0.7.0. 'fires' reste la première occurrence ; les suivantes sont dans reminder-repeats.json. Sans nature connue, la ligne est ignorée, répétition ou pas.",
   "zone": "Europe/Brussels",
   "cases": [
     { "line": "rappel 2026-11-10 18:00 : notification", "fires": "2026-11-10T18:00+01:00", "kinds": ["notification"] },
@@ -30,6 +30,19 @@
     { "line": "rappel 2026-11-10  18:00 : notification", "none": true },
     { "line": "rappel 2026-11-10 18h : sonnerie", "none": true },
     { "line": "rappel 2026-11-10 18:00 : bip", "none": true },
-    { "line": "rappel 2026-11-10 18:00 :", "none": true }
+    { "line": "rappel 2026-11-10 18:00 :", "none": true },
+    {"line": "rappel 2026-12-22 07:00 : notification, sonnerie, vibration, chaque jour", "fires": "2026-12-22T07:00+01:00", "kinds": ["notification", "sonnerie", "vibration"], "repeat": "chaque jour"},
+    {"line": "rappel 2026-12-22 07:00 : notification, tous les 2 jours", "fires": "2026-12-22T07:00+01:00", "kinds": ["notification"], "repeat": "tous les 2 jours"},
+    {"line": "rappel 2026-12-22 20:00 : notification, chaque lundi et jeudi", "fires": "2026-12-22T20:00+01:00", "kinds": ["notification"], "repeat": "chaque lundi et jeudi"},
+    {"line": "rappel 2027-01-31 09:00 : sonnerie, chaque mois, jusqu'au 2027-12-31", "fires": "2027-01-31T09:00+01:00", "kinds": ["sonnerie"], "repeat": "chaque mois", "until": "2027-12-31"},
+    {"line": "rappel 2026-12-24 09:00 : notification, Chaque Année", "fires": "2026-12-24T09:00+01:00", "kinds": ["notification"], "repeat": "chaque année"},
+    {"line": "rappel 2026-12-21 10:00 : notification, toutes les 2 heures", "fires": "2026-12-21T10:00+01:00", "kinds": ["notification"], "repeat": "toutes les 2 heures"},
+    {"line": "rappel 2026-12-21 10:00 : notification, toutes les 15 minutes", "fires": "2026-12-21T10:00+01:00", "kinds": ["notification"], "repeat": "toutes les 15 minutes"},
+    {"line": "rappel 2026-12-21 10:00 : notification, toutes les 10 minutes", "fires": "2026-12-21T10:00+01:00", "kinds": ["notification"]},
+    {"line": "rappel 2026-12-22 07:00 : notification, bip, chaque jour", "fires": "2026-12-22T07:00+01:00", "kinds": ["notification"], "repeat": "chaque jour"},
+    {"line": "rappel 2026-12-22 07:00 : chaque jour", "none": true},
+    {"line": "rappel 2027-02-30 07:00 : notification, chaque jour", "none": true},
+    {"line": "rappel 2026-12-22 07:00 : notification, sonnerie ; chaque jour", "fires": "2026-12-22T07:00+01:00", "kinds": ["notification"]},
+    {"line": "rappel 2026-12-22 07:00 : notification, chaque\u00a0jour, jusqu'au\u00a02027-01-31", "fires": "2026-12-22T07:00+01:00", "kinds": ["notification"], "repeat": "chaque jour", "until": "2027-01-31"}
   ]
 }

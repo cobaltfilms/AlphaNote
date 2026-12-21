@@ -1,6 +1,11 @@
 package be.cobaltfilms.alphanote.ai
 
+import be.cobaltfilms.alphanote.domain.ReminderQuestion
+import be.cobaltfilms.alphanote.domain.ReminderRequest
 import be.cobaltfilms.alphanote.model.Note
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,8 +25,119 @@ sealed class BarPlan {
     data class Inbox(val suggestion: Suggestion?, val decision: ModeDecision) : BarPlan()
 }
 
-/** Ce qu'une écriture de la barre a donné : le détail affiché, et si une note a changé. */
-data class BarOutcome(val detail: String, val wrote: Boolean)
+/**
+ * Ce qu'une écriture de la barre a donné : le détail affiché, et si une note a changé.
+ * [asks] : rien n'est écrit, la barre demande l'heure d'un rappel (décision 8).
+ */
+data class BarOutcome(val detail: String, val wrote: Boolean, val asks: Boolean = false) {
+    companion object {
+        val ASKING = BarOutcome("", wrote = false, asks = true)
+    }
+}
+
+/**
+ * Rappel en attente d'une heure (décision 8) : la question, et d'où venait la
+ * demande. En mémoire seulement ; une demande faite depuis une note du coffre
+ * n'en a jamais (la barre la refuse). Comme AIStore.ReminderChoice (Swift).
+ */
+data class PendingReminderChoice(
+    val id: Long,
+    /** La demande telle que tapée (pour « Annuler »). */
+    val question: String,
+    /** null : aucune note ouverte, le rappel crée sa note. */
+    val originNoteId: Long?,
+    val ask: ReminderQuestion
+)
+
+/**
+ * La question « à quelle heure ? » de la barre : au plus une à la fois. Une
+ * nouvelle demande, Échap, ✕ ou un brouillon modifié la retirent sans rien
+ * créer ; un choix la prend ([take]) une seule fois.
+ */
+class ReminderChoiceState {
+    private val _choice = MutableStateFlow<PendingReminderChoice?>(null)
+    val choice: StateFlow<PendingReminderChoice?> = _choice.asStateFlow()
+    private val ids = AtomicLong(0)
+
+    fun ask(question: String, originNoteId: Long?, ask: ReminderQuestion): PendingReminderChoice =
+        PendingReminderChoice(ids.incrementAndGet(), question, originNoteId, ask).also { _choice.value = it }
+
+    fun dismiss() { _choice.value = null }
+
+    /** La question pour laquelle le bouton s'est affiché ; null si une autre l'a remplacée ou si elle a disparu. */
+    fun take(id: Long): PendingReminderChoice? {
+        val current = _choice.value ?: return null
+        if (current.id != id) return null
+        _choice.value = null
+        return current
+    }
+
+    /** Ce que donne un bouton de la question. */
+    sealed class Pick {
+        /** La question a disparu ou une autre l'a remplacée : rien n'est créé. */
+        object Gone : Pick()
+        /** L'heure est passée : rien n'est créé, la question reste affichée. */
+        data class Refused(val reason: String) : Pick()
+        data class Chosen(val choice: PendingReminderChoice) : Pick()
+    }
+
+    /** Le choix [at] pour la question [id] : pris une seule fois ; une heure passée ne retire pas la question. */
+    fun pick(id: Long, at: LocalDateTime, now: LocalDateTime): Pick {
+        val current = _choice.value
+        if (current == null || current.id != id) return Pick.Gone
+        refusal(at, now)?.let { return Pick.Refused(it) }
+        return take(id)?.let { Pick.Chosen(it) } ?: Pick.Gone
+    }
+
+    companion object {
+        const val PAST = "Cette heure est déjà passée : choisis-en une autre."
+
+        /** null : l'heure choisie convient ; sinon la raison de ne rien créer. */
+        fun refusal(at: LocalDateTime, now: LocalDateTime): String? = if (at.isAfter(now)) null else PAST
+    }
+}
+
+/**
+ * La part « rappel » de la barre (lot B), hors de NoteViewModel pour être
+ * testée : la question quand l'heure manque, le choix relevé comme une action
+ * (« Annuler »), et la question retirée dès qu'elle ne vaut plus (nouvelle
+ * demande, note quittée ou changée, brouillon modifié).
+ */
+class ReminderBarFlow(private val session: CommandBarSession, val choices: ReminderChoiceState = ReminderChoiceState()) {
+    /** Rien n'est écrit : la barre demande l'heure. */
+    fun ask(question: String, originNoteId: Long?, ask: ReminderQuestion): BarOutcome {
+        choices.ask(question, originNoteId, ask)
+        return BarOutcome.ASKING
+    }
+
+    /** Une nouvelle demande, la note quittée ou changée, le brouillon modifié. */
+    fun dismiss() = choices.dismiss()
+
+    /**
+     * Un bouton de la question : [write] écrit le rappel (relevé pour « Annuler »).
+     * [Result.Refused] : heure passée, la question reste ; [Result.Gone] : rien.
+     */
+    suspend fun choose(id: Long, at: LocalDateTime, now: LocalDateTime,
+                       write: suspend (PendingReminderChoice, ReminderRequest.Reminder) -> BarOutcome?): Result =
+        when (val pick = choices.pick(id, at, now)) {
+            ReminderChoiceState.Pick.Gone -> Result.Gone
+            is ReminderChoiceState.Pick.Refused -> Result.Refused(pick.reason)
+            is ReminderChoiceState.Pick.Chosen -> {
+                val choice = pick.choice
+                val outcome = session.perform(choice.originNoteId, choice.question, inbox = false) {
+                    // Rappel répété dont l'heure manquait : la répétition est gardée.
+                    write(choice, ReminderRequest.Reminder(at, choice.ask.text, choice.ask.repeating))
+                }
+                if (outcome == null) Result.Gone else Result.Done(outcome)
+            }
+        }
+
+    sealed class Result {
+        object Gone : Result()
+        data class Refused(val reason: String) : Result()
+        data class Done(val outcome: BarOutcome) : Result()
+    }
+}
 
 /**
  * Le code décide ce que fait Entrée (décision 1 du 21 décembre 2026). Port de

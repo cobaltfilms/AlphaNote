@@ -1,0 +1,12 @@
+{
+  "comment": "Rappels manqués (Android : téléphone éteint, arrêt forcé ; ReminderScheduler.takeMissed). Lu par ReminderMissedTest.kt (Android) et ReminderRepeatTests.swift (la même règle de calcul sur Mac et iPhone, même s'ils n'en font rien : le système délivre ce qu'il a programmé). 'armed' : l'occurrence dont l'alarme était armée (heure locale, zone 'zone'), 'now' : le redémarrage. 'missed' : la seule occurrence dite, une fois : la dernière passée à 'now' parmi celles depuis 'armed' (null si 'armed' n'est pas encore passée) ; 'next' : l'occurrence armée ensuite (null : plus rien, fin de « jusqu'au » ou rappel simple).",
+  "zone": "Europe/Brussels",
+  "cases": [
+    {"name": "une semaine téléphone éteint : seule la dernière occurrence manquée est dite", "line": "rappel 2026-12-21 08:00 : notification, sonnerie, chaque jour", "armed": "2026-12-21 08:00", "now": "2026-12-27 12:00", "missed": "2026-12-27 08:00", "next": "2026-12-28 08:00"},
+    {"name": "éteint avant l'occurrence armée : rien de manqué", "line": "rappel 2026-12-21 08:00 : notification, chaque jour", "armed": "2026-12-22 08:00", "now": "2026-12-21 23:00", "missed": null, "next": "2026-12-22 08:00"},
+    {"name": "chaque lundi et jeudi, éteint du lundi au vendredi : le jeudi", "line": "rappel 2026-12-21 20:00 : notification, chaque lundi et jeudi", "armed": "2026-12-21 20:00", "now": "2026-12-25 10:00", "missed": "2026-12-24 20:00", "next": "2026-12-28 20:00"},
+    {"name": "répétition finie pendant l'arrêt : la dernière dite, plus rien ensuite", "line": "rappel 2026-12-20 08:00 : notification, chaque jour, jusqu'au 2026-12-22", "armed": "2026-12-21 08:00", "now": "2026-12-26 09:00", "missed": "2026-12-22 08:00", "next": null},
+    {"name": "toutes les 2 heures : la dernière manquée", "line": "rappel 2026-12-21 08:00 : notification, toutes les 2 heures", "armed": "2026-12-21 10:00", "now": "2026-12-21 17:30", "missed": "2026-12-21 16:00", "next": "2026-12-21 18:00"},
+    {"name": "rappel simple : comme avant, l'occurrence elle-même", "line": "rappel 2026-12-21 08:00 : notification", "armed": "2026-12-21 08:00", "now": "2026-12-21 09:00", "missed": "2026-12-21 08:00", "next": null}
+  ]
+}

@@ -3,6 +3,7 @@ package be.cobaltfilms.alphanote.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -110,10 +111,21 @@ fun CommandField(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     /** Une note vocale tient le micro : deux captures en parallèle, l'une n'aurait que du silence. */
-    micBusy: Boolean = false
+    micBusy: Boolean = false,
+    /** La barre demande l'heure d'un rappel (décision 8) : ses choix, au-dessus du champ. */
+    reminderChoice: be.cobaltfilms.alphanote.ai.PendingReminderChoice? = null,
+    onChooseReminderTime: (java.time.LocalDateTime) -> Unit = {},
+    /** Retour, ✕ de la question ou brouillon modifié : rien n'est créé, le brouillon reste. */
+    onDismissReminderChoice: () -> Unit = {},
+    /** Le brouillon à l'ouverture (la demande d'« Appliquer : … » qui pose une question). */
+    initialDraft: String = ""
 ) {
     val palette = LocalAlphaPalette.current
-    var draft by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf(initialDraft) }
+    var otherTime by remember { mutableStateOf(false) }
+    // Retour devant la question : elle disparaît, la barre et le brouillon restent.
+    // (Ce champ n'est composé que barre ouverte : barre fermée, le retour quitte la note.)
+    androidx.activity.compose.BackHandler(enabled = reminderChoice != null) { onDismissReminderChoice() }
     val focusRequester = remember { FocusRequester() }
     // La pastille dit ce que fera Entrée : la règle du code (sans pastille, la Boîte de réception).
     val preview = remember(draft) { be.cobaltfilms.alphanote.ai.CommandRule.match(draft)?.mode ?: NoteMode.PLAIN }
@@ -126,7 +138,13 @@ fun CommandField(
     val dictation = remember { VoiceDictation(context) }
     dictation.onFinished = { text -> if (!isRouting) { draft = text; onSubmit(text) } }
     DisposableEffect(Unit) { onDispose { dictation.release() } }
-    LaunchedEffect(dictation.transcript) { if (dictation.transcript.isNotEmpty()) draft = dictation.transcript }
+    LaunchedEffect(dictation.transcript) {
+        if (dictation.transcript.isNotEmpty()) {
+            // La dictée change le brouillon : la question d'heure ne vaut plus pour lui.
+            if (dictation.transcript != draft && reminderChoice != null) onDismissReminderChoice()
+            draft = dictation.transcript
+        }
+    }
     LaunchedEffect(dictation.error) { dictation.error?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() } }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) dictation.start()
@@ -143,6 +161,16 @@ fun CommandField(
         }
     }
 
+    if (reminderChoice != null) {
+        ReminderChoicePanel(reminderChoice, onChoose = onChooseReminderTime, onOther = { otherTime = true }, onDismiss = onDismissReminderChoice)
+        if (otherTime && reminderChoice.ask.other != null) {
+            ReminderTimeDialog(
+                initial = reminderChoice.ask.other,
+                onDismiss = { otherTime = false },
+                onConfirm = { otherTime = false; onChooseReminderTime(it) }
+            )
+        }
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -156,7 +184,11 @@ fun CommandField(
         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
         BasicTextField(
             value = draft,
-            onValueChange = { draft = it },
+            onValueChange = {
+                // Brouillon modifié : la question d'heure ne vaut plus pour lui.
+                if (it != draft && reminderChoice != null) onDismissReminderChoice()
+                draft = it
+            },
             modifier = Modifier.weight(1f).focusRequester(focusRequester),
             singleLine = true,
             enabled = !isRouting,
@@ -197,6 +229,51 @@ fun CommandField(
         }
         IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
             Icon(Icons.Default.Close, contentDescription = if (isRouting) "Annuler la demande" else "Fermer", tint = palette.secondary, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/**
+ * La question « à quelle heure ? » (décision 8) : la tâche, un bouton par
+ * heure proposée, « Autre heure… » quand il y a lieu, et ✕ qui ne crée rien.
+ * Même rôle que ReminderChoiceView sur Mac et iPhone.
+ */
+@Composable
+private fun ReminderChoicePanel(
+    choice: be.cobaltfilms.alphanote.ai.PendingReminderChoice,
+    onChoose: (java.time.LocalDateTime) -> Unit,
+    onOther: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalAlphaPalette.current
+    val now = remember(choice.id) { java.time.LocalDateTime.now() }
+    androidx.compose.foundation.layout.Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .background(palette.field, RoundedCornerShape(14.dp))
+            .border(1.dp, palette.accent.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f)) {
+                Text(choice.ask.prompt(now), color = palette.text, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                if (choice.ask.text.isNotEmpty()) Text("« ${choice.ask.text} »", color = palette.secondary, fontSize = 13.sp, maxLines = 2)
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Ne pas créer de rappel", tint = palette.secondary, modifier = Modifier.size(16.dp))
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            choice.ask.options.forEach { option ->
+                androidx.compose.material3.OutlinedButton(onClick = { onChoose(option) }) { Text(choice.ask.label(option, now)) }
+            }
+            if (choice.ask.other != null) {
+                androidx.compose.material3.TextButton(onClick = onOther) { Text("Autre heure…") }
+            }
         }
     }
 }

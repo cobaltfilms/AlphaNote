@@ -53,6 +53,9 @@ final class TimerSession: ObservableObject, Identifiable {
     @Published private(set) var isSoundPlaying = false
     /// Heure de l'alarme, en secondes depuis minuit (mode `alarm`).
     @Published private(set) var alarmTime: Int
+    /// Alarme répétée (« alarm 07:00 chaque jour ») : les jours ISO où elle
+    /// sonne ; elle se réarme seule après chaque sonnerie. Nil : alarme simple.
+    @Published private(set) var repeatDays: Set<Int>?
     /// Terminé sans sonner : la fin est passée pendant que l'app était fermée
     /// ou suspendue (la notification système a déjà sonné, ou le Mac le dit).
     private(set) var finishedLate = false
@@ -116,7 +119,7 @@ final class TimerSession: ObservableObject, Identifiable {
         if mode == .alarm, state == .running {
             elapsed = 0
             runStartDate = Date()
-            targetDuration = Self.secondsUntil(alarmTime)
+            targetDuration = Self.secondsUntil(alarmTime, days: repeatDays)
             // Le minuteur strict du Mac visait l'ancienne heure.
             scheduleTick()
         }
@@ -132,11 +135,31 @@ final class TimerSession: ObservableObject, Identifiable {
     }
 
     /// Passe en alarme à cette heure et l'arme (demande en langage naturel).
-    func arm(alarmTime secondsSinceMidnight: Int) {
+    /// `repeatDays` : alarme répétée, réarmée après chaque sonnerie.
+    func arm(alarmTime secondsSinceMidnight: Int, repeatDays: Set<Int>? = nil) {
         if mode != .alarm { setMode(.alarm) }
         reset()
         alarmTime = Self.normalizedClock(secondsSinceMidnight)
+        self.repeatDays = repeatDays
         start()
+    }
+
+    /// Désarmer à la main (bouton, remise à zéro) : comme `reset`, et une
+    /// alarme répétée le reste sur cet appareil tant que sa ligne ne change pas.
+    /// `reset` seul (synchro, changement de mode) ne retient rien et garde la répétition.
+    func disarm() {
+        if mode == .alarm, let days = repeatDays, state != .stopped {
+            (registry ?? TimerRegistry.shared).rememberDisarmed(id, signature: Self.repeatSignature(alarmTime, days))
+        }
+        reset()
+    }
+
+    /// La répétition retirée de la note (ici ou ailleurs) : l'alarme qu'elle
+    /// armait est désarmée.
+    func dropRepeat() {
+        guard repeatDays != nil else { return }
+        repeatDays = nil
+        reset()
     }
 
     func setTargetDuration(_ seconds: TimeInterval) {
@@ -152,8 +175,14 @@ final class TimerSession: ObservableObject, Identifiable {
 
     func toggle() {
         switch state {
-        // Une alarme ne se met pas en pause : on la désarme.
-        case .running: mode == .alarm ? reset() : pause()
+        // Une alarme répétée qui sonne : le bouton coupe le son, elle reste
+        // armée pour la suivante.
+        case .running where mode == .alarm && repeatDays != nil && isSoundPlaying:
+            stopSound()
+        // Une alarme ne se met pas en pause : on la désarme. Une alarme répétée
+        // désarmée à la main le reste sur cet appareil tant que sa ligne ne change pas.
+        case .running:
+            mode == .alarm ? disarm() : pause()
         case .stopped, .paused: start()
         case .finished:
             reset()
@@ -165,8 +194,11 @@ final class TimerSession: ObservableObject, Identifiable {
     /// texte modifié) : un minuteur à l'arrêt le reprend, pour que « Démarrer »
     /// lance ce que la note dit. En marche, en pause ou terminé, il garde le
     /// sien. À appeler hors de l'évaluation d'une vue.
-    func adoptNoteSetting(mode newMode: Mode, seconds: Int) {
+    /// `repeatDays` : la répétition de l'alarme lue dans la note (« répéter :
+    /// chaque jour ») ; armée à la main, l'alarme est alors répétée.
+    func adoptNoteSetting(mode newMode: Mode, seconds: Int, repeatDays days: Set<Int>? = nil) {
         guard state == .stopped else { return }
+        if newMode == .alarm { repeatDays = days }
         switch newMode {
         case .alarm:
             let clock = Self.normalizedClock(seconds)
@@ -188,9 +220,11 @@ final class TimerSession: ObservableObject, Identifiable {
         guard state != .running else { return }
         stopSound()
         finishedLate = false
+        // Armée à la main : un désarmement à la main précédent est oublié.
+        if mode == .alarm, repeatDays != nil { (registry ?? TimerRegistry.shared).forgetDisarmed(id) }
         if mode == .alarm {
             elapsed = 0
-            targetDuration = Self.secondsUntil(alarmTime)
+            targetDuration = Self.secondsUntil(alarmTime, days: repeatDays)
         }
         runStartDate = Date()
         state = .running
@@ -224,9 +258,18 @@ final class TimerSession: ObservableObject, Identifiable {
 
     // MARK: - Mécanique
 
+    /// Le tic d'affichage : 0,1 s dans la dernière minute (et pour le chrono),
+    /// 1 s avant, pour ne pas réveiller l'app dix fois par seconde pendant des heures.
+    private var tickInterval: TimeInterval = 0.1
+
+    static func tickInterval(mode: Mode, remaining: TimeInterval) -> TimeInterval {
+        mode != .stopwatch && remaining > 60 ? 1 : 0.1
+    }
+
     private func scheduleTick() {
         tick?.invalidate()
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        tickInterval = Self.tickInterval(mode: mode, remaining: remaining)
+        let timer = Timer(timeInterval: tickInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.handleTick() }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -274,8 +317,18 @@ final class TimerSession: ObservableObject, Identifiable {
     func handleTick(now: Date = Date()) {
         guard state == .running else { return }
         syncElapsed(now: now)
+        // Entrée dans la dernière minute : le tic repasse à 0,1 s (le Mac garde son minuteur strict).
+        if tickInterval > 0.1, Self.tickInterval(mode: mode, remaining: remaining) == 0.1, tick != nil {
+            tick?.invalidate()
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.handleTick() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            tick = timer
+            tickInterval = 0.1
+        }
         if mode != .stopwatch, elapsed >= targetDuration {
-            finish(ring: !(Self.lateFinishIsSilent && elapsed - targetDuration > 2))
+            finish(ring: !(Self.lateFinishIsSilent && elapsed - targetDuration > 2), now: now)
         }
     }
 
@@ -285,20 +338,47 @@ final class TimerSession: ObservableObject, Identifiable {
         self.runStartDate = now
     }
 
-    private func finish(ring: Bool = true) {
+    private func finish(ring: Bool = true, now: Date = Date()) {
         stopTicking()
         runStartDate = nil
         elapsed = targetDuration
         finishedLate = !ring
         state = .finished
         persist()
-        guard ring else { return }
-        playSound()
-        #if os(macOS)
-        NSApp.requestUserAttention(.criticalRequest)
-        #else
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        #endif
+        if ring {
+            playSound()
+            #if os(macOS)
+            // Sans application (tests) : pas de rebond du Dock.
+            NSApp?.requestUserAttention(.criticalRequest)
+            #else
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            #endif
+        }
+        rearmIfRepeating(now: now)
+    }
+
+    /// Alarme répétée qui vient de sonner (ou dont l'heure est passée app
+    /// fermée) : armée aussitôt pour l'occurrence suivante ; le son continue
+    /// jusqu'à ce qu'on l'arrête.
+    func rearmIfRepeating(now: Date = Date()) {
+        guard mode == .alarm, repeatDays != nil, state == .finished else { return }
+        elapsed = 0
+        runStartDate = now
+        // Cherchée 30 s plus loin : une sonnerie arrivée une fraction de seconde
+        // avant l'heure ne reprend jamais la même occurrence.
+        let from = now.addingTimeInterval(Self.rearmMargin)
+        targetDuration = Self.rearmMargin + Self.secondsUntil(alarmTime, days: repeatDays, from: from)
+        state = .running
+        scheduleTick()
+        persist()
+    }
+
+    static let rearmMargin: TimeInterval = 30
+
+    /// « 25200|1,4 » : l'heure et les jours d'une alarme répétée, pour
+    /// reconnaître celle qu'on a désarmée à la main.
+    static func repeatSignature(_ alarmTime: Int, _ days: Set<Int>) -> String {
+        "\(normalizedClock(alarmTime))|" + days.sorted().map(String.init).joined(separator: ",")
     }
 
     private func playSound() {
@@ -334,13 +414,26 @@ final class TimerSession: ObservableObject, Identifiable {
     /// fois en octobre sonne à la prochaine des deux. Mêmes règles qu'Android :
     /// docs/vectors/timer-notes.json.
     static func secondsUntil(_ secondsSinceMidnight: Int, from now: Date = Date(), calendar: Calendar = .current) -> TimeInterval {
+        secondsUntil(secondsSinceMidnight, days: nil, from: now, calendar: calendar)
+    }
+
+    /// Calendrier grégorien du fuseau donné : les heures et les jours d'une
+    /// alarme ou d'un rappel ne dépendent pas du calendrier choisi dans le
+    /// système (bouddhiste, japonais…).
+
+    /// Alarme répétée : la prochaine fois que l'horloge affiche cette heure un
+    /// des jours ISO dits (1 = lundi). Nil : n'importe quel jour.
+    static func secondsUntil(_ secondsSinceMidnight: Int, days: Set<Int>?, from now: Date = Date(),
+                             calendar: Calendar = .current) -> TimeInterval {
+        let calendar = Reminders.gregorian(like: calendar)
         let value = normalizedClock(secondsSinceMidnight)
         let zone = calendar.timeZone
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0) ?? zone
         guard let today = calendar.date(from: calendar.dateComponents([.year, .month, .day], from: now)) else { return 24 * 3600 }
-        for offset in 0...2 {
+        for offset in 0...(days == nil ? 2 : 8) {
             guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { continue }
+            if let days, !days.contains((calendar.component(.weekday, from: day) + 5) % 7 + 1) { continue }
             var parts = calendar.dateComponents([.year, .month, .day], from: day)
             parts.hour = value / 3600
             parts.minute = (value % 3600) / 60
@@ -368,10 +461,13 @@ final class TimerSession: ObservableObject, Identifiable {
         let elapsed: TimeInterval
         let runStartDate: Date?
         var alarmTime: Int? = nil
+        /// Alarme répétée (absent des anciens enregistrements : alarme simple).
+        var repeatDays: [Int]? = nil
     }
 
     func snapshot() -> Snapshot {
-        Snapshot(mode: mode, state: state, targetDuration: targetDuration, elapsed: elapsed, runStartDate: runStartDate, alarmTime: alarmTime)
+        Snapshot(mode: mode, state: state, targetDuration: targetDuration, elapsed: elapsed, runStartDate: runStartDate,
+                 alarmTime: alarmTime, repeatDays: repeatDays.map { $0.sorted() })
     }
 
     /// Reprend l'état enregistré. Une fin passée pendant que l'app était
@@ -380,6 +476,7 @@ final class TimerSession: ObservableObject, Identifiable {
     func restore(from snapshot: Snapshot, now: Date = Date()) {
         mode = snapshot.mode
         if let saved = snapshot.alarmTime { alarmTime = Self.normalizedClock(saved) }
+        repeatDays = snapshot.repeatDays.map(Set.init)
         targetDuration = snapshot.targetDuration
         elapsed = snapshot.elapsed
         state = snapshot.state
@@ -484,11 +581,102 @@ final class TimerRegistry {
             if session.state == .finished {
                 session.persist()
                 let start = snapshot.runStartDate ?? now
-                missed.append(Missed(noteUUID: uuid, mode: snapshot.mode,
-                                     end: start.addingTimeInterval(max(0, snapshot.targetDuration - snapshot.elapsed))))
+                var end = start.addingTimeInterval(max(0, snapshot.targetDuration - snapshot.elapsed))
+                // Alarme répétée : seule la dernière occurrence manquée est dite,
+                // puis la suivante est armée.
+                if let days = session.repeatDays {
+                    for _ in 0..<1_000 {
+                        let from = end.addingTimeInterval(TimerSession.rearmMargin)
+                        let next = from.addingTimeInterval(TimerSession.secondsUntil(session.alarmTime, days: days, from: from))
+                        guard next <= now else { break }
+                        end = next
+                    }
+                    session.rearmIfRepeating(now: now)
+                }
+                missed.append(Missed(noteUUID: uuid, mode: snapshot.mode, end: end))
             }
         }
         return missed
+    }
+
+    // MARK: Alarmes répétées
+
+    /// iPhone : 64 notifications en attente au plus par app ; les rappels en
+    /// prennent 50 (`ReminderScheduler.platformLimit`), les minuteurs et
+    /// alarmes le reste.
+    nonisolated static let timerBudget = 14
+
+    /// Combien d'occurrences d'avance chaque alarme répétée armée peut
+    /// programmer (6 au plus) : une place par minuteur ou alarme armé, le
+    /// reste partagé entre les alarmes répétées, sans jamais dépasser le budget.
+    nonisolated static func alarmLookAhead(armed: Int, repeating: Int, maximum: Int = 6) -> Int {
+        guard repeating > 0 else { return 0 }
+        return max(0, min(maximum, (timerBudget - armed) / repeating))
+    }
+
+    /// Identifiants des notifications iPhone d'un minuteur : « timer-uuid », puis
+    /// les sonneries d'avance d'une alarme répétée (« timer-uuid#1 »…). Toutes
+    /// sont retirées à chaque changement, quel que soit le nombre programmé.
+    nonisolated static func notificationIdentifiers(_ noteUUID: String, ahead: Int = 6) -> [String] {
+        ["timer-\(noteUUID)"] + (0..<max(0, ahead)).map { "timer-\(noteUUID)#\($0 + 1)" }
+    }
+
+    /// « timer-uuid#2 » → « uuid ».
+    nonisolated static func noteUUID(fromTimerIdentifier identifier: String) -> String {
+        String(identifier.dropFirst("timer-".count).split(separator: "#").first ?? "")
+    }
+
+    /// Minuteurs et alarmes en marche enregistrés, et parmi eux les alarmes répétées.
+    func armedCounts() -> (armed: Int, repeating: Int) {
+        let running = storedSnapshots().values.filter { $0.state == .running && $0.mode != .stopwatch }
+        return (running.count, running.filter { $0.mode == .alarm && $0.repeatDays != nil }.count)
+    }
+
+    private let disarmedKey = "timerRepeatDisarmedV1"
+
+    /// Au lancement et après chaque synchro : une alarme répétée est armée
+    /// d'après le texte de sa note, sur chaque appareil, sauf si on l'a
+    /// désarmée à la main ici (tant que sa ligne ne change pas). Rend vrai si
+    /// elle vient d'être armée.
+    @discardableResult
+    func ensureRepeating(noteUUID: String, alarmTime: Int, days: Set<Int>) -> Bool {
+        let signature = TimerSession.repeatSignature(alarmTime, days)
+        var disarmed = defaults.dictionary(forKey: disarmedKey) as? [String: String] ?? [:]
+        if let stale = disarmed[noteUUID], stale != signature {
+            disarmed.removeValue(forKey: noteUUID)
+            defaults.set(disarmed, forKey: disarmedKey)
+        }
+        let session = self.session(for: noteUUID, defaultMode: .alarm, defaultSeconds: alarmTime)
+        if session.mode == .alarm, session.repeatDays == days, session.alarmTime == TimerSession.normalizedClock(alarmTime),
+           session.state == .running { return false }
+        if disarmed[noteUUID] == signature { return false }
+        // Une alarme qui sonne encore n'est pas coupée par la synchro.
+        if session.isSoundPlaying { return false }
+        session.arm(alarmTime: alarmTime, repeatDays: days)
+        return true
+    }
+
+    /// La note n'a plus de répétition : l'alarme qu'elle armait est désarmée.
+    func dropRepeat(noteUUID: String) {
+        var disarmed = defaults.dictionary(forKey: disarmedKey) as? [String: String] ?? [:]
+        if disarmed.removeValue(forKey: noteUUID) != nil { defaults.set(disarmed, forKey: disarmedKey) }
+        if let live = sessions[noteUUID] {
+            live.dropRepeat()
+        } else if storedSnapshots()[noteUUID]?.repeatDays != nil {
+            discard(noteUUID: noteUUID)
+        }
+    }
+
+    fileprivate func rememberDisarmed(_ noteUUID: String, signature: String) {
+        var disarmed = defaults.dictionary(forKey: disarmedKey) as? [String: String] ?? [:]
+        disarmed[noteUUID] = signature
+        defaults.set(disarmed, forKey: disarmedKey)
+    }
+
+    /// La barre arme l'alarme répétée demandée : un désarmement à la main est oublié.
+    func forgetDisarmed(_ noteUUID: String) {
+        var disarmed = defaults.dictionary(forKey: disarmedKey) as? [String: String] ?? [:]
+        if disarmed.removeValue(forKey: noteUUID) != nil { defaults.set(disarmed, forKey: disarmedKey) }
     }
 
     /// Fuseau horaire changé (voyage) : chaque alarme armée « à 7h » sonne à

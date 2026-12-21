@@ -119,6 +119,12 @@ class TimerVectorsTest {
             val at = Reminders.instant(reminder.at, zone).atZone(zone).format(instant)
             val readKinds = ReminderKind.entries.filter { it in reminder.kinds }.map { it.raw }
             if (at != fires || readKinds != kinds) failures += "$line : attendu $fires $kinds, obtenu $at $readKinds"
+            // Rappels répétés : la répétition et la date de fin lues, sous leur forme écrite.
+            val repeat = if (item.has("repeat")) item.getString("repeat") else null
+            val until = if (item.has("until")) "jusqu'au " + item.getString("until") else null
+            if (reminder.repeating?.text != repeat || reminder.repeating?.untilText != until) {
+                failures += "$line : attendu ${repeat ?: "sans répétition"} ${until.orEmpty()}, obtenu ${reminder.repeating?.pieces}"
+            }
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }

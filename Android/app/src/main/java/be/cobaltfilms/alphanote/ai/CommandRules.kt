@@ -17,7 +17,11 @@ import java.time.LocalDateTime
 enum class CommandRule(val raw: String) {
     /** Un lien seul : la recette de la page, en liste (décision 15 : sans JEV). */
     BARE_LINK("bare-link"),
-    /** Un rappel daté demandé comme tel (« rappel », « rappelle-moi », « alarme … demain »). */
+    /**
+     * Un rappel daté demandé comme tel (« rappel », « rappelle-moi », « alarme … demain »),
+     * « dans 20 minutes sortir le linge » (durée en tête de phrase), ou un rappel
+     * dont l'heure manque : la barre la demande avant d'écrire (décision 8).
+     */
     REMINDER("reminder"),
     TIMER("timer"),
     MATH("math"),

@@ -90,6 +90,13 @@ enum KeywordIntentRouter {
     static let listMarkers = #"(?<![\p{L}])(?:todo|to-do|checklists?|check-list|listes?|courses|ingredients|taches)(?![\p{L}])"#
     static let timerMarkers = #"(?<![\p{L}])(?:timers?|minuteurs?|chrono|chronometre|countdown|stopwatch|alarmes?|alarm|reveil|reveille|reveiller|wake)(?![\p{L}])"#
 
+    /// Un mot de minuteur ou d'alarme (`timerMarkers`), accents et casse ignorés :
+    /// « dans 10 minutes lance le minuteur » n'est pas un rappel.
+    static func hasTimerMarker(_ text: String) -> Bool {
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR")).lowercased()
+        return folded.range(of: timerMarkers, options: .regularExpression) != nil
+    }
+
     static func isTimerRequest(_ question: String, noteKeyword: String?) -> Bool {
         if (noteKeyword ?? "").lowercased() == "timer" {
             return true

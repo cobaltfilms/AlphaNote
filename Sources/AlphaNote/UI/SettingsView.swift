@@ -54,6 +54,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppDelegate.showInMenuBarKey) private var showInMenuBar = true
     @AppStorage(AppDelegate.autoCleanupKey) private var autoCleanup = true
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
+    @AppStorage(ReminderNotificationText.showWordsKey) private var reminderWords = false
     @State private var preview = AlarmPlayer()
     @ObservedObject private var hotkeyStatus = HotkeyStatus.shared
 
@@ -139,6 +140,15 @@ struct GeneralSettingsView: View {
                 }
             } header: {
                 Text("Minuteur")
+            }
+
+            Section {
+                HelpToggle("Afficher le texte des rappels sur l'écran verrouillé", isOn: $reminderWords,
+                           help: "Désactivé : la notification dit seulement « Rappel AlphaNote » et l'heure, partout (écran verrouillé, centre de notifications, appareil déverrouillé), sans tes mots ni le titre de la note.")
+                    // Les rappels déjà programmés reprennent le réglage.
+                    .onChange(of: reminderWords) { _, _ in ReminderScheduler.shared.rescheduleAll() }
+            } header: {
+                Text("Rappels")
             }
         }
         .formStyle(.grouped)

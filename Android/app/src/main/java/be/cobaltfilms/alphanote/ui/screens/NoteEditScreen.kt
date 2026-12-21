@@ -168,6 +168,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     }
     var lastEdited by remember { mutableStateOf<String?>(null) }
     var showCommand by remember { mutableStateOf(false) }
+    val reminderChoice by viewModel.reminderChoice.collectAsState()
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -199,7 +200,14 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         }
     }
     // Fermer la barre (✕, retour) pendant une demande l'annule : rien n'est écrit.
-    val closeCommand = { viewModel.cancelRouting(); showCommand = false }
+    var commandDraft by remember { mutableStateOf("") }
+    val closeCommand = { viewModel.cancelRouting(); showCommand = false; commandDraft = "" }
+    // « Appliquer : … » qui pose la question d'heure, barre fermée : la barre
+    // s'ouvre sur la demande, avec ses choix (fermer la barre retire la question).
+    LaunchedEffect(reminderChoice?.id) {
+        val choice = reminderChoice ?: return@LaunchedEffect
+        if (!showCommand) { commandDraft = choice.question; showCommand = true }
+    }
     LaunchedEffect(noteId) { loadedNoteId = -1L; viewModel.open(noteId) }
     LaunchedEffect(Unit) { viewModel.openNote.collect { id -> if (id != noteId) onOpenNote(id) } }
 
@@ -314,6 +322,16 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                     VoiceRecordingBanner(recorder, onStop = { viewModel.stopVoiceNote() }, onCancel = { viewModel.cancelVoiceNote() })
                 }
                 if (showCommand) {
+                    // Une note a changé : la barre se ferme. Rappel programmé : comme après
+                    // « Rappel… », la permission de notifier. ASKING : les choix d'heure s'affichent.
+                    val onRouteResult: (NoteViewModel.RouteResult) -> Unit = { result ->
+                        if (result == NoteViewModel.RouteResult.APPLIED) {
+                            showCommand = false
+                            commandDraft = ""
+                            val written = viewModel.currentNote.value?.content.orEmpty()
+                            if (Reminders.parse(written).isNotEmpty()) checkReminderNotifications()
+                        }
+                    }
                     CommandField(
                         isRouting = isRouting,
                         // Le micro est pris par la note vocale : pas de dictée en même temps.
@@ -322,17 +340,12 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                         // demande : une formule rédigée par l'IA prend ~10 s. Elle
                         // se ferme si la note a changé ; sinon la demande reste
                         // là, à corriger, et le message dit pourquoi.
-                        onSubmit = {
-                            viewModel.routeQuestion(it) { result ->
-                                if (result == NoteViewModel.RouteResult.APPLIED) {
-                                    showCommand = false
-                                    // Rappel daté programmé : comme après « Rappel… », la permission de notifier.
-                                    val written = viewModel.currentNote.value?.content.orEmpty()
-                                    if (Reminders.parse(written).isNotEmpty()) checkReminderNotifications()
-                                }
-                            }
-                        },
-                        onClose = closeCommand
+                        onSubmit = { viewModel.routeQuestion(it, onRouteResult) },
+                        onClose = closeCommand,
+                        reminderChoice = reminderChoice,
+                        onChooseReminderTime = { at -> reminderChoice?.let { viewModel.chooseReminderTime(at, it.id, onRouteResult) } },
+                        onDismissReminderChoice = viewModel::dismissReminderChoice,
+                        initialDraft = commandDraft
                     )
                 }
             }
@@ -394,7 +407,8 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 val (defaultMode, seconds) = TimerRegistry.parameters(note.content)
                 val session = remember(note.uuid) { TimerRegistry.shared.session(note.uuid, defaultMode, seconds) }
                 // Réglage changé dans la note (synchro, autre appareil) : un minuteur à l'arrêt le reprend.
-                LaunchedEffect(session, defaultMode, seconds) { session.adoptNoteSetting(defaultMode, seconds) }
+                val repeatDays = TimerRegistry.alarmRepeatDays(note.content)
+                LaunchedEffect(session, defaultMode, seconds, repeatDays) { session.adoptNoteSetting(defaultMode, seconds, repeatDays) }
                 TimerNoteView(
                     session = session, title = displayTitle(note), modifier = Modifier.fillMaxSize(),
                     // Mode ou durée changés : la note garde le réglage (aperçu de la liste, synchro).
