@@ -1,7 +1,7 @@
 {
-  "version": "0.6.2",
-  "versionCode": 602,
-  "notes": "Notes vocales : enregistrement et transcription en direct (micro, \u2325\u2318R sur Mac). Liste rang\u00e9e par rayon, forme, mois ou \u00ab tri \u00e0 faire \u00bb ; \u00ab Ranger avec JEV \u00bb \u00e0 la demande. Import Apple Notes : dossiers repris comme th\u00e8mes, dates d'origine gard\u00e9es, corbeille ignor\u00e9e. Images et notes vocales synchronis\u00e9es par Nextcloud.",
-  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.6.2/AlphaNote-0.6.2.apk",
+  "version": "0.7.0",
+  "versionCode": 700,
+  "notes": "Version de fiabilit\u00e9 : pr\u00e8s de 300 corrections sur Mac, iPhone et Android. Premi\u00e8re version sign\u00e9e par la cl\u00e9 de release d'AlphaNote. IA : une demande de liste ne remplace plus jamais une note, rappels dat\u00e9s fiables, \u00e9changes avec JEV s\u00e9curis\u00e9s. Coffre : une note s\u00e9curis\u00e9e ne part plus jamais en clair. Synchro : fusions plus s\u00fbres. Calculs identiques sur toutes les plateformes.",
+  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.7.0/AlphaNote-0.7.0.apk",
   "minimumSdk": 26
 }
