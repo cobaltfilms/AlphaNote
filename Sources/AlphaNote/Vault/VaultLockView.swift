@@ -24,7 +24,15 @@ struct VaultLockView: View {
                 .foregroundStyle(Palette.textColor)
                 .multilineTextAlignment(.center)
 
-            if vault.isConfigured {
+            if vault.isUnlocked {
+                // Coffre ouvert, mais cette note-ci ne s'ouvre pas : chiffrée
+                // avec un autre mot de passe maître. Lecture seule, intacte.
+                Text(NoteStore.unopenableMessage)
+                    .font(.callout)
+                    .foregroundStyle(Palette.secondaryColor)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if vault.isConfigured {
                 unlockForm
             } else {
                 setUpForm
@@ -71,7 +79,7 @@ struct VaultLockView: View {
     private var setUpForm: some View {
         VStack(spacing: 10) {
             Text(store.sealedVaultContents.isEmpty
-                 ? "Choisis un mot de passe maître. Il chiffre tes notes sécurisées sur tous tes appareils : sans lui, elles sont illisibles, et personne ne peut le retrouver."
+                 ? "Choisis un mot de passe maître. Il chiffre tes notes sécurisées sur tous tes appareils : sans lui, elles sont illisibles, et personne ne peut le retrouver. Déjà choisi sur un autre appareil ? Saisis le même."
                  : "Des notes sécurisées arrivent d'un autre appareil. Saisis le mot de passe maître choisi là-bas.")
                 .font(.callout)
                 .foregroundStyle(Palette.secondaryColor)
@@ -127,8 +135,11 @@ struct VaultLockView: View {
         isWorking = true
         defer { isWorking = false }
         do {
-            try vault.setUp(password: password, existingSealed: existing)
+            let unopenable = try vault.setUp(password: password, existingSealed: existing)
             didOpen()
+            if let notice = NoteStore.unopenableNotice(unopenable) {
+                store.showToast(notice, symbol: "lock.trianglebadge.exclamationmark", duration: 8)
+            }
         } catch {
             message = error.localizedDescription
         }

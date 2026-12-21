@@ -91,4 +91,26 @@ class LanSyncStoreTest {
         assertTrue(LanSyncStore(FakeSharedPreferences(), MemoryPasswordSlot(), MemoryPasswordSlot()).keyIsHardwareProtected)
         assertFalse(LanSyncStore(FakeSharedPreferences(), MemoryPasswordSlot(legacyClearCopy = true), MemoryPasswordSlot()).keyIsHardwareProtected)
     }
+
+    /**
+     * lan-sync-6 : après l'effacement de l'ancien appairage, la liste des notes
+     * le dit une fois (les réglages, eux, tant qu'il le faut) ; plus du tout
+     * une fois un Mac appairé.
+     */
+    @Test
+    fun repairingNoticeIsShownOnce() {
+        val prefs = FakeSharedPreferences(mapOf("paired_name" to "Ancien Mac"))
+        val store = LanSyncStore(prefs, MemoryPasswordSlot(), MemoryPasswordSlot())
+        assertFalse("rien à dire avant l'effacement", store.repairingNoticePending)
+        assertTrue(store.revokeLegacyPairing())
+        assertTrue(store.repairingNoticePending)
+        store.markRepairingNoticeShown()
+        assertFalse(store.repairingNoticePending)
+        assertTrue("les réglages le disent toujours", store.needsRepairing)
+
+        val again = LanSyncStore(FakeSharedPreferences(mapOf("paired_name" to "Ancien Mac")), MemoryPasswordSlot(), MemoryPasswordSlot())
+        again.revokeLegacyPairing()
+        assertTrue(again.savePairing(mac))
+        assertFalse("appairé de nouveau : plus d'avis", again.repairingNoticePending)
+    }
 }

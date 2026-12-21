@@ -45,12 +45,8 @@ class NextcloudWebDavClient(
     serverUrl: String,
     private val username: String,
     private val password: String
-) {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+) : NextcloudNoteRemote {
+    private val client = httpClient()
 
     private val serverBaseUrl: HttpUrl = serverUrl.trim().removeSuffix("/").toHttpUrlOrNull()
         ?.also { if (!it.isHttps && !CleartextPolicy.isLoopback(it.host)) throw NextcloudClientException.InsecureServerUrl }
@@ -68,9 +64,12 @@ class NextcloudWebDavClient(
     private val attachmentsFolderUrl: HttpUrl =
         alphaFolderUrl.newBuilder().addPathSegment(AttachmentSyncPlanner.FOLDER_NAME).build()
 
+    /**
+     * Identifiants, adresse et dossier des notes (créé s'il manque). Le
+     * manifeste n'est pas lu : abîmé, il ne fait pas échouer le test.
+     */
     suspend fun testConnection() {
-        ensureDirectories()
-        fetchManifest()
+        listNotes()
     }
 
     suspend fun ensureDirectories() {
@@ -83,8 +82,19 @@ class NextcloudWebDavClient(
         ensureDirectory(backupsFolderUrl)
     }
 
-    suspend fun listNotes(): List<RemoteFileEntry> {
-        return propfind(notesFolderUrl, depth = 1).filter { it.href.endsWith(".json") }
+    /**
+     * Les fichiers de `notes/`. Le dossier n'est créé (MKCOL) que s'il n'existe
+     * pas encore : une synchro ordinaire ne coûte qu'un PROPFIND.
+     */
+    override suspend fun listNotes(): List<RemoteFileEntry> {
+        val entries = try {
+            propfind(notesFolderUrl, depth = 1)
+        } catch (error: NextcloudClientException.HttpStatus) {
+            if (error.code != 404) throw error
+            ensureDirectories()
+            return emptyList()
+        }
+        return entries.filter { it.href.endsWith(".json") }
     }
 
     suspend fun fetchManifest(): ManifestDto? {
@@ -93,7 +103,7 @@ class NextcloudWebDavClient(
         return CloudJsonCoder.decodeManifest(result.body)
     }
 
-    suspend fun uploadManifest(manifest: ManifestDto) {
+    override suspend fun uploadManifest(manifest: ManifestDto) {
         sendRequest(
             manifestUrl,
             "PUT",
@@ -107,7 +117,7 @@ class NextcloudWebDavClient(
      * ([CloudJsonCoder.decodeNote]) ; sinon [InvalidNoteIdentifierException],
      * et la synchro ignore cette note.
      */
-    suspend fun fetchNote(uuid: String): RemoteNotePayload? {
+    override suspend fun fetchNote(uuid: String): RemoteNotePayload? {
         val result = sendRequest(noteUrl(uuid), "GET", expectedStatusCodes = setOf(200, 404))
         if (result.statusCode == 404) return null
         return RemoteNotePayload(CloudJsonCoder.decodeNote(result.body, expectedUuid = uuid), result.headers["etag"] ?: result.headers["oc-etag"])
@@ -119,7 +129,7 @@ class NextcloudWebDavClient(
     }
 
     /** Envoie la note ; rend le nouvel ETag (nil si le serveur ne le donne pas). */
-    suspend fun uploadNote(dto: CloudNoteDto, etag: String?): String? {
+    override suspend fun uploadNote(dto: CloudNoteDto, etag: String?): String? {
         val url = noteUrl(dto.uuid)
         val headers = if (etag.isNullOrBlank()) emptyMap() else mapOf("If-Match" to etag)
         val result = sendRequest(
@@ -135,7 +145,7 @@ class NextcloudWebDavClient(
         return (result.headers["etag"] ?: result.headers["oc-etag"])?.takeIf { it.isNotBlank() }
     }
 
-    suspend fun deleteNote(uuid: String) {
+    override suspend fun deleteNote(uuid: String) {
         sendRequest(noteUrl(uuid), "DELETE", expectedStatusCodes = setOf(200, 204, 404))
     }
 
@@ -238,7 +248,7 @@ class NextcloudWebDavClient(
      * Supprime le dossier distant des pièces jointes d'une note (purge d'une
      * note supprimée depuis plus de 30 jours).
      */
-    suspend fun deleteAttachments(noteUuid: String) {
+    override suspend fun deleteAttachments(noteUuid: String) {
         sendRequest(attachmentFolderUrl(noteUuid), "DELETE", expectedStatusCodes = setOf(200, 204, 404))
     }
 
@@ -402,9 +412,20 @@ class NextcloudWebDavClient(
         val headers: Map<String, String>
     )
 
-    private companion object {
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        val XML_MEDIA_TYPE = "application/xml; charset=utf-8".toMediaType()
-        val BINARY_MEDIA_TYPE = "application/octet-stream".toMediaType()
+    internal companion object {
+        /**
+         * Mêmes limites que macOS depuis la 0.2.11 : la connexion en 15 s, puis
+         * jusqu'à 60 s de silence (un serveur chargé met plus de 15 s à
+         * répondre à un PUT ; la requête était coupée et renvoyée).
+         */
+        fun httpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val XML_MEDIA_TYPE = "application/xml; charset=utf-8".toMediaType()
+        private val BINARY_MEDIA_TYPE = "application/octet-stream".toMediaType()
     }
 }

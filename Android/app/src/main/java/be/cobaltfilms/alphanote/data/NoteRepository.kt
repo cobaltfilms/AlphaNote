@@ -2,12 +2,21 @@ package be.cobaltfilms.alphanote.data
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
+import be.cobaltfilms.alphanote.domain.EmptyNotes
+import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
+import be.cobaltfilms.alphanote.sync.CloudNoteDto
+import be.cobaltfilms.alphanote.sync.SyncMergePolicy
+import be.cobaltfilms.alphanote.sync.SyncMergeResult
+import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 /**
@@ -15,11 +24,31 @@ import java.util.UUID
  * Toute écriture locale estampille updatedAt et lastModifiedByDeviceId
  * (la synchro s'en sert pour trancher les conflits).
  */
-class NoteRepository(context: Context) {
+// Constructeur interne : les tests passent un DAO en mémoire, sans base ni contexte Android.
+class NoteRepository internal constructor(
+    private val dao: NoteDao,
+    private val deviceIdProvider: () -> String,
+    private val journalPurger: suspend () -> Unit,
+    // Null dans les tests (DAO en mémoire) : les fusions s'y font sans transaction Room.
+    private val database: AppDatabase? = null
+) {
+    constructor(context: Context) : this(
+        AppDatabase.getInstance(context.applicationContext).noteDao(),
+        { DeviceIdentity.currentDeviceId(context.applicationContext) },
+        {
+            AppDatabase.getInstance(context.applicationContext).openHelper.writableDatabase
+                .query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+        },
+        AppDatabase.getInstance(context.applicationContext)
+    )
 
-    private val appContext = context.applicationContext
-    private val dao: NoteDao = AppDatabase.getInstance(appContext).noteDao()
-    private val deviceId: String get() = DeviceIdentity.currentDeviceId(appContext)
+    private val deviceId: String get() = deviceIdProvider()
+
+    /** Lecture puis écriture d'un seul tenant (une transaction Room quand la base est là). */
+    private suspend fun <T> inTransaction(block: suspend () -> T): T {
+        val db = database ?: return block()
+        return db.withTransaction { block() }
+    }
 
     val activeNotes: Flow<List<Note>> = dao.observeActiveNotes()
     val archivedNotes: Flow<List<Note>> = dao.observeArchivedNotes()
@@ -30,19 +59,19 @@ class NoteRepository(context: Context) {
     suspend fun getAllIncludingDeleted(): List<Note> = dao.getAllIncludingDeleted()
     suspend fun getNoteById(id: Long): Note? = dao.getById(id)
 
+    /** La note [id], suivie dans la base (null : effacée). */
+    fun observeNote(id: Long): Flow<Note?> = dao.observeById(id)
+
     /** Vide le journal WAL : l'ancienne version en clair d'une note qui vient
      *  d'entrer au coffre ne reste pas dans les fichiers. */
-    suspend fun purgeJournal() = withContext(Dispatchers.IO) {
-        AppDatabase.getInstance(appContext).openHelper.writableDatabase
-            .query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-    }
+    suspend fun purgeJournal() = withContext(Dispatchers.IO) { journalPurger() }
     suspend fun getNoteByUuid(uuid: String): Note? = dao.getByUuid(uuid)
 
-    suspend fun createNote(content: String = "", keyword: String = "", title: String = ""): Note {
+    suspend fun createNote(content: String = "", keyword: String = "", title: String = "", uuid: String = UUID.randomUUID().toString().lowercase()): Note {
         val now = System.currentTimeMillis()
         val probe = Note(content = content)
         val note = Note(
-            uuid = UUID.randomUUID().toString().lowercase(),
+            uuid = uuid,
             content = content,
             keyword = keyword.ifEmpty { probe.detectKeyword() },
             title = title,
@@ -66,35 +95,85 @@ class NoteRepository(context: Context) {
         return updated
     }
 
+    /** Enregistre une frappe : le texte seulement ([NoteDao.updateTypedText]). Rend la note telle qu'écrite. */
+    suspend fun saveTypedText(note: Note): Note {
+        val keyword = note.detectKeyword()
+        val now = System.currentTimeMillis()
+        dao.updateTypedText(note.id, note.content, keyword, deviceId, now)
+        return note.copy(keyword = keyword, lastModifiedByDeviceId = deviceId, updatedAt = now, isDeleted = false, deletedAt = null)
+    }
+
     suspend fun deleteNote(note: Note) { if (note.id > 0) dao.softDelete(note.id, deviceId) }
     suspend fun archiveNote(note: Note) { if (note.id > 0) dao.setArchived(note.id, true, deviceId) }
     suspend fun unarchiveNote(note: Note) { if (note.id > 0) dao.setArchived(note.id, false, deviceId) }
     suspend fun setPinned(note: Note, pinned: Boolean) { if (note.id > 0) dao.setPinned(note.id, pinned, deviceId) }
 
-    suspend fun duplicateNote(note: Note): Note = createNote(content = note.content, keyword = note.keyword, title = note.title)
+    /**
+     * Copie de la note telle qu'elle est enregistrée : la note affichée peut
+     * être une note sécurisée déchiffrée, sa ligne est scellée. Null pour une
+     * note sécurisée pas encore chiffrée (elle attend le coffre) : sa copie
+     * serait écrite en clair.
+     */
+    suspend fun duplicateNote(note: Note, attachmentsRoot: File? = null): Note? {
+        val stored = dao.getById(note.id) ?: return null
+        if ((note.isVault || stored.isVault) && !VaultEnvelope.isSealed(stored.content)) return null
+        val uuid = UUID.randomUUID().toString().lowercase()
+        // Images et notes vocales sont des fichiers rangés par UUID : la copie
+        // reçoit les siens avant d'exister (une note sécurisée n'a pas de
+        // références lisibles, rien à copier). Celles dont le fichier manque
+        // sont retirées de la copie.
+        val content = if (attachmentsRoot == null || note.isVault || stored.isVault) stored.content
+        else withContext(Dispatchers.IO) { NoteAttachments.copyingAttachments(stored.content, stored.uuid, uuid, attachmentsRoot) }
+        return try {
+            createNote(content = content, keyword = stored.keyword, title = stored.title, uuid = uuid)
+        } catch (failure: Exception) {
+            // Copie pas enregistrée : ses fichiers, déjà copiés, ne restent pas orphelins.
+            if (attachmentsRoot != null) withContext(Dispatchers.IO + NonCancellable) { NoteAttachments.removeAllIn(attachmentsRoot, uuid) }
+            throw failure
+        }
+    }
 
-    suspend fun renameNote(note: Note, title: String): Note = updateNote(note.copy(title = title.trim()))
+    /** Titre seul (rend le titre enregistré) : ni le corps affiché, ni une frappe en attente ne sont écrits ici. */
+    suspend fun renameNote(note: Note, title: String): String {
+        val trimmed = title.trim()
+        if (note.id > 0) dao.setTitle(note.id, trimmed, deviceId)
+        return trimmed
+    }
 
     /**
-     * Sauvegarde depuis la synchronisation (upsert basé sur uuid). Une note
-     * dont l'UUID n'est pas valide est refusée : cet UUID deviendrait un nom
-     * de dossier ([NoteIdentifier]).
+     * Enregistre une note reçue d'une synchro (Nextcloud, Wi-Fi, restauration)
+     * en une seule transaction : la ligne est relue au moment d'écrire, et la
+     * version reçue n'est écrite que si elle l'emporte sur elle
+     * ([SyncMergePolicy.versionToWrite]). Une modification enregistrée pendant
+     * la synchro n'est donc jamais remplacée par une version plus ancienne.
+     * Une note dont l'UUID n'est pas valide est refusée (null) : cet UUID
+     * deviendrait un nom de dossier ([NoteIdentifier]).
      */
-    suspend fun saveFromSync(note: Note) {
-        if (!NoteIdentifier.isValidUuid(note.uuid)) {
+    suspend fun mergeFromSync(incoming: CloudNoteDto, lastSyncedAt: Long?): SyncMergeResult? {
+        if (!NoteIdentifier.isValidUuid(incoming.uuid)) {
             Log.w("NoteRepository", "Note refusée par la synchro : identifiant invalide.")
-            return
+            return null
         }
-        val existing = dao.getByUuid(note.uuid)
-        if (existing != null) {
-            dao.update(existing.copy(
-                content = note.content, keyword = note.keyword, title = note.title, position = note.position,
-                isPinned = note.isPinned, archived = note.archived, isDeleted = note.isDeleted, deletedAt = note.deletedAt,
-                lastSyncedAt = note.lastSyncedAt, lastModifiedByDeviceId = note.lastModifiedByDeviceId,
-                createdAt = note.createdAt, updatedAt = note.updatedAt
-            ))
-        } else {
-            dao.insert(note.copy(id = 0))
+        return inTransaction {
+            val existing = dao.getByUuid(incoming.uuid)
+            val current = existing?.let(CloudNoteDto::fromNote)
+            val note = SyncMergePolicy.versionToWrite(current, incoming)
+            when {
+                note == null -> SyncMergeResult(checkNotNull(current), written = false, deletedHere = false)
+                existing == null -> {
+                    dao.insert(note.toNote(existingId = null, lastSyncedAt = lastSyncedAt))
+                    SyncMergeResult(note, written = true, deletedHere = false)
+                }
+                else -> {
+                    dao.update(existing.copy(
+                        content = note.content, keyword = note.keyword, title = note.title, position = note.position,
+                        isPinned = note.isPinned, archived = note.archived, isDeleted = note.isDeleted, deletedAt = note.deletedAt,
+                        lastSyncedAt = lastSyncedAt, lastModifiedByDeviceId = note.lastModifiedByDeviceId,
+                        createdAt = note.createdAt, updatedAt = note.updatedAt
+                    ))
+                    SyncMergeResult(note, written = true, deletedHere = note.isDeleted && !existing.isDeleted)
+                }
+            }
         }
     }
 
@@ -116,6 +195,32 @@ class NoteRepository(context: Context) {
     }
 
     suspend fun markLastSynced(uuid: String, timestamp: Long = System.currentTimeMillis()) = dao.markLastSynced(uuid, timestamp)
-    suspend fun purgeDeleted(cutoff: Long) = dao.purgeDeleted(cutoff)
-    suspend fun deleteEmpty() = dao.softDeleteEmpty(deviceId)
+    /**
+     * Retire les suppressions plus anciennes que [cutoff], sauf celles de
+     * [keep] (une note dont le fichier distant n'a pas pu être lu : sa ligne
+     * attend qu'il le soit).
+     */
+    suspend fun purgeDeleted(cutoff: Long, keep: Set<String> = emptySet()) {
+        if (keep.isEmpty()) return dao.purgeDeleted(cutoff)
+        for (note in dao.getAllIncludingDeleted()) {
+            val deletedAt = note.deletedAt ?: continue
+            if (note.isDeleted && deletedAt < cutoff && note.uuid !in keep) dao.purgeDeletedNote(note.uuid, cutoff)
+        }
+    }
+
+    /**
+     * Nettoyage automatique : supprime les notes vides de la liste
+     * ([EmptyNotes]), sauf celles que [keep] garde (la note d'une note vocale
+     * en cours, qui va recevoir l'enregistrement ; demandé juste avant chaque
+     * suppression). Chaque ligne est relue au moment d'écrire
+     * ([NoteDao.softDeleteIfStillEmpty]). Rend le nombre de notes supprimées.
+     */
+    suspend fun deleteEmpty(keep: (uuid: String) -> Boolean = { false }): Int {
+        var deleted = 0
+        for (note in dao.getEmptyNoteCandidates()) {
+            if (!EmptyNotes.isDisposable(note) || keep(note.uuid)) continue
+            deleted += dao.softDeleteIfStillEmpty(note.id, note.content, note.title, deviceId)
+        }
+        return deleted
+    }
 }

@@ -7,12 +7,15 @@ import Foundation
 ///     vault: Jetons Cloudflare                 ← en clair (titre, liste, recherche)
 ///     ANVAULT1.<sel>.<itérations>.<scellé>     ← corps chiffré
 ///
-/// Le corps (tout ce qui suit la première ligne) est chiffré en AES-256-GCM
-/// avec une clé dérivée du mot de passe maître (PBKDF2-HMAC-SHA256). Le sel et
-/// le nombre d'itérations voyagent dans l'enveloppe : n'importe quel appareil
-/// qui connaît le mot de passe peut la rouvrir, sans métadonnées à synchroniser.
-/// Base64 URL sans remplissage ; scellé = nonce (12) ‖ chiffré ‖ tag (16).
-/// Même format sur Android (VaultEnvelope.kt).
+/// Le corps (tout ce qui suit la première ligne, qui s'arrête à la première fin
+/// de ligne : LF, CRLF, CR, U+2028…) est chiffré en AES-256-GCM avec une clé
+/// dérivée du mot de passe maître (PBKDF2-HMAC-SHA256). Un LF seul sépare
+/// toujours le titre de la ligne ANVAULT1. Le sel et le nombre d'itérations
+/// voyagent dans l'enveloppe : n'importe quel appareil qui connaît le mot de
+/// passe peut la rouvrir, sans métadonnées à synchroniser. Base64 URL sans
+/// remplissage, sous sa seule forme canonique ; scellé = nonce (12) ‖ chiffré
+/// ‖ tag (16). Même format sur Android (VaultEnvelope.kt) ; vecteurs communs
+/// dans VaultTests.swift et VaultEnvelopeTest.kt.
 enum VaultEnvelope {
     static let keyword = "vault"
     static let prefix = "ANVAULT1."
@@ -45,10 +48,25 @@ enum VaultEnvelope {
         return line == keyword || line.hasPrefix(keyword + ":")
     }
 
-    /// Première ligne et reste d'un contenu.
-    static func split(_ content: String) -> (header: String, body: String) {
-        guard let newline = content.firstIndex(of: "\n") else { return (content, "") }
-        return (String(content[..<newline]), String(content[content.index(after: newline)...]))
+    /// Ligne de titre d'un contenu à sceller, et le reste, fin de ligne
+    /// comprise. Le titre s'arrête à la première fin de ligne, quelle qu'elle
+    /// soit (LF, CRLF, CR, U+2028…), cherchée sur les scalaires Unicode : en
+    /// Swift, CRLF est un seul caractère, différent de "\n", et la recherche
+    /// par caractère laissait tout le texte sur la ligne de titre, en clair.
+    /// Même règle que VaultEnvelope.kt.
+    static func split(_ content: String) -> (header: String, rest: String) {
+        let scalars = content.unicodeScalars
+        guard let end = scalars.firstIndex(where: isLineTerminator) else { return (content, "") }
+        return (String(Substring(scalars[..<end])), String(Substring(scalars[end...])))
+    }
+
+    /// Fins de ligne reconnues (celles de `CharacterSet.newlines`, comme la
+    /// détection du mot-clé) : LF, VT, FF, CR, NEL, LS, PS.
+    static func isLineTerminator(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0A...0x0D, 0x85, 0x2028, 0x2029: return true
+        default: return false
+        }
     }
 
     /// Le contenu est-il déjà scellé (corps = une enveloppe) ?
@@ -56,19 +74,68 @@ enum VaultEnvelope {
         parse(content) != nil
     }
 
+    /// Enveloppe de l'ancien format dont la ligne de titre contient une fin de
+    /// ligne (CR, CRLF, U+2028…) : du texte y est resté lisible, ou macOS ≤ 0.6.2
+    /// ne la relit pas. À rouvrir et resceller quand le coffre est ouvert.
+    static func needsResealing(_ content: String) -> Bool {
+        guard let parsed = parse(content) else { return false }
+        return parsed.header.unicodeScalars.contains(where: isLineTerminator)
+    }
+
+    /// Relit la ligne de titre puis la ligne ANVAULT1. Le titre va jusqu'au
+    /// premier LF (format actuel ; un CR final y reste dans l'ancien format
+    /// Android des textes à fins de ligne Windows) ou, à défaut, jusqu'au
+    /// premier LF qui ne suit pas un CR (ancien format macOS, dont la ligne de
+    /// titre gardait le texte) : tout ce que l'une ou l'autre app relisait
+    /// reste lisible, rien de plus. Même règle que VaultEnvelope.kt.
     static func parse(_ content: String) -> Parsed? {
-        let (header, body) = split(content)
-        let token = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scalars = content.unicodeScalars
+        guard let firstLF = scalars.firstIndex(of: "\n") else { return nil }
+        if let parsed = parse(scalars, lineFeed: firstLF) { return parsed }
+        var lineFeed = firstLF
+        while lineFeed != scalars.startIndex, scalars[scalars.index(before: lineFeed)] == "\r" {
+            guard let next = scalars[scalars.index(after: lineFeed)...].firstIndex(of: "\n") else { return nil }
+            lineFeed = next
+        }
+        return lineFeed == firstLF ? nil : parse(scalars, lineFeed: lineFeed)
+    }
+
+    private static func parse(_ scalars: String.UnicodeScalarView, lineFeed: String.UnicodeScalarView.Index) -> Parsed? {
+        var token = scalars[scalars.index(after: lineFeed)...]
+        while let first = token.first, isEnvelopeSpace(first) { token.removeFirst() }
+        while let last = token.last, isEnvelopeSpace(last) { token.removeLast() }
         // L'en-tête peut être en cours de frappe (« vaul: … ») : seul le corps compte.
-        guard token.hasPrefix(prefix) else { return nil }
-        let parts = token.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
+        guard token.starts(with: prefix.unicodeScalars) else { return nil }
+        let parts = String(Substring(token.dropFirst(prefix.unicodeScalars.count)))
+            .split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3,
-              let salt = Data(base64URL: String(parts[0])), salt.count == saltLength,
-              let iterations = Int(parts[1]), iterationRange.contains(iterations),
-              let sealed = Data(base64URL: String(parts[2])), sealed.count >= 12 + 16 else {
+              let salt = canonicalBase64URL(parts[0]), salt.count == saltLength,
+              let iterations = canonicalDecimal(parts[1]), iterationRange.contains(iterations),
+              let sealed = canonicalBase64URL(parts[2]), sealed.count >= 12 + 16 else {
             return nil
         }
-        return Parsed(header: header, salt: salt, iterations: iterations, sealed: sealed)
+        return Parsed(header: String(Substring(scalars[..<lineFeed])), salt: salt, iterations: iterations, sealed: sealed)
+    }
+
+    /// Blancs tolérés autour de la ligne ANVAULT1 (les mêmes sur Android).
+    private static func isEnvelopeSpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || scalar == "\t" || isLineTerminator(scalar)
+    }
+
+    /// Base64 URL sans remplissage, sous la seule forme qu'écrit `base64URL` :
+    /// un autre alphabet, un remplissage ou un champ retouché est refusé, à
+    /// l'identique sur Android.
+    private static func canonicalBase64URL(_ field: Substring) -> Data? {
+        let text = String(field)
+        guard let data = Data(base64URL: text), data.base64URL == text else { return nil }
+        return data
+    }
+
+    /// Entier décimal écrit comme `String(n)` : ni signe +, ni zéro en tête,
+    /// ni chiffres non ASCII (Kotlin les acceptait, Swift non).
+    private static func canonicalDecimal(_ field: Substring) -> Int? {
+        guard let value = Int(field), String(value) == field else { return nil }
+        return value
     }
 
     // MARK: - Clés
@@ -107,10 +174,10 @@ enum VaultEnvelope {
     /// Chiffre tout ce qui suit la première ligne ; celle-ci reste en clair.
     static func seal(_ content: String, key: SymmetricKey, salt: Data, iterations: Int = iterations,
                      nonce: AES.GCM.Nonce = AES.GCM.Nonce()) throws -> String {
-        let header = split(content).header
-        // Tout ce qui suit le titre, saut de ligne compris : l'ouverture rend
-        // exactement le texte scellé.
-        let rest = String(content.dropFirst(header.count))
+        // Tout ce qui suit le titre, fin de ligne comprise (LF, CRLF, U+2028…) :
+        // l'ouverture rend exactement le texte scellé. La ligne ANVAULT1 suit
+        // toujours un LF seul, que toutes les versions relisent.
+        let (header, rest) = split(content)
         let box = try AES.GCM.seal(Data(rest.utf8), using: key, nonce: nonce, authenticating: associatedData)
         guard let combined = box.combined else { throw Failure.malformed }
         return header + "\n" + prefix + salt.base64URL + "." + String(iterations) + "." + combined.base64URL

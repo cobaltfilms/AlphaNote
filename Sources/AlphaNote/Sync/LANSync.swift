@@ -20,6 +20,8 @@ import Network
 extension Notification.Name {
     /// Un téléphone vient de s'appairer : les réglages relisent la liste.
     static let alphaNoteLANPairingDidChange = Notification.Name("alphaNoteLANPairingDidChange")
+    /// L'écoute du Mac a changé d'état (annoncée, en attente du réseau, en échec).
+    static let alphaNoteLANServerStatusDidChange = Notification.Name("alphaNoteLANServerStatusDidChange")
 }
 
 // MARK: - HTTP minimal
@@ -257,6 +259,8 @@ final class LANPairing {
     /// Protocole 1 (HTTP en clair, jeton `Bearer`) : ces appairages sont effacés.
     static let legacyPairedDevicesKey = "lanPairedDevices"
     static let legacyRevokedKey = "lanLegacyPairingsRevoked"
+    /// L'avis « appairez de nouveau » n'a pas encore été montré dans la fenêtre des notes.
+    static let repairingNoticePendingKey = "lanRepairingNoticePending"
     static let serverIdKey = "lanServerId"
     static let maxDeviceNameLength = 100
     /// Après un refus du trousseau, il n'est pas redemandé avant ce délai par
@@ -279,6 +283,11 @@ final class LANPairing {
     private var keys: [String: Data]?
     private var keysFailedAt: Date?
     private var keychainRefusedPairing = false
+    /// Le dernier code a été annulé après `maxAttempts` essais faux.
+    private var codeCancelledAfterAttempts = false
+    /// Le trousseau n'a pas donné les clés au dernier essai (sous `lock`,
+    /// lisible par les réglages sans attendre une question du trousseau).
+    private var keychainFailed = false
 
     init(defaults: UserDefaults = .standard, keyStore: LANKeyStore = LANKeychainKeyStore()) {
         self.defaults = defaults
@@ -301,8 +310,21 @@ final class LANPairing {
         guard defaults.object(forKey: Self.legacyPairedDevicesKey) != nil else { return false }
         defaults.removeObject(forKey: Self.legacyPairedDevicesKey)
         defaults.set(true, forKey: Self.legacyRevokedKey)
+        defaults.set(true, forKey: Self.repairingNoticePendingKey)
         return true
     }
+
+    /// Vrai une seule fois, après l'effacement des anciens appairages et tant
+    /// qu'aucun téléphone n'a été appairé de nouveau : la fenêtre des notes le
+    /// dit alors (sans ouvrir les Réglages). Les appels suivants rendent faux.
+    func takeRepairingNotice() -> Bool {
+        guard defaults.bool(forKey: Self.repairingNoticePendingKey) else { return false }
+        defaults.removeObject(forKey: Self.repairingNoticePendingKey)
+        return needsRepairingNotice
+    }
+
+    /// Texte de l'avis, montré une fois dans la fenêtre des notes.
+    static let repairingNotice = "La synchro Wi-Fi est maintenant chiffrée : l'ancien appairage du téléphone a été effacé. Appairez-le de nouveau dans Réglages › Synchronisation › Réseau local."
 
     /// Des appairages de l'ancien protocole ont été effacés et aucun téléphone
     /// n'a encore été appairé de nouveau : les réglages le disent.
@@ -347,7 +369,40 @@ final class LANPairing {
         expiresAt = now.addingTimeInterval(Self.codeLifetime)
         attempts = 0
         keychainRefusedPairing = false
+        codeCancelledAfterAttempts = false
         return newCode
+    }
+
+    /// Ce que les réglages montrent du code : le code tant qu'il vaut, sa fin,
+    /// les essais faux déjà faits, et s'il a été annulé après trop d'essais.
+    struct CodeStatus: Equatable {
+        var code: String?
+        var expiresAt: Date?
+        var failedAttempts = 0
+        var cancelledAfterTooManyAttempts = false
+
+        var remainingAttempts: Int { max(0, LANPairing.maxAttempts - failedAttempts) }
+    }
+
+    func codeStatus(now: Date = Date()) -> CodeStatus {
+        lock.lock(); defer { lock.unlock() }
+        guard code != nil, now < expiresAt else {
+            return CodeStatus(cancelledAfterTooManyAttempts: codeCancelledAfterAttempts)
+        }
+        return CodeStatus(code: code, expiresAt: expiresAt, failedAttempts: attempts)
+    }
+
+    /// Le trousseau a refusé les clés d'appairage au dernier essai (ouverture
+    /// d'une session par un téléphone, démarrage) : les téléphones ne peuvent
+    /// plus se connecter. Les réglages le disent, avec « Réessayer ».
+    var keychainUnavailable: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return keychainFailed
+    }
+
+    private func setKeychainFailed(_ failed: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        keychainFailed = failed
     }
 
     /// Le dernier appairage a échoué parce que le trousseau a refusé la clé
@@ -371,11 +426,15 @@ final class LANPairing {
         return code
     }
 
+    /// Retire le code ; l'avis « Code annulé » ne vaut que pour ce code (un
+    /// arrêt de la synchro Wi-Fi l'efface aussi). Après trop d'essais faux,
+    /// `complete` le remet juste après.
     private func clearCode() {
         code = nil
         codeKey = nil
         attempts = 0
         expiresAt = .distantPast
+        codeCancelledAfterAttempts = false
     }
 
     // MARK: Téléphones
@@ -419,9 +478,11 @@ final class LANPairing {
             let loaded = try keyStore.loadKeys()
             keys = loaded
             keysFailedAt = nil
+            setKeychainFailed(false)
             return loaded
         } catch {
             keysFailedAt = now
+            setKeychainFailed(true)
             throw error
         }
     }
@@ -452,7 +513,10 @@ final class LANPairing {
         }
         guard LANCrypto.isValid(tag: request.tag, key: LANCrypto.pairRequestTagKey(codeKey: codeKey), transcript) else {
             attempts += 1
-            if attempts >= Self.maxAttempts { clearCode() }
+            if attempts >= Self.maxAttempts {
+                clearCode()
+                codeCancelledAfterAttempts = true
+            }
             lock.unlock()
             return .refused
         }
@@ -492,6 +556,7 @@ final class LANPairing {
         devices.append(LANPairedDevice(deviceId: request.deviceId, name: request.deviceName, pairedAt: now))
         storeDevices()
         defaults.removeObject(forKey: Self.legacyRevokedKey)
+        defaults.removeObject(forKey: Self.repairingNoticePendingKey)
         lock.unlock()
 
         return .accepted(LANPairResponse(serverKey: serverKey, serverNonce: serverNonce, serverId: serverId,
@@ -629,27 +694,72 @@ final class LANSessionStore {
 /// Accès aux notes, abstrait pour les tests (la vraie implémentation passe par GRDB).
 protocol LANNoteStore {
     func allNotes() -> [CloudNoteDTO]
-    /// Fusionne une note reçue et retourne la version qui fait autorité.
-    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO
+    /// Fusionne une note reçue et retourne la version qui fait autorité ; nil
+    /// si ce Mac n'a pas pu l'enregistrer (le téléphone la compte refusée).
+    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO?
+    /// Comme `merge`, et dit si la base a été écrite (la version reçue l'a
+    /// emporté). Par défaut : écrite si la version gardée est la version reçue.
+    func mergeReportingWrite(incoming: CloudNoteDTO, now: Date) -> LANMergeOutcome?
+}
+
+/// Ce que le Mac a fait d'une note reçue.
+struct LANMergeOutcome: Equatable {
+    /// La version qui fait autorité, renvoyée au téléphone.
+    let stored: CloudNoteDTO
+    /// La base du Mac a changé : la fenêtre se recharge.
+    let written: Bool
+}
+
+extension LANNoteStore {
+    func mergeReportingWrite(incoming: CloudNoteDTO, now: Date) -> LANMergeOutcome? {
+        merge(incoming: incoming, now: now).map { LANMergeOutcome(stored: $0, written: $0 == incoming) }
+    }
+}
+
+/// Règle des 30 jours de la synchro Nextcloud, appliquée aussi au Wi-Fi : une
+/// suppression plus ancienne n'est plus échangée (l'autre côté l'a peut-être
+/// déjà purgée ; la renvoyer la ferait revenir à chaque passe).
+enum LANTombstones {
+    static func isExpired(_ note: CloudNoteDTO, now: Date) -> Bool {
+        guard note.isDeleted, let deletedAt = note.deletedAt else { return false }
+        let cutoff = Calendar.current.date(byAdding: .day, value: -SyncEngine.tombstoneRetentionDays, to: now) ?? now
+        return deletedAt < cutoff
+    }
 }
 
 struct LANDatabaseNoteStore: LANNoteStore {
+    /// Dossier des pièces jointes (un dossier temporaire dans les tests).
+    var attachmentsRoot: URL = NoteAttachments.rootDirectory
+
     func allNotes() -> [CloudNoteDTO] {
-        Note.fetchAllIncludingDeleted().filter { NoteIdentifier.isValidUUID($0.uuid) }.map(CloudNoteDTO.init(note:))
+        let now = Date()
+        return Note.fetchAllIncludingDeleted().filter { NoteIdentifier.isValidUUID($0.uuid) }.map(CloudNoteDTO.init(note:))
+            .filter { !LANTombstones.isExpired($0, now: now) }
     }
 
-    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO {
-        let existing = Note.fetchAllIncludingDeleted().first { $0.uuid == incoming.uuid }
-        guard let existing else {
-            Note.saveFromSync(incoming.toNote(existingID: nil, lastSyncedAt: now))
-            return incoming
+    /// Lecture de la ligne et écriture du gagnant en une seule transaction
+    /// (`Note.mergeFromSync`) : ni relecture de toute la table à chaque note,
+    /// ni modification faite ici entre-temps remplacée par une version plus ancienne.
+    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO? {
+        mergeReportingWrite(incoming: incoming, now: now)?.stored
+    }
+
+    func mergeReportingWrite(incoming: CloudNoteDTO, now: Date) -> LANMergeOutcome? {
+        // Suppression expirée d'une note que ce Mac n'a pas (ou plus) : rien à garder.
+        if LANTombstones.isExpired(incoming, now: now), Note.fetchByUUID(incoming.uuid) == nil {
+            return LANMergeOutcome(stored: incoming, written: false)
         }
-        let localDTO = CloudNoteDTO(note: existing)
-        let winner = SyncEngine.resolveConflict(localDTO, incoming)
-        if winner != localDTO {
-            Note.saveFromSync(winner.toNote(existingID: existing.id, lastSyncedAt: now))
+        guard let result = Note.mergeFromSync(incoming, lastSyncedAt: now) else { return nil }
+        if result.deletedHere {
+            // Supprimée sur le téléphone : ses pièces jointes ne restent pas sur
+            // ce disque (après la note vocale qui s'y enregistre peut-être).
+            NoteAttachments.Recordings.removeAfterSyncDeletion(noteUUID: incoming.uuid, root: attachmentsRoot)
         }
-        return winner
+        if result.written {
+            // Ce qui arrive par le Wi-Fi part aussi vers Nextcloud, sans attendre l'intervalle.
+            DispatchQueue.main.async { SyncEngine.shared.notifyLocalChange() }
+        }
+        return LANMergeOutcome(stored: result.stored, written: result.written)
     }
 }
 
@@ -665,6 +775,9 @@ struct LANSyncRouter {
     let serverName: String
     var now: () -> Date = { Date() }
     var entropy = LANEntropy()
+    /// Appelé quand une note reçue a changé la base du Mac : la fenêtre et
+    /// les rappels doivent se recharger (`LANSyncServer` regroupe les appels).
+    var onNotesChanged: (() -> Void)?
 
     func handle(_ request: LANRequest) -> LANResponse {
         let path = request.path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? request.path
@@ -714,6 +827,8 @@ struct LANSyncRouter {
                 "tag": response.tag.base64EncodedString()
             ])
         case .refused:
+            // Code faux, expiré ou annulé : les réglages le disent (essais restants).
+            Self.postPairingChange()
             return .error(403, "code")
         case .invalidKey:
             return .error(400, "invalid")
@@ -723,6 +838,12 @@ struct LANSyncRouter {
                 NotificationCenter.default.post(name: .alphaNoteLANPairingDidChange, object: nil)
             }
             return .error(503, "storage")
+        }
+    }
+
+    static func postPairingChange() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .alphaNoteLANPairingDidChange, object: nil)
         }
     }
 
@@ -744,6 +865,8 @@ struct LANSyncRouter {
             guard let stored = try pairing.pairKey(for: deviceId, now: now()) else { return .error(401, "unpaired") }
             pairKey = stored
         } catch {
+            // Le trousseau refuse les clés : les réglages le disent, avec « Réessayer ».
+            Self.postPairingChange()
             return .error(503, "storage")
         }
 
@@ -815,7 +938,10 @@ struct LANSyncRouter {
     func handleInner(method: String, path: String, body: Data) -> (status: Int, body: Data) {
         switch (method, path) {
         case ("GET", "/notes"):
-            guard let data = try? Self.encoder.encode(store.allNotes()) else { return Self.innerError(500, "encodage") }
+            // Filet de sécurité : une note sécurisée dont le texte n'est pas
+            // chiffré ne quitte jamais ce Mac, quel que soit le chemin qui l'a écrite.
+            let notes = store.allNotes().filter { !$0.exposesVaultText }
+            guard let data = try? Self.encoder.encode(notes) else { return Self.innerError(500, "encodage") }
             return (200, data)
 
         case ("PUT", _) where path.hasPrefix("/notes/"):
@@ -825,7 +951,16 @@ struct LANSyncRouter {
                   let incoming = try? Self.decoder.decode(CloudNoteDTO.self, from: body), incoming.uuid == uuid else {
                 return Self.innerError(400, "note invalide")
             }
-            let winner = store.merge(incoming: incoming, now: now())
+            // Pas enregistrée ici (base pleine, verrouillée…) : le téléphone la compte refusée.
+            guard let outcome = store.mergeReportingWrite(incoming: incoming, now: now()) else {
+                return Self.innerError(503, "enregistrement impossible")
+            }
+            // Le Mac a écrit la version du téléphone (note nouvelle ou plus
+            // récente) : sa base a changé. Il avait déjà la même, ou mieux : rien à recharger.
+            if outcome.written { onNotesChanged?() }
+            let winner = outcome.stored
+            // Sa version à lui l'emporte, mais son texte sécurisé n'est pas chiffré : elle ne part pas.
+            if winner != incoming, winner.exposesVaultText { return Self.innerError(503, "enregistrement impossible") }
             guard let data = try? Self.encoder.encode(winner) else { return Self.innerError(500, "encodage") }
             return (200, data)
 
@@ -891,6 +1026,48 @@ final class LANSyncServer {
     /// Appelé (sur la file du serveur) quand l'écoute est prête, avec le port.
     var onReady: ((UInt16) -> Void)?
 
+    /// État de l'écoute, montré sous l'interrupteur des réglages.
+    enum Status: Equatable {
+        case stopped
+        case starting
+        /// Annoncée sur le réseau local.
+        case ready(port: UInt16)
+        /// Pas de réseau utilisable pour l'instant (ou accès au réseau local
+        /// refusé) : le système réessaie de lui-même.
+        case waiting(String)
+        /// L'écoute a échoué : nouvel essai après `retryDelay`.
+        case failed(String)
+    }
+
+    private let statusLock = NSLock()
+    private var currentStatus: Status = .stopped
+    var status: Status {
+        statusLock.lock(); defer { statusLock.unlock() }
+        return currentStatus
+    }
+
+    /// Appelé (sur la file du serveur) à chaque changement d'état ; les
+    /// réglages reçoivent aussi `.alphaNoteLANServerStatusDidChange`.
+    var onStatusChange: ((Status) -> Void)?
+
+    /// Après un échec de l'écoute, délai avant un nouvel essai (une écoute
+    /// échouée ne repart pas : une nouvelle est créée).
+    var retryDelay: TimeInterval = 30
+    /// Activée par l'utilisateur (entre `start` et `stop`) : les nouveaux essais n'ont lieu que dans ce cas.
+    private var wanted = false
+    private var startOptions = (advertise: true, loopbackOnly: false, port: NWEndpoint.Port.any)
+
+    /// Notes reçues : `.alphaNoteDidSync` est posté (fil principal) une fois
+    /// par rafale, `notesChangedDelay` après la dernière note qui a changé la
+    /// base (une première synchro de milliers de notes ne recharge pas la
+    /// fenêtre à chaque note), et au plus tard `notesChangedMaxDelay` après
+    /// la première : pendant une longue passe, la fenêtre ne reste pas sur
+    /// d'anciennes copies (qu'une frappe réécrirait).
+    var notesChangedDelay: TimeInterval = 0.3
+    var notesChangedMaxDelay: TimeInterval = 5
+    private var notesChangedNotice: DispatchWorkItem?
+    private var notesChangedPendingSince: DispatchTime?
+
     init(pairing: LANPairing, store: LANNoteStore, serverName: String = Host.current().localizedName ?? "AlphaNote") {
         self.pairing = pairing
         self.store = store
@@ -901,45 +1078,116 @@ final class LANSyncServer {
 
     /// Réglages de l'écoute : TCP, connexions du lien local seulement (rien de
     /// routé depuis un autre réseau), jamais par le réseau cellulaire.
-    static func parameters(loopbackOnly: Bool = false) -> NWParameters {
+    static func parameters(loopbackOnly: Bool = false, port: NWEndpoint.Port = .any) -> NWParameters {
         let parameters = NWParameters.tcp
         parameters.acceptLocalOnly = true
         parameters.prohibitedInterfaceTypes = [.cellular]
         if loopbackOnly {
-            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
         }
         return parameters
     }
 
-    /// `advertise` et `loopbackOnly` ne changent que pour les tests (écoute sur
-    /// 127.0.0.1, sans annonce Bonjour).
-    func start(advertise: Bool = true, loopbackOnly: Bool = false) {
-        guard listener == nil else { return }
+    /// `advertise`, `loopbackOnly` et `port` ne changent que pour les tests
+    /// (écoute sur 127.0.0.1, sans annonce Bonjour, sur un port imposé).
+    func start(advertise: Bool = true, loopbackOnly: Bool = false, port: NWEndpoint.Port = .any) {
+        // Base de secours en mémoire : les téléphones ne synchronisent pas avec elle.
+        guard listener == nil, !wanted, !DatabaseManager.shared.isTemporary else { return }
+        wanted = true
+        startOptions = (advertise, loopbackOnly, port)
         // Le trousseau est lu maintenant, hors du fil principal : s'il doit poser
         // une question, c'est à l'activation, pas à l'arrivée d'une requête.
+        // Une fois seulement : les nouveaux essais de l'écoute ne le redemandent pas.
         queue.async { [pairing] in pairing.preloadKeys() }
+        startListener()
+    }
+
+    /// Crée et démarre une écoute (à l'activation, et après un échec).
+    private func startListener() {
+        setStatus(.starting)
         do {
-            let listener = try NWListener(using: Self.parameters(loopbackOnly: loopbackOnly))
-            if advertise {
+            let listener = try NWListener(using: Self.parameters(loopbackOnly: startOptions.loopbackOnly, port: startOptions.port))
+            if startOptions.advertise {
                 var txt = NWTXTRecord()
                 txt["v"] = String(LANProtocol.version)
                 txt["id"] = pairing.serverId
                 listener.service = NWListener.Service(name: serverName, type: Self.serviceType, txtRecord: txt)
             }
             listener.stateUpdateHandler = { [weak self, weak listener] state in
-                if case .ready = state, let port = listener?.port?.rawValue { self?.onReady?(port) }
+                guard let self, let listener else { return }
+                switch state {
+                case .ready:
+                    let port = listener.port?.rawValue ?? 0
+                    self.setStatus(.ready(port: port))
+                    self.onReady?(port)
+                case let .waiting(error):
+                    self.setStatus(.waiting(Self.describe(error)))
+                case let .failed(error):
+                    self.listenerFailed(listener, error: error)
+                default:
+                    break
+                }
             }
             listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
             listener.start(queue: queue)
             self.listener = listener
         } catch {
-            print("[LANSync] impossible de démarrer : \(error)")
+            listener = nil
+            setStatus(.failed(Self.describe(error)))
+            scheduleRetry()
         }
     }
 
+    /// Sur la file du serveur. Une écoute échouée ne repart pas : elle est
+    /// fermée, et une nouvelle est créée après `retryDelay`, tant que
+    /// l'utilisateur n'a pas désactivé la synchro.
+    private func listenerFailed(_ failed: NWListener, error: NWError) {
+        failed.cancel()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.listener === failed else { return }
+            self.listener = nil
+            self.setStatus(.failed(Self.describe(error)))
+            self.scheduleRetry()
+        }
+    }
+
+    private func scheduleRetry() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+            guard let self, self.wanted, self.listener == nil else { return }
+            self.startListener()
+        }
+    }
+
+    private func setStatus(_ status: Status) {
+        statusLock.lock()
+        let changed = currentStatus != status
+        currentStatus = status
+        statusLock.unlock()
+        guard changed else { return }
+        onStatusChange?(status)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .alphaNoteLANServerStatusDidChange, object: self)
+        }
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if case let .posix(code) = error as? NWError {
+            switch code {
+            case .EADDRINUSE: return "le port est déjà pris"
+            case .EACCES, .EPERM: return "accès au réseau local refusé"
+            case .ENETDOWN, .ENETUNREACH: return "pas de réseau"
+            default: break
+            }
+        }
+        if case .dns = error as? NWError { return "annonce Bonjour refusée" }
+        return (error as NSError).localizedDescription
+    }
+
     func stop() {
+        wanted = false
         listener?.cancel()
         listener = nil
+        setStatus(.stopped)
         pairing.cancelPairing()
         sessions.removeAll()
         queue.async { [weak self] in
@@ -960,7 +1208,29 @@ final class LANSyncServer {
     }
 
     private var router: LANSyncRouter {
-        LANSyncRouter(pairing: pairing, sessions: sessions, store: store, serverName: serverName)
+        var router = LANSyncRouter(pairing: pairing, sessions: sessions, store: store, serverName: serverName)
+        router.onNotesChanged = { [weak self] in self?.notesChanged() }
+        return router
+    }
+
+    /// Sur la file du serveur. Sans cet avis, la fenêtre garderait l'ancienne
+    /// copie de la note et la réécrirait à la frappe suivante (NoteListView et
+    /// ReminderScheduler écoutent `.alphaNoteDidSync`).
+    private func notesChanged() {
+        notesChangedNotice?.cancel()
+        let now = DispatchTime.now()
+        let firstChange = notesChangedPendingSince ?? now
+        notesChangedPendingSince = firstChange
+        let notice = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.notesChangedNotice = nil
+            self.notesChangedPendingSince = nil
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .alphaNoteDidSync, object: self) }
+        }
+        notesChangedNotice = notice
+        // Pas plus tard que `notesChangedMaxDelay` après la première note de la rafale.
+        let deadline = min(now + notesChangedDelay, firstChange + notesChangedMaxDelay)
+        queue.asyncAfter(deadline: deadline, execute: notice)
     }
 
     private func accept(_ connection: NWConnection) {

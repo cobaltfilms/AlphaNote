@@ -1,0 +1,17 @@
+{
+  "comment": "Note vide (Note.isDisposable sur macOS/iOS, EmptyNotes.isDisposable sur Android) : ni texte ni titre hors espaces et fins de ligne, au sens de CharacterSet.whitespacesAndNewlines (tabulation, espaces Unicode Zs dont l'insécable, U+200B, LF, VT, FF, CR, NEL, U+2028, U+2029). U+001C à U+001F ne sont pas des espaces : une note qui en contient n'est pas vide. Lu par CoreLogicTests.swift (Mac, iOS) et EmptyNoteCleanupTest.kt (Android) : le nettoyage supprime les mêmes notes partout. 'empty' : la note est vide.",
+  "cases": [
+    { "content": "", "title": "", "empty": true },
+    { "content": " \n\t\r\n", "title": "", "empty": true },
+    { "content": "\u00a0", "title": "", "empty": true },
+    { "content": "\u2028\u2029\u0085", "title": "", "empty": true },
+    { "content": "\u3000\u2003\u202f\u205f\u1680", "title": "", "empty": true },
+    { "content": "\u200b", "title": "", "empty": true },
+    { "content": "\u000b\u000c", "title": "", "empty": true },
+    { "content": "", "title": "\u2028 ", "empty": true },
+    { "content": "\u001f", "title": "", "empty": false },
+    { "content": "\u001c\u001d", "title": "", "empty": false },
+    { "content": "x", "title": "", "empty": false },
+    { "content": "\u2028", "title": "Réunion", "empty": false }
+  ]
+}

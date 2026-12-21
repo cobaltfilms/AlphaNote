@@ -6,7 +6,6 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
-import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.services.PasswordSlot
 import be.cobaltfilms.alphanote.services.SecurePasswordStore
@@ -30,6 +29,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -42,6 +42,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.security.GeneralSecurityException
 import java.security.KeyPair
 import java.security.PrivateKey
@@ -418,7 +419,8 @@ class LanChannel internal constructor(
 
     /**
      * Envoie la note ; le Mac répond avec la version qui fait autorité.
-     * Null : le Mac refuse cette note (invalide ou trop lourde) — les autres passent.
+     * Null : le Mac refuse cette note (invalide ou trop lourde), ou n'a pas pu
+     * l'enregistrer (503) — les autres passent.
      */
     suspend fun pushNote(dto: CloudNoteDto): CloudNoteDto? {
         val body = CloudJsonCoder.encodeNote(dto).toByteArray(Charsets.UTF_8)
@@ -437,7 +439,7 @@ class LanChannel internal constructor(
             } catch (error: InvalidNoteIdentifierException) {
                 throw LanSyncException(200, "note")
             }
-            400, 413 -> null
+            400, 413, 503 -> null
             else -> throw LanSyncException(reply.status, "note")
         }
     }
@@ -448,52 +450,96 @@ class LanChannel internal constructor(
     }
 }
 
-/** Ce dont une passe a besoin dans la base (abstrait pour les tests). */
-interface LanNoteSource {
-    suspend fun getAllIncludingDeleted(): List<Note>
-    suspend fun saveFromSync(note: Note)
-    suspend fun markLastSynced(uuid: String, timestamp: Long)
-}
-
 /**
  * Une passe de synchro : fusion avec la même politique que Nextcloud (SyncMergePolicy),
- * puis envoi des notes locales qui doivent partir.
+ * puis envoi des notes locales qui doivent partir. Les suppressions de plus de
+ * 30 jours ne sont plus échangées (l'autre côté les a peut-être purgées : les
+ * renvoyer les ferait revenir à chaque passe). Elles ne sont pas purgées ici :
+ * comme sur le Mac, seule la synchro Nextcloud les purge, après avoir retiré
+ * leur fichier du serveur (purgée avant, la ligne ne retirait jamais le
+ * fichier, et la note revenait de Nextcloud).
  */
 class LanSyncEngine(
-    private val notes: LanNoteSource,
+    private val notes: SyncNoteSource,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
-    data class Report(val applied: Int, val pushed: Int, val refused: Int = 0)
+    data class Report(
+        val applied: Int,
+        val pushed: Int,
+        val refused: Int = 0,
+        /** Notes sécurisées dont le texte n'est pas chiffré : gardées ici, jamais envoyées. */
+        val withheld: Int = 0
+    )
 
     suspend fun sync(channel: LanChannel): Report {
         val now = clock()
+        val cutoff = now - SyncMergePolicy.TOMBSTONE_RETENTION_MS
         val remote = channel.fetchNotes().associateBy { it.uuid }
 
-        val localBefore = notes.getAllIncludingDeleted().associateBy { it.uuid }
+        val localUuids = notes.getAllIncludingDeleted().mapTo(mutableSetOf()) { it.uuid }
         var applied = 0
-        for ((uuid, merged) in SyncMergePolicy.merge(localBefore, remote)) {
-            val existing = localBefore[uuid]
-            if (existing == null || CloudNoteDto.fromNote(existing) != merged) {
-                notes.saveFromSync(merged.toNote(existing?.id, now))
-                applied++
-            }
+        for ((uuid, incoming) in remote) {
+            // Suppression expirée d'une note que ce téléphone n'a pas (ou plus) : rien à garder.
+            if (uuid !in localUuids && SyncMergePolicy.isExpiredTombstone(incoming, cutoff)) continue
+            // Relue et écrite en une transaction : une modification faite pendant la passe reste.
+            val merged = notes.mergeFromSync(incoming, now) ?: continue
+            if (merged.written) applied++
+            if (merged.deletedHere) notes.removeAttachments(uuid)
         }
 
         // Relecture après fusion : ce qui vient d'arriver ne doit pas repartir.
         var pushed = 0
         var refused = 0
+        var withheld = 0
         for (note in notes.getAllIncludingDeleted()) {
             if (!NoteIdentifier.isValidUuid(note.uuid)) continue // jamais dans un chemin de requête
             val local = CloudNoteDto.fromNote(note)
             val remoteCopy = remote[note.uuid]
-            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy, note.lastSyncedAt)) continue
+            if (remoteCopy == null && SyncMergePolicy.isExpiredTombstone(local, cutoff)) continue
+            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy)) continue
+            // Filet de sécurité : une note sécurisée dont le texte n'est pas
+            // chiffré ne quitte jamais ce téléphone, quel que soit le chemin qui l'a écrite.
+            if (local.exposesVaultText) { withheld++; continue }
             val winner = channel.pushNote(local)
             if (winner == null) { refused++; continue }
-            if (winner != local) notes.saveFromSync(winner.toNote(note.id, now))
+            // Supprimée sur le Mac entre-temps : ses pièces jointes ne restent pas ici.
+            if (winner != local && notes.mergeFromSync(winner, now)?.deletedHere == true) notes.removeAttachments(note.uuid)
             notes.markLastSynced(note.uuid, now)
             pushed++
         }
-        return Report(applied, pushed, refused)
+        return Report(applied, pushed, refused, withheld)
+    }
+}
+
+/**
+ * Quand lancer une passe Wi-Fi. Une demande remplace celle qui attend encore
+ * son délai (les frappes se regroupent), mais n'interrompt jamais une passe en
+ * cours : elle en programme une autre juste après — une seule, même si
+ * plusieurs demandes arrivent pendant ce temps (minuteur de 2 min, frappes).
+ */
+internal class LanPassScheduler(private val pass: suspend () -> Unit) {
+    private val mutex = Mutex()
+    private val queued = AtomicBoolean(false)
+    private var waiting: Job? = null
+
+    fun request(scope: CoroutineScope, delayMs: Long) {
+        waiting?.cancel()
+        waiting = scope.launch {
+            delay(delayMs)
+            // Lancée à part : une demande suivante n'annule que l'attente, jamais la passe.
+            if (queued.compareAndSet(false, true)) scope.launch { run(fromQueue = true) }
+        }
+    }
+
+    /** Une passe maintenant (après celle en cours, s'il y en a une). */
+    suspend fun runNow() = run(fromQueue = false)
+
+    /** Hors passe (appairage) : attend la passe en cours. */
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
+
+    private suspend fun run(fromQueue: Boolean) = mutex.withLock {
+        if (fromQueue) queued.set(false)
+        pass()
     }
 }
 
@@ -542,6 +588,7 @@ class LanSyncStore internal constructor(
             .putString(KEY_PAIRED_NAME, displayName(mac.serverName))
             .putString(KEY_SERVER_ID, mac.serverId)
             .remove(KEY_NEEDS_REPAIRING)
+            .remove(KEY_REPAIRING_NOTICE)
             .apply()
         return true
     }
@@ -561,12 +608,22 @@ class LanSyncStore internal constructor(
     fun revokeLegacyPairing(): Boolean {
         if (!prefs.contains(LEGACY_PAIRED_NAME)) return false
         legacyKeys.clearPassword()
-        prefs.edit().remove(LEGACY_PAIRED_NAME).putBoolean(KEY_NEEDS_REPAIRING, true).apply()
+        prefs.edit().remove(LEGACY_PAIRED_NAME).putBoolean(KEY_NEEDS_REPAIRING, true).putBoolean(KEY_REPAIRING_NOTICE, true).apply()
         return true
     }
 
     /** Un ancien appairage a été effacé et rien ne l'a encore remplacé. */
     val needsRepairing: Boolean get() = prefs.getBoolean(KEY_NEEDS_REPAIRING, false) && !isPaired
+
+    /**
+     * L'avis « appairez de nouveau » reste à montrer une fois dans la liste
+     * des notes (les réglages, eux, le disent tant qu'il le faut).
+     */
+    val repairingNoticePending: Boolean get() = prefs.getBoolean(KEY_REPAIRING_NOTICE, false) && needsRepairing
+
+    fun markRepairingNoticeShown() {
+        prefs.edit().remove(KEY_REPAIRING_NOTICE).apply()
+    }
 
     private fun displayName(name: String): String =
         name.filter { it.code >= 0x20 && it.code !in 0x7F..0x9F }.take(100).ifBlank { "Mac" }
@@ -576,7 +633,56 @@ class LanSyncStore internal constructor(
         const val KEY_PAIRED_NAME = "paired_name_v2"
         const val KEY_SERVER_ID = "server_id_v2"
         const val KEY_NEEDS_REPAIRING = "needs_repairing"
+        const val KEY_REPAIRING_NOTICE = "repairing_notice_pending"
         const val LEGACY_PAIRED_NAME = "paired_name"
+    }
+}
+
+/**
+ * File des résolutions de services trouvés sur le Wi-Fi : une à la fois
+ * (jusqu'à Android 13, une résolution lancée pendant une autre échoue aussitôt,
+ * FAILURE_ALREADY_ACTIVE : avec deux Macs, l'un des deux n'était pas résolu),
+ * et une résolution qui échoue est réessayée, [maxAttempts] fois en tout. Pure :
+ * la découverte lui dit ce qui arrive, elle dit quoi résoudre ensuite.
+ */
+internal class LanResolveQueue<T>(private val maxAttempts: Int = 3) {
+    private val waiting = ArrayDeque<Pair<T, Int>>()
+    private var active: Pair<T, Int>? = null
+
+    /** Un service trouvé : rend celui à résoudre maintenant (null : une résolution est déjà en cours). */
+    @Synchronized
+    fun found(service: T): T? {
+        waiting.addLast(service to 0)
+        return next()
+    }
+
+    /** Résolution réussie : rend le service suivant à résoudre, s'il y en a un. */
+    @Synchronized
+    fun resolved(): T? {
+        active = null
+        return next()
+    }
+
+    /**
+     * Résolution échouée : le service repart en fin de file tant qu'il lui
+     * reste des essais (vrai). La suite se lance par [next], après un court délai.
+     */
+    @Synchronized
+    fun failed(): Boolean {
+        val (service, attempts) = active ?: return false
+        active = null
+        if (attempts + 1 >= maxAttempts) return false
+        waiting.addLast(service to attempts + 1)
+        return true
+    }
+
+    /** Le service à résoudre maintenant ; null si une résolution est en cours ou s'il n'y a rien à faire. */
+    @Synchronized
+    fun next(): T? {
+        if (active != null) return null
+        val item = waiting.removeFirstOrNull() ?: return null
+        active = item
+        return item.first
     }
 }
 
@@ -586,6 +692,33 @@ class LanDiscovery(context: Context) {
 
     /** Chaque Mac trouvé est émis une fois résolu (adresse et port). Le flux se ferme à l'annulation. */
     fun discover(): Flow<LanPeer> = callbackFlow {
+        val queue = LanResolveQueue<NsdServiceInfo>()
+
+        fun resolve(service: NsdServiceInfo) {
+            val listener = object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    queue.failed()
+                    // Nouvel essai (ou le service suivant) un peu plus tard, tant que la recherche dure.
+                    launch {
+                        delay(RESOLVE_RETRY_MS)
+                        queue.next()?.let(::resolve)
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    serviceInfo.host?.hostAddress?.let { host ->
+                        val attributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty()
+                        fun text(key: String): String? = attributes[key]?.let { String(it, Charsets.UTF_8) }?.take(64)
+                        trySend(LanPeer(serviceInfo.serviceName, host.substringBefore('%'), serviceInfo.port, text("id"), text("v")?.toIntOrNull()))
+                    }
+                    queue.resolved()?.let(::resolve)
+                }
+            }
+            @Suppress("DEPRECATION") // resolveService : seule API disponible à partir d'Android 8 (minSdk 26)
+            val started = runCatching { nsd.resolveService(service, listener) }.isSuccess
+            if (!started) listener.onResolveFailed(service, NsdManager.FAILURE_INTERNAL_ERROR)
+        }
+
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -595,20 +728,115 @@ class LanDiscovery(context: Context) {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.contains("_alphanote._tcp")) return
-                @Suppress("DEPRECATION") // resolveService : seule API disponible à partir d'Android 8 (minSdk 26)
-                nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                    override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        val host = serviceInfo.host?.hostAddress ?: return
-                        val attributes = runCatching { serviceInfo.attributes }.getOrNull().orEmpty()
-                        fun text(key: String): String? = attributes[key]?.let { String(it, Charsets.UTF_8) }?.take(64)
-                        trySend(LanPeer(serviceInfo.serviceName, host.substringBefore('%'), serviceInfo.port, text("id"), text("v")?.toIntOrNull()))
-                    }
-                })
+                queue.found(serviceInfo)?.let(::resolve)
             }
         }
         nsd.discoverServices(LAN_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         awaitClose { runCatching { nsd.stopServiceDiscovery(listener) } }
+    }
+
+    private companion object {
+        const val RESOLVE_RETRY_MS = 300L
+    }
+}
+
+/** Un appairage à la fois, et aucun quand le téléphone est déjà appairé. */
+internal class LanPairingGate {
+    private val running = AtomicBoolean(false)
+    private val _active = MutableStateFlow(false)
+    /** Vrai pendant un appairage (recherche du Mac comprise). */
+    val active: StateFlow<Boolean> = _active.asStateFlow()
+
+    /**
+     * Lance [block] ; null quand la demande est ignorée : un appairage est
+     * déjà en cours (un second toucher renvoyait le code, que le Mac refusait :
+     * « Code refusé » s'affichait sous « Appairé avec… »), ou le téléphone est
+     * déjà appairé.
+     */
+    suspend fun run(isPaired: () -> Boolean, block: suspend () -> String): String? {
+        if (isPaired() || !running.compareAndSet(false, true)) return null
+        _active.value = true
+        try {
+            return if (isPaired()) null else block()
+        } finally {
+            _active.value = false
+            running.set(false)
+        }
+    }
+}
+
+/** Ce qui a été rencontré en cherchant le Mac appairé, pour dire à l'utilisateur ce qui cloche. */
+internal class LanSearchReport {
+    val tried = mutableSetOf<String>()
+    var found = false
+    /** Un service AlphaNote annonçait un autre identifiant que le Mac appairé. */
+    var otherMac = false
+    var impostor = false
+    var unpaired = false
+    var outdated = false
+    /** Le Mac a répondu 503 « storage » : son trousseau refuse l'accès aux clés. */
+    var macKeychain = false
+    var error = false
+
+    /** L'ouverture de session avec un service trouvé a échoué. */
+    fun record(failure: Exception) {
+        when (failure) {
+            is LanAuthenticationException -> impostor = true
+            is LanSyncException -> when {
+                failure.status == 401 -> unpaired = true
+                failure.status == 404 || failure.status == 410 -> outdated = true
+                failure.status == 503 && failure.code == "storage" -> macKeychain = true
+                else -> error = true
+            }
+            else -> error = true
+        }
+    }
+
+    fun failure(): LanSyncCoordinator.State = when {
+        !found && otherMac -> LanSyncCoordinator.State.Failed(LanSyncCoordinator.OTHER_MAC)
+        !found -> LanSyncCoordinator.State.NotFound
+        macKeychain -> LanSyncCoordinator.State.Failed(LanSyncCoordinator.MAC_KEYCHAIN_LOCKED)
+        unpaired -> LanSyncCoordinator.State.Failed("Le Mac, ou un appareil qui répond à sa place, refuse ce téléphone. Si vous l'avez retiré dans les réglages du Mac, oubliez-le ici puis appairez de nouveau ; sinon, réessayez sur votre Wi-Fi habituel.")
+        outdated -> LanSyncCoordinator.State.Failed("Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour, puis appairez de nouveau.")
+        impostor -> LanSyncCoordinator.State.Failed("Un appareil se présente comme votre Mac sans en avoir la clé : rien ne lui a été envoyé. Vérifiez sur quel Wi-Fi vous êtes.")
+        else -> LanSyncCoordinator.State.Failed("Mac injoignable sur le réseau.")
+    }
+}
+
+/** Ce qu'a donné chaque demande d'appairage, pour le message final. */
+internal class LanPairingReport {
+    val tried = mutableSetOf<String>()
+    var found = false
+    var refused = false
+    var impostor = false
+    var outdated = false
+    var macStorageFailed = false
+    /** Une demande est partie et attend encore la réponse du Mac. */
+    var waiting = false
+    /** Une demande est partie, et le Mac n'a pas répondu à temps. */
+    var timedOut = false
+
+    fun record(failure: Exception) {
+        when (failure) {
+            is LanAuthenticationException -> impostor = true
+            is LanSyncException -> when (failure.status) {
+                403 -> refused = true
+                404, 410 -> outdated = true
+                503 -> if (failure.code == "storage") macStorageFailed = true
+            }
+            // Délai dépassé une fois la connexion faite : la demande est partie.
+            is InterruptedIOException -> if (failure.message?.contains("connect", ignoreCase = true) != true) timedOut = true
+        }
+    }
+
+    fun failureMessage(): String = when {
+        !found -> "Mac introuvable sur ce Wi-Fi."
+        macStorageFailed -> LanSyncCoordinator.MAC_KEYCHAIN_REFUSED
+        refused -> "Code refusé ou expiré. Générez un nouveau code sur le Mac."
+        impostor -> "Un appareil a répondu à la place du Mac sans connaître le code : rien n'a été appairé. Vérifiez sur quel Wi-Fi vous êtes."
+        outdated -> "Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour pour appairer."
+        timedOut || waiting -> LanSyncCoordinator.MAC_TOO_SLOW
+        else -> "Mac injoignable sur le réseau."
     }
 }
 
@@ -618,7 +846,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         object Idle : State()
         object Searching : State()
         object Syncing : State()
-        data class Done(val at: Long, val applied: Int, val pushed: Int, val refused: Int = 0) : State()
+        data class Done(val at: Long, val applied: Int, val pushed: Int, val refused: Int = 0, val withheld: Int = 0) : State()
         object NotFound : State()
         data class Failed(val message: String) : State()
     }
@@ -627,14 +855,10 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
     val store = LanSyncStore(appContext)
     private val discovery = LanDiscovery(appContext)
     private val client = LanSyncClient()
-    private val engine = LanSyncEngine(object : LanNoteSource {
-        override suspend fun getAllIncludingDeleted(): List<Note> = repository.getAllIncludingDeleted()
-        override suspend fun saveFromSync(note: Note) = repository.saveFromSync(note)
-        override suspend fun markLastSynced(uuid: String, timestamp: Long) = repository.markLastSynced(uuid, timestamp)
-    })
-    private val mutex = Mutex()
+    private val engine = LanSyncEngine(RepositoryNoteSource(appContext, repository))
+    // Hors du fil d'interface : dérivations de clés, chiffrement des notes.
+    private val passes = LanPassScheduler { withContext(Dispatchers.Default) { runPass() } }
     private var scope: CoroutineScope? = null
-    private var pending: Job? = null
 
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
@@ -649,10 +873,27 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
     private val _needsRepairing = MutableStateFlow(false)
     val needsRepairing: StateFlow<Boolean> = _needsRepairing.asStateFlow()
 
+    private val pairingGate = LanPairingGate()
+    /** Vrai pendant un appairage : les réglages grisent le code et le bouton, et disent qu'on cherche le Mac. */
+    val pairing: StateFlow<Boolean> = pairingGate.active
+
     init {
         store.revokeLegacyPairing()
         _pairedName.value = store.pairedName
         _needsRepairing.value = store.needsRepairing
+    }
+
+    /**
+     * L'avis « appairez de nouveau » est-il à montrer dans la liste des notes ?
+     * Une seule fois, et seulement si la synchro Wi-Fi est activée.
+     */
+    val repairingNoticePending: Boolean get() = store.enabled && store.repairingNoticePending
+
+    /** Vrai une seule fois : l'avis est alors noté comme montré. */
+    fun takeRepairingNotice(): Boolean {
+        if (!repairingNoticePending) return false
+        store.markRepairingNoticeShown()
+        return true
     }
 
     fun attach(scope: CoroutineScope) {
@@ -667,19 +908,18 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
     }
 
-    /** Demande une passe après `delayMs` ; une demande plus récente remplace la précédente. */
+    /**
+     * Demande une passe après `delayMs` ; une demande plus récente remplace
+     * celle qui attend encore, sans jamais interrompre une passe en cours
+     * ([LanPassScheduler]).
+     */
     fun requestSync(delayMs: Long) {
         val scope = scope ?: return
         if (!store.enabled || !store.isPaired) return
-        pending?.cancel()
-        pending = scope.launch {
-            delay(delayMs)
-            syncNow()
-        }
+        passes.request(scope, delayMs)
     }
 
-    // Hors du fil d'interface : dérivations de clés, chiffrement des notes.
-    suspend fun syncNow() = mutex.withLock { withContext(Dispatchers.Default) { runPass() } }
+    suspend fun syncNow() = passes.runNow()
 
     private suspend fun runPass() {
         if (!store.enabled || !store.isPaired) return
@@ -690,7 +930,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
         _state.value = State.Searching
         val deviceId = DeviceIdentity.currentDeviceId(appContext)
-        val seen = Seen()
+        val seen = LanSearchReport()
         val channel = try {
             withTimeoutOrNull(DISCOVERY_TIMEOUT_MS) {
                 discovery.discover().mapNotNull { peer -> connect(peer, mac, deviceId, seen) }.first()
@@ -705,9 +945,10 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         _state.value = State.Syncing
         _state.value = try {
             val report = engine.sync(channel)
-            // Les notes reçues portent peut-être des rappels : on reprogramme les alarmes.
-            be.cobaltfilms.alphanote.reminders.ReminderScheduler.rescheduleAll(appContext, repository)
-            State.Done(System.currentTimeMillis(), report.applied, report.pushed, report.refused)
+            // Les notes reçues portent peut-être des rappels : on reprogramme les alarmes
+            // (sans jamais faire échouer la synchro) ; minuteurs des notes changées ailleurs arrêtés.
+            be.cobaltfilms.alphanote.reminders.ReminderScheduler.afterSync(appContext, repository)
+            State.Done(System.currentTimeMillis(), report.applied, report.pushed, report.refused, report.withheld)
         } catch (error: CancellationException) {
             throw error
         } catch (error: LanAuthenticationException) {
@@ -735,9 +976,12 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
      * session ne s'ouvre que si le Mac prouve connaître la clé d'appairage :
      * un appareil qui se contente d'annoncer son nom est écarté ici.
      */
-    private suspend fun connect(peer: LanPeer, mac: LanPairedMac, deviceId: String, seen: Seen): LanChannel? {
-        // Un autre Mac (identifiant annoncé différent) : on ne le contacte même pas.
-        if (peer.serverId != null && peer.serverId != mac.serverId) return null
+    private suspend fun connect(peer: LanPeer, mac: LanPairedMac, deviceId: String, seen: LanSearchReport): LanChannel? {
+        // Un autre Mac (identifiant annoncé différent) : on ne le contacte même pas, mais on le dira.
+        if (peer.serverId != null && peer.serverId != mac.serverId) {
+            seen.otherMac = true
+            return null
+        }
         // Le même service annoncé deux fois (IPv4 et IPv6, par exemple) : un seul essai par adresse.
         if (!seen.tried.add("${peer.host}:${peer.port}")) return null
         seen.found = true
@@ -748,43 +992,21 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         } catch (error: CancellationException) {
             throw error
         } catch (error: LanAuthenticationException) {
-            seen.impostor = true
+            seen.record(error)
             null
         } catch (error: LanSyncException) {
-            when (error.status) {
-                401 -> seen.unpaired = true
-                404, 410 -> seen.outdated = true
-                else -> seen.error = true
-            }
+            seen.record(error)
             null
         } catch (error: IOException) {
-            seen.error = true
+            seen.record(error)
             null
         } catch (error: GeneralSecurityException) {
-            seen.error = true
+            seen.record(error)
             null
         } catch (error: RuntimeException) {
             // Réponse farfelue d'un appareil inconnu : ignorée, jamais fatale.
-            seen.error = true
+            seen.record(error)
             null
-        }
-    }
-
-    /** Ce qui a été rencontré pendant la recherche, pour dire à l'utilisateur ce qui cloche. */
-    private class Seen {
-        val tried = mutableSetOf<String>()
-        var found = false
-        var impostor = false
-        var unpaired = false
-        var outdated = false
-        var error = false
-
-        fun failure(): State = when {
-            !found -> State.NotFound
-            unpaired -> State.Failed("Le Mac, ou un appareil qui répond à sa place, refuse ce téléphone. Si vous l'avez retiré dans les réglages du Mac, oubliez-le ici puis appairez de nouveau ; sinon, réessayez sur votre Wi-Fi habituel.")
-            outdated -> State.Failed("Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour, puis appairez de nouveau.")
-            impostor -> State.Failed("Un appareil se présente comme votre Mac sans en avoir la clé : rien ne lui a été envoyé. Vérifiez sur quel Wi-Fi vous êtes.")
-            else -> State.Failed("Mac injoignable sur le réseau.")
         }
     }
 
@@ -794,20 +1016,21 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         if (value) requestSync(0) else _state.value = State.Idle
     }
 
-    /** Appaire avec le code affiché sur le Mac. Retourne un message pour l'utilisateur. */
-    suspend fun pair(typedCode: String): String = mutex.withLock { withContext(Dispatchers.Default) { runPairing(typedCode) } }
+    /**
+     * Appaire avec le code affiché sur le Mac. Retourne un message pour
+     * l'utilisateur ; null si la demande est ignorée (un appairage est déjà en
+     * cours, ou le téléphone est déjà appairé : [LanPairingGate]).
+     */
+    suspend fun pair(typedCode: String): String? = pairingGate.run({ store.isPaired }) {
+        passes.exclusive { withContext(Dispatchers.Default) { runPairing(typedCode) } }
+    }
 
     private suspend fun runPairing(typedCode: String): String {
         val code = LanPairingCode.normalize(typedCode)
             ?: return "Ce n'est pas un code d'appairage : 16 lettres et chiffres, affichés sur le Mac."
         val deviceId = DeviceIdentity.currentDeviceId(appContext)
         val deviceName = LanHandshake.deviceName(android.os.Build.MODEL)
-        var found = false
-        var refused = false
-        var impostor = false
-        var outdated = false
-        var macStorageFailed = false
-        val tried = mutableSetOf<String>()
+        val attempts = LanPairingReport()
 
         // Le code désigne le Mac : la demande part vers chaque service trouvé,
         // mais seul celui qui prouve connaître le code est retenu. Les autres
@@ -816,27 +1039,31 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
             withTimeoutOrNull(DISCOVERY_TIMEOUT_MS) {
                 discovery.discover().mapNotNull { peer ->
                     // Un seul essai par adresse : chaque refus coûte un des cinq essais du code.
-                    if (!tried.add("${peer.host}:${peer.port}")) return@mapNotNull null
-                    found = true
+                    if (!attempts.tried.add("${peer.host}:${peer.port}")) return@mapNotNull null
+                    attempts.found = true
                     try {
-                        client.pair(peer, code, deviceId, deviceName)
+                        // Si la recherche s'arrête pendant l'attente, le Mac n'a pas répondu à temps.
+                        attempts.waiting = true
+                        client.pair(peer, code, deviceId, deviceName).also { attempts.waiting = false }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: LanAuthenticationException) {
-                        impostor = true
+                        attempts.waiting = false
+                        attempts.record(error)
                         null
                     } catch (error: LanSyncException) {
-                        when (error.status) {
-                            403 -> refused = true
-                            404, 410 -> outdated = true
-                            503 -> if (error.code == "storage") macStorageFailed = true
-                        }
+                        attempts.waiting = false
+                        attempts.record(error)
                         null
                     } catch (error: IOException) {
+                        attempts.waiting = false
+                        attempts.record(error)
                         null
                     } catch (error: GeneralSecurityException) {
+                        attempts.waiting = false
                         null
                     } catch (error: RuntimeException) {
+                        attempts.waiting = false
                         null // réponse farfelue d'un appareil inconnu : ignorée
                     }
                 }.first()
@@ -856,14 +1083,7 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
             scope?.launch { requestSync(0) }
             return "Appairé avec ${store.pairedName}. Les notes voyageront chiffrées."
         }
-        return when {
-            !found -> "Mac introuvable sur ce Wi-Fi."
-            macStorageFailed -> MAC_KEYCHAIN_REFUSED
-            refused -> "Code refusé ou expiré. Générez un nouveau code sur le Mac."
-            impostor -> "Un appareil a répondu à la place du Mac sans connaître le code : rien n'a été appairé. Vérifiez sur quel Wi-Fi vous êtes."
-            outdated -> "Le Mac utilise une ancienne version d'AlphaNote : mettez-le à jour pour appairer."
-            else -> "Mac injoignable sur le réseau."
-        }
+        return attempts.failureMessage()
     }
 
     fun forget() {
@@ -873,15 +1093,30 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         _state.value = State.Idle
     }
 
-    private companion object {
-        const val DISCOVERY_TIMEOUT_MS = 8_000L
+    companion object {
+        private const val DISCOVERY_TIMEOUT_MS = 8_000L
+
+        /** L'avis des réglages, après l'effacement de l'ancien appairage. */
+        const val REPAIRING_NOTICE = "La synchro Wi-Fi est maintenant chiffrée. L'ancien appairage, qui ne l'était pas, a été effacé : appairez de nouveau, avec AlphaNote à jour sur le Mac."
+
+        /** Le même avis, une fois dans la liste des notes : il dit où appairer. */
+        const val REPAIRING_TOAST = "$REPAIRING_NOTICE Réglages › Synchronisation › Mac sur le Wi-Fi."
+
+        /** Le Mac a répondu 503 « storage » à l'ouverture de session. */
+        internal const val MAC_KEYCHAIN_LOCKED = "Le trousseau du Mac refuse l'accès aux clés : ouvrez AlphaNote sur le Mac, autorisez l'accès au trousseau (Réglages › Synchronisation › Réseau local, « Réessayer »), puis synchronisez de nouveau."
+
+        /** Seul un autre Mac AlphaNote est annoncé (autre Mac, ou réglages du Mac remis à zéro). */
+        internal const val OTHER_MAC = "Un autre Mac AlphaNote est visible sur ce Wi-Fi, pas celui appairé. Si c'est bien le vôtre (réglages remis à zéro), oubliez-le ici puis appairez de nouveau."
+
+        /** La demande d'appairage est partie, et le Mac n'a pas répondu à temps. */
+        internal const val MAC_TOO_SLOW = "Le Mac n'a pas répondu à temps. Regardez son écran (une demande d'accès au trousseau attend peut-être), puis générez un nouveau code."
 
         /** Le Keystore a refusé la clé : rien n'est gardé ici. Le Mac, lui, a enregistré ce téléphone ; un nouvel appairage le remplace. */
-        const val PAIRING_KEY_REFUSED = "Le stockage sécurisé de ce téléphone (Keystore d'Android) a refusé la clé : l'appairage n'est pas enregistré. " +
+        private const val PAIRING_KEY_REFUSED = "Le stockage sécurisé de ce téléphone (Keystore d'Android) a refusé la clé : l'appairage n'est pas enregistré. " +
             "Redémarrez le téléphone, puis générez un nouveau code sur le Mac. Le Mac affiche peut-être déjà ce téléphone : le nouvel appairage le remplacera."
 
         /** Réponse 503 « storage » du Mac : son trousseau a refusé la clé, il n'a rien enregistré. */
-        const val MAC_KEYCHAIN_REFUSED = "Le trousseau du Mac a refusé d'enregistrer la clé : rien n'est appairé. " +
+        internal const val MAC_KEYCHAIN_REFUSED = "Le trousseau du Mac a refusé d'enregistrer la clé : rien n'est appairé. " +
             "Sur le Mac, autorisez AlphaNote à utiliser le trousseau, puis générez un nouveau code."
     }
 }

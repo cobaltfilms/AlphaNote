@@ -5,17 +5,25 @@ import XCTest
 /// Magasin de notes en mémoire : remplace la base GRDB pour tester le routage seul.
 final class LANFakeNoteStore: LANNoteStore {
     var notes: [String: CloudNoteDTO] = [:]
+    /// La base refuse d'écrire (disque plein, base verrouillée).
+    var failsToStore = false
 
     func allNotes() -> [CloudNoteDTO] { notes.values.sorted { $0.uuid < $1.uuid } }
 
-    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO {
+    func merge(incoming: CloudNoteDTO, now: Date) -> CloudNoteDTO? {
+        mergeReportingWrite(incoming: incoming, now: now)?.stored
+    }
+
+    /// Comme la base : écrite seulement si la version reçue l'emporte et diffère.
+    func mergeReportingWrite(incoming: CloudNoteDTO, now: Date) -> LANMergeOutcome? {
+        if failsToStore { return nil }
         guard let local = notes[incoming.uuid] else {
             notes[incoming.uuid] = incoming
-            return incoming
+            return LANMergeOutcome(stored: incoming, written: true)
         }
         let winner = SyncEngine.resolveConflict(local, incoming)
         notes[incoming.uuid] = winner
-        return winner
+        return LANMergeOutcome(stored: winner, written: winner != local)
     }
 }
 
@@ -349,6 +357,43 @@ final class LANSyncTests: XCTestCase {
         XCTAssertTrue(keyStore.keys.isEmpty)
     }
 
+    /// lan-sync-10 : chaque code faux saisi sur un téléphone est dit au Mac
+    /// (essais restants), puis l'annulation du code ; le code et sa fin sont
+    /// lisibles pour le compte à rebours.
+    func testRefusedCodesAreReportedToTheSettings() throws {
+        let code = pairing.beginPairing(now: t0)
+        XCTAssertEqual(pairing.codeStatus(now: t0), LANPairing.CodeStatus(code: code, expiresAt: t0.addingTimeInterval(LANPairing.codeLifetime)))
+        let wrong = code == "0000000000000000" ? "1111111111111111" : "0000000000000000"
+        let notified = expectation(forNotification: .alphaNoteLANPairingDidChange, object: nil)
+        notified.expectedFulfillmentCount = LANPairing.maxAttempts
+        for attempt in 1...LANPairing.maxAttempts {
+            var phone = LANTestPhone()
+            XCTAssertEqual(try phone.pair(code: wrong, with: handle), 403)
+            let status = pairing.codeStatus(now: t0)
+            if attempt < LANPairing.maxAttempts {
+                XCTAssertEqual(status.remainingAttempts, LANPairing.maxAttempts - attempt)
+                XCTAssertEqual(status.code, code)
+            } else {
+                XCTAssertNil(status.code)
+                XCTAssertTrue(status.cancelledAfterTooManyAttempts)
+            }
+        }
+        wait(for: [notified], timeout: 2)
+        XCTAssertTrue(LANSyncSettingsSection.codeHint(expiresAt: t0.addingTimeInterval(90), now: t0, failedAttempts: 2).contains("3 essai(s) restant(s)"))
+        XCTAssertTrue(LANSyncSettingsSection.codeHint(expiresAt: t0.addingTimeInterval(90), now: t0, failedAttempts: 0).contains("1 min 30 s"))
+
+        // Couper puis rallumer la synchro Wi-Fi (LANSyncServer.stop appelle
+        // cancelPairing) : plus de « Code annulé » pour un code qui n'existe plus (w5-s4).
+        pairing.cancelPairing()
+        XCTAssertEqual(pairing.codeStatus(now: t0), LANPairing.CodeStatus())
+
+        // Un nouveau code repart de zéro ; à son expiration, il n'est plus montré.
+        let fresh = pairing.beginPairing(now: t0)
+        XCTAssertEqual(pairing.codeStatus(now: t0).code, fresh)
+        XCTAssertFalse(pairing.codeStatus(now: t0).cancelledAfterTooManyAttempts)
+        XCTAssertNil(pairing.codeStatus(now: t0.addingTimeInterval(LANPairing.codeLifetime + 1)).code)
+    }
+
     func testPairingWithoutActiveCodeIsRefused() throws {
         var phone = LANTestPhone()
         XCTAssertEqual(try phone.pair(code: "0000000000000000", with: handle), 403)
@@ -569,9 +614,16 @@ final class LANSyncTests: XCTestCase {
         keyStore.failure = KeychainServiceError.osStatus(-25293)
         let router = LANSyncRouter(pairing: reopened, sessions: sessions, store: store, serverName: "Mac de test")
         let hello = phone.sessionBody(key: P256.KeyAgreement.PrivateKey(), nonce: LANCrypto.randomBytes(16), pairKey: try XCTUnwrap(phone.pairKey))
+        XCTAssertFalse(reopened.keychainUnavailable)
         XCTAssertEqual(router.handle(LANTestPhone.post("/v2/session", try JSONSerialization.data(withJSONObject: hello))).status, 503)
         // Le téléphone reste appairé : l'accès reviendra avec le trousseau.
         XCTAssertTrue(reopened.isPaired(phone.deviceId))
+        // lan-sync-11 : les réglages du Mac le disent (avec « Réessayer »)…
+        XCTAssertTrue(reopened.keychainUnavailable)
+        // … jusqu'à ce que le trousseau réponde.
+        keyStore.failure = nil
+        reopened.preloadKeys()
+        XCTAssertFalse(reopened.keychainUnavailable)
     }
 
     func testEachSessionHasItsOwnKeys() throws {
@@ -663,6 +715,66 @@ final class LANSyncTests: XCTestCase {
         let winner = try LANSyncRouter.decoder.decode(CloudNoteDTO.self, from: response.body)
         XCTAssertEqual(winner.content, "version Mac")
         XCTAssertEqual(store.notes["note-1"]?.content, "version Mac")
+    }
+
+    /// Le Mac n'a pas pu enregistrer la note (disque plein, base verrouillée) :
+    /// il ne répond pas 200 comme s'il l'avait, le téléphone la compte refusée.
+    func testPutAnswers503WhenTheNoteCouldNotBeStored() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        store.failsToStore = true
+        let body = try LANSyncRouter.encoder.encode(dto("note-1", content: "courses", updatedAt: t0))
+        XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/note-1", body: body, with: handle).status, 503)
+        XCTAssertTrue(store.notes.isEmpty)
+    }
+
+    /// Le routeur dit quand une note reçue a changé la base du Mac (le serveur
+    /// recharge alors la fenêtre) : note nouvelle ou plus récente, oui ; plus
+    /// ancienne que celle du Mac, refusée ou simple lecture, non.
+    func testRouterSaysWhenAReceivedNoteChangedTheMac() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        var changes = 0
+        var router = router()
+        router.onNotesChanged = { changes += 1 }
+
+        _ = try LANTestPhone.call(&session, "PUT", "/notes/note-1",
+                                  body: try LANSyncRouter.encoder.encode(dto("note-1", content: "courses", updatedAt: t0)), with: router.handle)
+        XCTAssertEqual(changes, 1)
+        _ = try LANTestPhone.call(&session, "PUT", "/notes/note-1",
+                                  body: try LANSyncRouter.encoder.encode(dto("note-1", content: "courses, pain", updatedAt: t0.addingTimeInterval(5))), with: router.handle)
+        XCTAssertEqual(changes, 2)
+
+        store.notes["note-2"] = dto("note-2", content: "version Mac", updatedAt: t0.addingTimeInterval(60))
+        _ = try LANTestPhone.call(&session, "PUT", "/notes/note-2",
+                                  body: try LANSyncRouter.encoder.encode(dto("note-2", content: "version téléphone", updatedAt: t0)), with: router.handle)
+        _ = try LANTestPhone.call(&session, "PUT", "/notes/note-3",
+                                  body: try LANSyncRouter.encoder.encode(dto("autre", content: "x", updatedAt: t0)), with: router.handle)
+        _ = try LANTestPhone.call(&session, "GET", "/notes", with: router.handle)
+        XCTAssertEqual(changes, 2)
+
+        // w1-s5 : la même note, identique (renvoyée après un nouvel appairage) : la base ne change pas.
+        _ = try LANTestPhone.call(&session, "PUT", "/notes/note-1",
+                                  body: try LANSyncRouter.encoder.encode(dto("note-1", content: "courses, pain", updatedAt: t0.addingTimeInterval(5))), with: router.handle)
+        XCTAssertEqual(changes, 2)
+    }
+
+    /// w1-s1 : une note sécurisée en clair n'est jamais envoyée au téléphone,
+    /// ni dans la liste ni en réponse à son envoi d'une version plus ancienne.
+    func testUnsealedVaultTextIsNeverSentToThePhone() throws {
+        let phone = try pairedPhone()
+        var session = try phone.openSession(with: handle)
+        let clear = dto("coffre", content: "vault: Banque\ncode 1234", updatedAt: t0.addingTimeInterval(60))
+        store.notes["coffre"] = clear
+        store.notes["titre"] = dto("titre", content: "vault: Idées", updatedAt: t0)
+        let list = try LANTestPhone.call(&session, "GET", "/notes", with: handle)
+        XCTAssertEqual(try LANSyncRouter.decoder.decode([CloudNoteDTO].self, from: list.body).map(\.uuid), ["titre"])
+        XCTAssertNil(String(data: list.body, encoding: .utf8)?.range(of: "1234"))
+
+        let older = try LANSyncRouter.encoder.encode(dto("coffre", content: "vault: Banque", updatedAt: t0))
+        let answer = try LANTestPhone.call(&session, "PUT", "/notes/coffre", body: older, with: handle)
+        XCTAssertEqual(answer.status, 503)
+        XCTAssertNil(String(data: answer.body, encoding: .utf8)?.range(of: "1234"))
     }
 
     func testPutRejectsMismatchedUUID() throws {
@@ -815,6 +927,23 @@ final class LANSyncTests: XCTestCase {
         let reopened = LANPairing(defaults: defaults, keyStore: keyStore)
         XCTAssertNil(defaults.object(forKey: LANPairing.legacyPairedDevicesKey))
         XCTAssertTrue(reopened.needsRepairingNotice)
+    }
+
+    /// lan-sync-6 : après l'effacement des anciens appairages, la fenêtre des
+    /// notes le dit une fois ; plus du tout une fois un téléphone appairé.
+    func testRepairingNoticeIsShownOnce() throws {
+        XCTAssertFalse(pairing.takeRepairingNotice(), "rien à dire sans ancien appairage")
+        defaults.set(Data("[]".utf8), forKey: LANPairing.legacyPairedDevicesKey)
+        let reopened = LANPairing(defaults: defaults, keyStore: keyStore)
+        XCTAssertTrue(reopened.takeRepairingNotice())
+        XCTAssertFalse(reopened.takeRepairingNotice(), "une seule fois")
+        XCTAssertTrue(reopened.needsRepairingNotice, "les réglages le disent toujours")
+
+        defaults.set(Data("[]".utf8), forKey: LANPairing.legacyPairedDevicesKey)
+        let again = LANPairing(defaults: defaults, keyStore: keyStore)
+        pairing = again
+        _ = try pairedPhone()
+        XCTAssertFalse(again.takeRepairingNotice(), "un téléphone appairé de nouveau : plus d'avis")
     }
 
     // MARK: Rejeu et falsification

@@ -19,6 +19,8 @@ struct VaultSettingsSection: View {
                 Text("15 minutes").tag(15)
                 Text("1 heure").tag(60)
             }
+            // Coffre ouvert : le nouveau délai compte tout de suite.
+            .onChange(of: autoLockMinutes) { _, _ in vault.restartAutoLock() }
             if vault.isUnlocked {
                 Button("Verrouiller maintenant") { vault.lockNow() }
             }

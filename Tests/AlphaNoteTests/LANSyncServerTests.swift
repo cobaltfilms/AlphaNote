@@ -63,11 +63,11 @@ final class LANSyncServerTests: XCTestCase {
         return result
     }
 
-    private func note(_ uuid: String, content: String) throws -> Data {
+    private func note(_ uuid: String, content: String, updatedAt: String = "2026-12-01T10:00:00.000Z") throws -> Data {
         try JSONSerialization.data(withJSONObject: [
             "schemaVersion": 1, "uuid": uuid, "content": content, "keyword": "", "title": "", "position": 0,
             "isPinned": false, "archived": false, "isDeleted": false,
-            "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-01T10:00:00.000Z",
+            "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": updatedAt,
             "lastModifiedByDeviceId": "phone-1"
         ])
     }
@@ -112,6 +112,93 @@ final class LANSyncServerTests: XCTestCase {
         // Corps trop gros hors requête chiffrée : refusé à la lecture des en-têtes.
         let oversized = LANTestPhone.post("/v2/pair", Data(repeating: 0x20, count: LANHTTP.maxPlainBodyBytes + 1))
         XCTAssertEqual(send(oversized).status, 413)
+    }
+
+    /// Notes reçues du téléphone : la fenêtre du Mac et les rappels se
+    /// rechargent (`.alphaNoteDidSync`), une seule fois pour une rafale, et
+    /// pas pour une note dont le Mac avait déjà la version la plus récente.
+    func testReceivedNotesReloadTheWindowOncePerBurst() throws {
+        startServer()
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: pairing.beginPairing(), with: send), 200)
+        var session = try phone.openSession(with: send)
+
+        var reloads = 0
+        let observer = NotificationCenter.default.addObserver(forName: .alphaNoteDidSync, object: server, queue: .main) { _ in
+            reloads += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(1.5)) }
+
+        for uuid in ["note-1", "note-2"] {
+            XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/\(uuid)", body: try note(uuid, content: "lait"), with: send).status, 200)
+        }
+        settle()
+        XCTAssertEqual(reloads, 1)
+
+        // Le Mac a une version plus récente : sa base ne change pas.
+        store.notes["note-3"] = try LANSyncRouter.decoder.decode(
+            CloudNoteDTO.self, from: try note("note-3", content: "version Mac", updatedAt: "2026-12-01T11:00:00.000Z"))
+        XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/note-3", body: try note("note-3", content: "version téléphone"), with: send).status, 200)
+        XCTAssertEqual(store.notes["note-3"]?.content, "version Mac")
+        settle()
+        XCTAssertEqual(reloads, 1)
+    }
+
+    /// w1-s6 : pendant une longue rafale (première passe de milliers de
+    /// notes), la fenêtre se recharge quand même au moins toutes les
+    /// `notesChangedMaxDelay` secondes, au lieu d'attendre la fin de la passe.
+    func testALongBurstStillReloadsTheWindow() throws {
+        server.notesChangedDelay = 0.5
+        server.notesChangedMaxDelay = 1
+        startServer()
+        var phone = LANTestPhone()
+        XCTAssertEqual(try phone.pair(code: pairing.beginPairing(), with: send), 200)
+        var session = try phone.openSession(with: send)
+
+        var reloads = 0
+        let observer = NotificationCenter.default.addObserver(forName: .alphaNoteDidSync, object: server, queue: .main) { _ in
+            reloads += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Une note toutes les 0,2 s pendant 3 s : le délai de 0,5 s n'expire jamais.
+        let start = Date()
+        var index = 0
+        while Date().timeIntervalSince(start) < 3 {
+            index += 1
+            XCTAssertEqual(try LANTestPhone.call(&session, "PUT", "/notes/note-\(index)", body: try note("note-\(index)", content: "lait"), with: send).status, 200)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertGreaterThanOrEqual(reloads, 2, "rechargée pendant la rafale")
+    }
+
+    /// lan-sync-8 : une écoute qui échoue (ici, port déjà pris) n'est plus
+    /// gardée en silence : l'état le dit, et un nouvel essai a lieu ; il
+    /// aboutit dès que le port est libre.
+    func testAFailedListenerIsReportedAndRetried() throws {
+        startServer()
+        let taken = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+        let second = LANSyncServer(pairing: LANPairing(defaults: defaults, keyStore: LANMemoryKeyStore()), store: LANFakeNoteStore(), serverName: "Second")
+        defer { second.stop() }
+        second.retryDelay = 0.3
+        let failed = expectation(description: "échec dit")
+        let ready = expectation(description: "prêt après un nouvel essai")
+        var sawFailure = false
+        second.onStatusChange = { status in
+            if case .failed = status, !sawFailure { sawFailure = true; failed.fulfill() }
+            if case .ready = status, sawFailure { ready.fulfill() }
+        }
+        second.start(advertise: false, loopbackOnly: true, port: taken)
+        wait(for: [failed], timeout: 5)
+        if case .failed = second.status {} else { XCTFail("état : \(second.status)") }
+        XCTAssertFalse(second.isRunning)
+        XCTAssertNotNil(LANSyncSettingsSection.serverStatusLine(second.status))
+
+        server.stop()
+        wait(for: [ready], timeout: 5)
+        XCTAssertTrue(second.isRunning)
+        XCTAssertNil(LANSyncSettingsSection.serverStatusLine(.stopped))
     }
 
     /// Un gros corps n'est lu que pour une session ouverte : sans session, le

@@ -31,21 +31,21 @@ enum NextcloudClientError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidServerURL:
-            return "Invalid server URL."
+            return "URL Nextcloud invalide."
         case .insecureServerURL:
             return "Nextcloud doit être en https:// : en http://, le mot de passe d'application et les notes circuleraient en clair."
         case .unauthorized:
-            return "Invalid Nextcloud credentials (401)."
+            return "Identifiants Nextcloud invalides (401)."
         case .forbidden:
-            return "Access denied by Nextcloud (403)."
+            return "Accès refusé par Nextcloud (403)."
         case let .httpStatus(code):
-            return "Unexpected server response (\(code))."
+            return "Réponse Nextcloud inattendue (\(code))."
         case .invalidResponse:
-            return "Unexpected server response format."
+            return "Réponse Nextcloud inattendue."
         case .invalidNoteIdentifier:
-            return "Invalid note identifier."
+            return "Identifiant de note invalide."
         case let .importFolderNotFound(path):
-            return "Nextcloud folder not found: \(path)"
+            return "Dossier Nextcloud introuvable : \(path)"
         }
     }
 }
@@ -80,7 +80,9 @@ final class NextcloudWebDAVClient {
         return parts.count == 4 && parts.first == "127" && parts.allSatisfy { UInt8($0) != nil }
     }
 
-    init(serverURL: String, username: String, password: String) throws {
+    /// `protocolClasses` ne sert qu'aux tests (un faux serveur, `URLProtocol`) :
+    /// jamais le réseau.
+    init(serverURL: String, username: String, password: String, protocolClasses: [AnyClass]? = nil) throws {
         guard let baseURL = URL(string: serverURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = baseURL.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
             throw NextcloudClientError.invalidServerURL
@@ -100,10 +102,12 @@ final class NextcloudWebDAVClient {
         // chargé, et l'ancienne limite totale de 15 s faisait échouer la synchro.
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 180
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config)
         let transferConfig = URLSessionConfiguration.default
         transferConfig.timeoutIntervalForRequest = 60
         transferConfig.timeoutIntervalForResource = 3600
+        if let protocolClasses { transferConfig.protocolClasses = protocolClasses }
         self.transferSession = URLSession(configuration: transferConfig)
 
         let normalizedServer = NextcloudWebDAVClient.removeTrailingSlash(from: baseURL)
@@ -121,9 +125,10 @@ final class NextcloudWebDAVClient {
         self.attachmentsFolderURL = alphaFolderURL.appendingPathComponent(AttachmentSyncPlanner.folderName, isDirectory: true)
     }
 
+    /// Identifiants, adresse et dossier des notes (créé s'il manque). Le
+    /// manifeste n'est pas lu : abîmé, il ne fait pas échouer le test.
     func testConnection() async throws {
-        try await ensureDirectories()
-        _ = try await fetchManifest()
+        _ = try await listNotes()
     }
 
     func ensureDirectories() async throws {
@@ -131,11 +136,26 @@ final class NextcloudWebDAVClient {
         try await ensureDirectory(notesFolderURL)
     }
 
+    /// Les fichiers de `notes/`. Le dossier n'est créé (MKCOL) que s'il
+    /// n'existe pas encore : une synchro ordinaire ne coûte qu'un PROPFIND.
     func listNotes() async throws -> [RemoteFileEntry] {
-        let entries = try await propfind(url: notesFolderURL, depth: 1)
+        let entries: [RemoteFileEntry]
+        do {
+            entries = try await propfind(url: notesFolderURL, depth: 1)
+        } catch NextcloudClientError.httpStatus(404) {
+            try await ensureDirectories()
+            return []
+        }
         return entries.filter { entry in
             entry.href.hasSuffix(".json")
         }
+    }
+
+    /// Fin de la synchro : les connexions sont fermées une fois les requêtes
+    /// en cours terminées (sinon elles restaient ouvertes jusqu'à expirer).
+    func finishTasksAndInvalidate() {
+        session.finishTasksAndInvalidate()
+        transferSession.finishTasksAndInvalidate()
     }
 
     func fetchManifest() async throws -> ManifestDTO? {

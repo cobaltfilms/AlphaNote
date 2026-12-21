@@ -1,6 +1,7 @@
 package be.cobaltfilms.alphanote.vault
 
 import android.content.Context
+import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -47,20 +48,26 @@ object VaultKeyring {
     /** Stockage du mot de passe maître (interface pour les tests). */
     interface PasswordHolder {
         fun read(): String?
-        fun save(password: String)
+        /** Faux quand le Keystore refuse : rien n'est gardé, jamais en clair. */
+        fun save(password: String): Boolean
         fun clear()
     }
+
+    /** Mise en place réussie : notes existantes que ce mot de passe n'ouvre pas, et mot de passe gardé ou non. */
+    data class SetUpOutcome(val unopenable: Int, val saved: Boolean)
+
+    /** Dérivation PBKDF2 (remplaçable par les tests pour compter les calculs). */
+    internal var deriveKey: (String, ByteArray, Int) -> ByteArray = VaultEnvelope::deriveKey
+
+    /** Le Keystore a refusé le mot de passe : il ne vaut que pour cette session. */
+    private var sessionOnly = false
 
     fun init(context: Context) {
         if (store != null) return
         val secure = SecurePasswordStore(context, slot = "vault_master")
         store = object : PasswordHolder {
             override fun read() = secure.readPassword()
-            override fun save(password: String) {
-                // Jamais en clair : si le Keystore refuse, le coffre reste ouvert
-                // pour la session et le mot de passe sera redemandé au prochain lancement.
-                secure.savePassword(password)
-            }
+            override fun save(password: String) = secure.savePassword(password)
             override fun clear() = secure.clearPassword()
         }
         prefs = context.applicationContext.getSharedPreferences("alphanote_vault", Context.MODE_PRIVATE)
@@ -74,26 +81,39 @@ object VaultKeyring {
         store = holder
         prefs = null
         memorySalt = null
+        sessionOnly = false
         _isConfigured.value = holder.read() != null
     }
 
     // ---- Mise en place ----
 
-    /** Définit le mot de passe maître ; s'il existe déjà des notes sécurisées
-     *  (d'un autre appareil), il doit les ouvrir. */
-    fun setUp(password: String, existingSealed: List<String>) {
+    /**
+     * Définit le mot de passe maître. S'il existe déjà des notes sécurisées
+     * (d'un autre appareil), il doit en ouvrir au moins une : toutes sont
+     * essayées, une dérivation par sel, et celles qu'il n'ouvre pas sont
+     * comptées (chiffrées avec un autre mot de passe). PBKDF2 : à appeler hors
+     * du fil d'interface.
+     */
+    fun setUp(password: String, existingSealed: List<String>): SetUpOutcome {
         if (password.length < 8) throw UnlockError("Le mot de passe maître doit faire au moins 8 caractères.")
-        val sample = existingSealed.firstNotNullOfOrNull(VaultEnvelope::parse)
-        if (sample != null) {
-            val key = VaultEnvelope.deriveKey(password, sample.salt, sample.iterations)
-            try { VaultEnvelope.open(sample, key) } catch (_: Exception) { throw UnlockError("Mot de passe maître incorrect.") }
-            primarySalt = sample.salt
-        } else if (primarySalt == null) {
-            primarySalt = VaultEnvelope.randomSalt()
+        val derived = LinkedHashMap<String, ByteArray>()
+        var adopted: ByteArray? = null
+        var unopenable = 0
+        for (envelope in existingSealed.mapNotNull(VaultEnvelope::parse)) {
+            val key = derived.getOrPut(keyId(envelope.salt, envelope.iterations)) { deriveKey(password, envelope.salt, envelope.iterations) }
+            if (runCatching { VaultEnvelope.open(envelope, key) }.isSuccess) {
+                if (adopted == null) adopted = envelope.salt
+            } else {
+                unopenable++
+            }
         }
-        store?.save(password)
+        if (derived.isNotEmpty() && adopted == null) throw UnlockError("Mot de passe maître incorrect.")
+        adopted?.let { primarySalt = it }
+        val saved = store?.save(password) == true
+        sessionOnly = !saved
         _isConfigured.value = true
-        openWith(password)
+        openWith(password, derived)
+        return SetUpOutcome(unopenable, saved)
     }
 
     /** Oublie le mot de passe maître sur cet appareil ; les notes restent chiffrées. */
@@ -105,6 +125,7 @@ object VaultKeyring {
 
     // ---- Ouvrir / fermer ----
 
+    /** Ouvre avec le mot de passe saisi ; dérive la clé (PBKDF2) : à appeler hors du fil d'interface. */
     fun unlock(candidate: String) {
         val stored = store?.read() ?: throw UnlockError("Aucun mot de passe maître n'est défini sur cet appareil.")
         if (!MessageDigest.isEqual(candidate.toByteArray(), stored.toByteArray())) throw UnlockError("Mot de passe maître incorrect.")
@@ -112,27 +133,42 @@ object VaultKeyring {
     }
 
     fun canUseBiometrics(context: Context): Boolean =
-        BiometricManager.from(context).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS
+        BiometricManager.from(context).canAuthenticate(authenticatorsFor(Build.VERSION.SDK_INT)) == BiometricManager.BIOMETRIC_SUCCESS
 
-    /** Empreinte / visage, ou code de l'appareil en secours. */
-    fun unlockWithBiometrics(activity: FragmentActivity, onResult: (String?) -> Unit) {
+    /**
+     * Android 9 et 10 refusent l'empreinte forte avec le code de l'appareil en
+     * secours (BIOMETRIC_STRONG | DEVICE_CREDENTIAL) : l'empreinte n'y était
+     * jamais proposée. Là, empreinte forte seule ; le secours est le mot de
+     * passe maître. Même règle pour canAuthenticate et la demande.
+     */
+    internal fun authenticatorsFor(sdkInt: Int): Int =
+        if (sdkInt in 28..29) BiometricManager.Authenticators.BIOMETRIC_STRONG
+        else BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    /** Empreinte / visage, ou code de l'appareil en secours. Succès : onResult(null), le coffre s'ouvre
+     *  dès que la clé est calculée (hors du fil d'interface), puis [onFinished] sur le fil d'interface,
+     *  ouvert ou non (verrouillé pendant le calcul : l'écran ne reste pas sur « Ouverture… »). */
+    fun unlockWithBiometrics(activity: FragmentActivity, onFinished: () -> Unit = {}, onResult: (String?) -> Unit) {
         val stored = store?.read() ?: return onResult("Aucun mot de passe maître n'est défini sur cet appareil.")
         if (!canUseBiometrics(activity)) return onResult("Déverrouillage biométrique indisponible : utilise le mot de passe maître.")
-        val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+        val main = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(activity, main, object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                openWith(stored); onResult(null)
+                scope.launch { try { openWith(stored) } finally { main.execute { onFinished() } } }
+                onResult(null)
             }
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 onResult(if (errorCode == BiometricPrompt.ERROR_USER_CANCELED || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON || errorCode == BiometricPrompt.ERROR_CANCELED) "" else errString.toString())
             }
         })
-        prompt.authenticate(
-            BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Ouvrir le coffre")
-                .setSubtitle("Notes sécurisées d'AlphaNote")
-                .setAllowedAuthenticators(AUTHENTICATORS)
-                .build()
-        )
+        val authenticators = authenticatorsFor(Build.VERSION.SDK_INT)
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Ouvrir le coffre")
+            .setSubtitle("Notes sécurisées d'AlphaNote")
+            .setAllowedAuthenticators(authenticators)
+        // Sans code de l'appareil, la demande exige un bouton de secours.
+        if (authenticators and BiometricManager.Authenticators.DEVICE_CREDENTIAL == 0) info.setNegativeButtonText("Mot de passe maître")
+        prompt.authenticate(info.build())
     }
 
     /** Verrouillage demandé (menu, réglages) : l'écran ne relance pas l'empreinte de lui-même. */
@@ -145,12 +181,19 @@ object VaultKeyring {
 
     fun lock() {
         lockJob?.cancel(); lockJob = null
-        password = null
         synchronized(this) {
+            password = null
             keysBySalt.values.forEach { it.fill(0) }
             keysBySalt.clear()
+            _isUnlocked.value = false
         }
-        _isUnlocked.value = false
+        // Mot de passe refusé par le Keystore : l'ouverture ne pourrait plus
+        // réussir. Le formulaire de mise en place revient (il vérifie le mot
+        // de passe sur les notes existantes).
+        if (sessionOnly) {
+            sessionOnly = false
+            _isConfigured.value = store?.read() != null
+        }
     }
 
     fun setAutoLock(minutes: Int) {
@@ -183,7 +226,6 @@ object VaultKeyring {
 
     private const val AUTO_LOCK_KEY = "auto_lock_minutes"
     private const val PRIMARY_SALT_KEY = "primary_salt"
-    private const val AUTHENTICATORS = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
     private var memorySalt: ByteArray? = null
 
     private var primarySalt: ByteArray?
@@ -193,23 +235,43 @@ object VaultKeyring {
             prefs?.edit()?.putString(PRIMARY_SALT_KEY, value?.let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) })?.apply()
         }
 
-    private fun openWith(password: String) {
-        this.password = password
-        _isUnlocked.value = true
+    /**
+     * Ouvre le coffre une fois la clé principale prête (PBKDF2, ~1 s sur
+     * téléphone) : appelée hors du fil d'interface, l'affichage des notes ne
+     * l'attend plus. Les clés déjà vérifiées par la mise en place ne sont pas
+     * recalculées.
+     */
+    private fun openWith(password: String, verified: Map<String, ByteArray> = emptyMap()) {
+        synchronized(this) {
+            this.password = password
+            keysBySalt.putAll(verified)
+        }
+        // Sel de l'appareil perdu alors que le mot de passe est gardé : un
+        // nouveau, sinon plus rien ne serait chiffré (chaque enveloppe porte
+        // son sel, les notes déjà scellées restent lisibles).
+        val salt = primarySalt ?: VaultEnvelope.randomSalt().also { primarySalt = it }
+        key(salt, VaultEnvelope.ITERATIONS)
+        synchronized(this) {
+            if (this.password != password) return // verrouillé pendant le calcul
+            _isUnlocked.value = true
+        }
         touch()
-        // Clé principale calculée hors du fil d'interface (PBKDF2, ~1 s sur téléphone).
-        primarySalt?.let { salt -> scope.launch(Dispatchers.Default) { key(salt, VaultEnvelope.ITERATIONS) } }
     }
 
-    @Synchronized
+    private fun keyId(salt: ByteArray, iterations: Int) = Base64.getEncoder().encodeToString(salt) + ":" + iterations
+
+    /** Clé par sel ET itérations : une note reçue avec le même sel mais
+     *  d'autres itérations ne remplace pas la clé qui scelle les notes. Le
+     *  calcul se fait hors du verrou : il ne bloque ni lock() ni les autres clés. */
     private fun key(salt: ByteArray, iterations: Int): ByteArray? {
-        // Clé par sel ET itérations : une note reçue avec le même sel mais
-        // d'autres itérations ne remplace pas la clé qui scelle les notes.
-        val id = Base64.getEncoder().encodeToString(salt) + ":" + iterations
-        keysBySalt[id]?.let { return it }
+        val id = keyId(salt, iterations)
+        val pw = synchronized(this) { keysBySalt[id]?.let { return it }; password } ?: return null
         if (iterations !in VaultEnvelope.ITERATION_RANGE) return null
-        val pw = password ?: return null
-        return VaultEnvelope.deriveKey(pw, salt, iterations).also { keysBySalt[id] = it }
+        val derived = deriveKey(pw, salt, iterations)
+        synchronized(this) {
+            if (password != pw) return null // verrouillé pendant le calcul
+            return keysBySalt.getOrPut(id) { derived }
+        }
     }
 
     /** Refermeture automatique après N minutes sans lecture ni écriture. */

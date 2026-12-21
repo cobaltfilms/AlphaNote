@@ -47,7 +47,7 @@ class AppSettingsRepository(context: Context) {
             confirmDelete = prefs[CONFIRM_DELETE] ?: true,
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
             appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT
-        )
+        ).also { lastRead = it }
     }
 
     suspend fun setTheme(mode: ThemeMode) { dataStore.edit { it[THEME] = mode.raw } }
@@ -61,6 +61,14 @@ class AppSettingsRepository(context: Context) {
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
 
     companion object {
+        /**
+         * Derniers réglages lus dans ce processus (en mémoire seulement) : une
+         * activité recréée (rotation, mode sombre) s'affiche d'emblée dans le
+         * thème choisi, sans attendre une nouvelle lecture.
+         */
+        @Volatile var lastRead: AppSettings? = null
+            private set
+
         /** Dépôt public de releases : Gitea exige une connexion, même pour un dépôt public. */
         const val APPCAST_URL_DEFAULT = "https://raw.githubusercontent.com/cobaltfilms/AlphaNote/main/appcast-android.json"
         private const val LEGACY_APPCAST_URL = "https://git.cobaltfilms.be/paul/AlphaNote/raw/branch/main/appcast-android.json"

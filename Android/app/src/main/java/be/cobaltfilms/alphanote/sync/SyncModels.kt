@@ -2,10 +2,15 @@ package be.cobaltfilms.alphanote.sync
 
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
+import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
 
 data class CloudNoteDto(
     val schemaVersion: Int = 1,
@@ -41,6 +46,53 @@ data class CloudNoteDto(
         )
     }
 
+    /**
+     * Empreinte de cette version de la note (SHA-256 de tous ses champs, sauf
+     * schemaVersion). Elle reste sur le téléphone : la synchro Nextcloud
+     * retient celle de la version échangée avec le serveur, pour savoir si la
+     * note a changé ici depuis, quelle que soit la façon dont elle a changé
+     * (modification, suppression, synchro Wi-Fi). Même calcul que macOS
+     * (CloudNoteDTO.syncSignature).
+     */
+    fun syncSignature(): String {
+        val bytes = ByteArrayOutputStream()
+        fun add(field: String) {
+            val utf8 = field.toByteArray(Charsets.UTF_8)
+            bytes.write(ByteBuffer.allocate(4).putInt(utf8.size).array())
+            bytes.write(utf8)
+        }
+        add(uuid)
+        add(content)
+        add(keyword)
+        add(title)
+        add(position.toString())
+        add(if (isPinned) "1" else "0")
+        add(if (archived) "1" else "0")
+        add(if (isDeleted) "1" else "0")
+        add(deletedAt?.toString() ?: "")
+        add(createdAt.toString())
+        add(updatedAt.toString())
+        add(lastModifiedByDeviceId)
+        return MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Note sécurisée dont le texte n'est pas chiffré (coffre fermé avant le
+     * chiffrement, version reçue d'une app plus ancienne…). Filet de sécurité
+     * des synchros (Nextcloud, Wi-Fi) : une telle version ne quitte jamais le
+     * téléphone, quel que soit le chemin qui l'a écrite. Une note réduite à sa
+     * ligne de titre ne contient rien de secret : elle passe. Même règle que
+     * macOS (CloudNoteDTO.exposesVaultText).
+     */
+    val exposesVaultText: Boolean
+        get() {
+            val header = VaultEnvelope.header(content)
+            val line = header.trim().lowercase()
+            val vault = keyword == VaultEnvelope.KEYWORD || line == VaultEnvelope.KEYWORD || line.startsWith(VaultEnvelope.KEYWORD + ":")
+            if (!vault || VaultEnvelope.isSealed(content)) return false
+            return content.substring(header.length).isNotBlank()
+        }
+
     companion object {
         fun fromNote(note: Note): CloudNoteDto {
             return CloudNoteDto(
@@ -59,6 +111,36 @@ data class CloudNoteDto(
             )
         }
     }
+}
+
+/** Ce qu'a donné une note reçue d'une synchro. */
+data class SyncMergeResult(
+    /** La note telle qu'elle est en base après coup : la version reçue si elle l'a emporté, sinon la ligne d'ici. */
+    val stored: CloudNoteDto,
+    /** La version reçue a été écrite. */
+    val written: Boolean,
+    /** Elle a supprimé une note qui était vivante ici. */
+    val deletedHere: Boolean
+)
+
+/** Ce dont une passe de synchro (Wi-Fi ou Nextcloud) a besoin dans la base (abstrait pour les tests). */
+interface SyncNoteSource {
+    suspend fun getAllIncludingDeleted(): List<Note>
+
+    /**
+     * Fusionne une note reçue en une seule transaction : la ligne est relue au
+     * moment d'écrire, et la version reçue n'est écrite que si elle l'emporte
+     * ([SyncMergePolicy.versionToWrite]). Null : note refusée (identifiant invalide).
+     */
+    suspend fun mergeFromSync(incoming: CloudNoteDto, lastSyncedAt: Long): SyncMergeResult?
+
+    suspend fun markLastSynced(uuid: String, timestamp: Long)
+
+    /** Retire les suppressions plus anciennes que [cutoff], sauf celles de [keep]. */
+    suspend fun purgeDeleted(cutoff: Long, keep: Set<String> = emptySet())
+
+    /** Efface les pièces jointes d'une note supprimée (rien si elle n'en a pas). */
+    suspend fun removeAttachments(uuid: String)
 }
 
 data class ManifestDto(
@@ -236,24 +318,39 @@ object SyncMergePolicy {
         return lhs
     }
 
-    fun shouldUploadLocal(local: CloudNoteDto, remote: CloudNoteDto?, lastSyncedAt: Long?): Boolean {
-        if (remote == null) return true
-        if (remote == local) return false // identique : rien à envoyer
-
-        if (remote != local) {
-            val winner = resolveConflict(local, remote)
-            if (
-                winner.uuid == local.uuid &&
-                winner.updatedAt == local.updatedAt &&
-                winner.lastModifiedByDeviceId == local.lastModifiedByDeviceId &&
-                winner.isDeleted == local.isDeleted
-            ) {
-                return true
-            }
-        }
-
-        return lastSyncedAt != null && local.updatedAt > lastSyncedAt
+    /** [lhs] l'emporte sur [rhs] dans [resolveConflict], sans égalité parfaite (même date, même appareil, même état). */
+    fun isStrictlyNewer(lhs: CloudNoteDto, rhs: CloudNoteDto): Boolean = when {
+        lhs.updatedAt != rhs.updatedAt -> lhs.updatedAt > rhs.updatedAt
+        lhs.lastModifiedByDeviceId != rhs.lastModifiedByDeviceId -> lhs.lastModifiedByDeviceId < rhs.lastModifiedByDeviceId
+        else -> lhs.isDeleted && !rhs.isDeleted
     }
+
+    /**
+     * Faut-il envoyer la note d'ici ? [remote] est la copie de l'autre côté
+     * telle qu'elle vient d'être lue (null : il ne l'a pas). Identiques : rien
+     * à envoyer ; sinon seulement si celle d'ici l'emporte. Le cas « fichier
+     * inchangé sur le serveur » ne passe pas par ici ([NextcloudSyncState]).
+     * Même règle que macOS (SyncEngine.shouldUploadLocal).
+     */
+    fun shouldUploadLocal(local: CloudNoteDto, remote: CloudNoteDto?): Boolean =
+        remote == null || (local != remote && isStrictlyNewer(local, remote))
+
+    /**
+     * Ce qu'il faut écrire en base pour une note reçue : elle-même si elle
+     * l'emporte sur la ligne actuelle ([current], null si la note n'existe pas
+     * ici), sinon null — la ligne reste telle quelle.
+     */
+    fun versionToWrite(current: CloudNoteDto?, incoming: CloudNoteDto): CloudNoteDto? {
+        if (current == null) return incoming
+        val winner = resolveConflict(current, incoming)
+        return if (winner == current) null else winner
+    }
+
+    /** Les suppressions sont gardées 30 jours : ensuite purgées, et plus échangées. */
+    val TOMBSTONE_RETENTION_MS: Long = TimeUnit.DAYS.toMillis(30)
+
+    fun isExpiredTombstone(note: CloudNoteDto, cutoff: Long): Boolean =
+        note.isDeleted && note.deletedAt != null && note.deletedAt < cutoff
 
     fun uuidFromRemoteHref(href: String): String? {
         val trimmed = href.trim()

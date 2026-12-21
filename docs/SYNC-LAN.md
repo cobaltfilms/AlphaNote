@@ -204,6 +204,28 @@ ISO 8601 à la milliseconde). L'UUID doit être un identifiant
 (`^[a-z0-9_-]{1,100}$`, en minuscules : le disque d'un Mac ne distingue pas la
 casse) et égal à celui du chemin, sinon `400`. Une note de
 plus de 5 Mio est refusée ; le téléphone la saute et synchronise les autres.
+Si le Mac n'a pas pu enregistrer une note (disque plein, base verrouillée), il
+répond `503` au lieu de `200` : le téléphone la compte refusée et la renverra.
+
+Filet de sécurité des notes sécurisées : une note du coffre dont le texte, sous
+la ligne de titre, n'est pas chiffré (pas d'enveloppe `ANVAULT1` ; un cas
+d'erreur, `exposesVaultText`) ne quitte jamais l'appareil qui la tient.
+
+- Sur le Mac, `GET /notes` l'omet de la liste, sans le signaler.
+- Si le téléphone envoie (`PUT`) une version de cette note et que celle du Mac
+  l'emporte, le Mac ne renvoie pas la sienne : il répond
+  `503 {"error":"enregistrement impossible"}` (comme une note qu'il n'a pas pu
+  enregistrer). Si c'est la version du téléphone qui l'emporte, il l'enregistre
+  et répond `200` comme d'habitude.
+- Le téléphone compte ce `503` comme une note refusée (« refusée par le Mac »),
+  garde sa version et la renverra à la passe suivante ; le reste de la passe
+  continue. Toute version qui parle le protocole 2 fait de même : un `400`, un
+  `413` ou un `503` intérieur compte comme une note refusée. Les versions du
+  protocole 1 (0.6.2 et avant : HTTP en clair, sans statut intérieur) ne
+  participent pas : leurs appairages sont effacés (voir plus haut).
+- Le téléphone applique la même règle de son côté : il n'envoie jamais une
+  telle note, et la compte « gardée sur le téléphone ».
+
 La liste complète des notes doit tenir en 16 Mio : au-delà, le téléphone
 s'arrête et le dit (la réponse est lue en entier avant de pouvoir être
 authentifiée, il faut donc la borner) ; Nextcloud reste disponible.
@@ -216,16 +238,24 @@ Hors du canal, en clair, il ne reste que : `/v2/pair`, `/v2/session`,
 Les deux côtés appliquent la même règle que la synchro Nextcloud
 (`SyncEngine.resolveConflict` côté Mac, `SyncMergePolicy` côté Android) :
 la version la plus récente gagne ; à égalité, l'identifiant d'appareil le plus
-petit ; une suppression l'emporte sur une note active.
+petit ; une suppression l'emporte sur une note active. Chaque note reçue est
+relue et écrite en une seule transaction : une modification faite entre-temps
+n'est jamais remplacée par une version plus ancienne.
 
 Une passe côté téléphone :
 1. ouverture de session avec le Mac appairé ;
 2. `GET /notes`, fusion avec les notes locales, application des versions qui gagnent ;
-3. `PUT` des notes locales qui doivent partir (même test que Nextcloud :
-   `shouldUploadLocal`), puis application de la réponse si elle diffère.
+3. `PUT` des notes locales qui doivent partir (celles qui l'emportent sur la
+   copie du Mac, ou qu'il n'a pas : `shouldUploadLocal`), puis application de
+   la réponse si elle diffère.
+
+Les suppressions de plus de 30 jours (la durée de la synchro Nextcloud) ne
+sont plus échangées : le Mac ne les liste plus et n'en recrée pas, le téléphone
+ne les renvoie pas et les purge à la fin de la passe.
 
 Déclenchement : 3 s après une modification, au retour de l'app au premier plan,
-à l'ouverture, et toutes les 2 minutes tant que c'est activé.
+à l'ouverture, et toutes les 2 minutes tant que c'est activé. Une demande qui
+arrive pendant une passe ne l'interrompt pas : une seule autre passe suit.
 
 ## Vérification
 

@@ -1,6 +1,8 @@
 package be.cobaltfilms.alphanote.sync
 
 import be.cobaltfilms.alphanote.model.Note
+import be.cobaltfilms.alphanote.ui.screens.OpenNoteRefresh
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,8 +32,12 @@ private class FakeMac(
     var sessionsOpened = 0
     /** Notes que ce Mac refuse (réponse 400 dans le canal chiffré). */
     val refusedUuids = mutableSetOf<String>()
+    /** Notes que ce Mac n'arrive pas à enregistrer (réponse 503 : disque plein, base verrouillée). */
+    val unstorableUuids = mutableSetOf<String>()
     /** Texte brut à servir à la place de la liste des notes. */
     var rawNoteList: String? = null
+    /** Appelé quand cette note arrive, avant la fusion (quelqu'un la modifie sur le Mac entre-temps). */
+    val beforePut = mutableMapOf<String, () -> Unit>()
 
     private class ServerSession(val deviceId: String, val keys: LanSessionKeys, var lastCounter: Long = 0)
     private val sessions = mutableMapOf<String, ServerSession>()
@@ -137,7 +143,10 @@ private class FakeMac(
             val incoming = runCatching { CloudJsonCoder.decodeNote(body, expectedUuid = uuid) }.getOrNull()
             if (incoming == null || uuid in refusedUuids) {
                 400 to """{"error":"note invalide"}"""
+            } else if (uuid in unstorableUuids) {
+                503 to """{"error":"enregistrement impossible"}"""
             } else {
+                beforePut.remove(uuid)?.invoke()
                 val winner = notes[uuid]?.let { SyncMergePolicy.resolveConflict(it, incoming) } ?: incoming
                 notes[uuid] = winner
                 200 to CloudJsonCoder.encodeNote(winner)
@@ -154,20 +163,47 @@ private class Tampering(private val inner: LanTransport, private val change: (pa
 }
 
 /** Base de notes en mémoire (aussi utilisée par LanInteropLiveTest). */
-internal class FakeNotes(initial: List<Note> = emptyList()) : LanNoteSource {
+internal class FakeNotes(initial: List<Note> = emptyList()) : SyncNoteSource {
     val notes = initial.toMutableList()
+    /** Notes dont les pièces jointes ont été effacées. */
+    val removedAttachments = mutableListOf<String>()
     private var nextId = (initial.maxOfOrNull { it.id } ?: 0L) + 1
 
     override suspend fun getAllIncludingDeleted(): List<Note> = notes.toList()
 
-    override suspend fun saveFromSync(note: Note) {
-        val index = notes.indexOfFirst { it.uuid == note.uuid }
-        if (index >= 0) notes[index] = note.copy(id = notes[index].id) else notes += note.copy(id = nextId++)
+    /** Même règle que NoteRepository.mergeFromSync (sans Room). */
+    override suspend fun mergeFromSync(incoming: CloudNoteDto, lastSyncedAt: Long): SyncMergeResult? {
+        if (!be.cobaltfilms.alphanote.domain.NoteIdentifier.isValidUuid(incoming.uuid)) return null
+        val index = notes.indexOfFirst { it.uuid == incoming.uuid }
+        val existing = notes.getOrNull(index)
+        val current = existing?.let(CloudNoteDto::fromNote)
+        val write = SyncMergePolicy.versionToWrite(current, incoming)
+            ?: return SyncMergeResult(checkNotNull(current), written = false, deletedHere = false)
+        if (existing != null) {
+            notes[index] = write.toNote(existing.id, lastSyncedAt).copy(aiSummary = existing.aiSummary, aiLastProcessedAt = existing.aiLastProcessedAt)
+        } else {
+            notes += write.toNote(nextId++, lastSyncedAt)
+        }
+        return SyncMergeResult(write, written = true, deletedHere = write.isDeleted && existing?.isDeleted == false)
     }
 
     override suspend fun markLastSynced(uuid: String, timestamp: Long) {
         val index = notes.indexOfFirst { it.uuid == uuid }
         if (index >= 0) notes[index] = notes[index].copy(lastSyncedAt = timestamp)
+    }
+
+    override suspend fun purgeDeleted(cutoff: Long, keep: Set<String>) {
+        notes.removeAll { note -> note.isDeleted && (note.deletedAt ?: Long.MAX_VALUE) < cutoff && note.uuid !in keep }
+    }
+
+    override suspend fun removeAttachments(uuid: String) {
+        removedAttachments += uuid
+    }
+
+    /** Modification faite ici (NoteRepository.updateNote) : lastSyncedAt n'est pas touché. */
+    fun edit(uuid: String, at: Long, device: String = "android-test", change: (Note) -> Note) {
+        val index = notes.indexOfFirst { it.uuid == uuid }
+        notes[index] = change(notes[index]).copy(updatedAt = at, lastModifiedByDeviceId = device)
     }
 }
 
@@ -536,6 +572,24 @@ class LanSyncClientTest {
         assertEquals(LanSyncEngine.Report(applied = 0, pushed = 0, refused = 0), again)
     }
 
+    /**
+     * La note ouverte sur le téléphone, complétée sur le Mac : après la passe,
+     * l'écran montre la version du Mac (avant : l'ancienne copie restait, et la
+     * frappe suivante effaçait les ajouts du Mac des deux côtés).
+     */
+    @Test fun theOpenNoteShowsWhatAPassBroughtFromTheMac() = runBlocking {
+        val (mac, paired) = pairedMac()
+        val open = localNote(1, "courses", "courses\npain", lastSyncedAt = 1_800_000_000_000)
+        mac.notes["courses"] = cloudNote("courses", "courses\npain\nlait\nœufs", updatedAt = 1_800_000_060_000)
+        val local = FakeNotes(listOf(open))
+
+        LanSyncEngine(local) { 1_800_000_100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+
+        val stored = local.notes.single()
+        assertEquals("courses\npain\nlait\nœufs", stored.content)
+        assertEquals(OpenNoteRefresh.Action.Show(stored), OpenNoteRefresh.decide(open, stored, editing = false, deviceId = deviceId))
+    }
+
     /** Faille N1 par le Wi-Fi : une note dont l'UUID est un chemin n'entre pas. */
     @Test fun aNoteWithAPathAsUuidNeverReachesTheDatabase() = runBlocking {
         val (mac, paired) = pairedMac()
@@ -558,6 +612,179 @@ class LanSyncClientTest {
         assertEquals(1, report.refused)
         assertEquals(setOf("phone-1"), mac.notes.keys)
         assertNull("jamais marquée synchronisée", local.notes.single { it.uuid == "refusee" }.lastSyncedAt)
+    }
+
+    /** Le Mac n'a pas pu enregistrer la note (503) : comptée refusée, les autres passent (finding lan-sync-A1). */
+    @Test fun aNoteTheMacCouldNotStoreCountsAsRefused() = runBlocking {
+        val (mac, paired) = pairedMac()
+        mac.unstorableUuids += "pas-enregistree"
+        val local = FakeNotes(listOf(localNote(1, "pas-enregistree", "disque plein"), localNote(2, "phone-1", "ok")))
+        val report = LanSyncEngine(local).sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertEquals(LanSyncEngine.Report(applied = 0, pushed = 1, refused = 1), report)
+        assertEquals(setOf("phone-1"), mac.notes.keys)
+        assertNull(local.notes.single { it.uuid == "pas-enregistree" }.lastSyncedAt)
+    }
+
+    /**
+     * Suppressions de plus de 30 jours : ni envoyées à un Mac qui ne les a plus,
+     * ni recréées ici (finding lan-sync-9). Une suppression récente passe
+     * toujours. Comme sur le Mac, la passe Wi-Fi ne les purge pas (w1-s3) :
+     * seule la synchro Nextcloud le fait, après avoir retiré leur fichier du
+     * serveur ; purgée ici d'abord, la note revenait de Nextcloud.
+     */
+    @Test fun expiredTombstonesAreNeitherSentNorRecreated() = runBlocking {
+        val (mac, paired) = pairedMac()
+        val now = 1_900_000_000_000
+        val day = 86_400_000L
+        fun tombstone(uuid: String, deletedAt: Long) = cloudNote(uuid, "supprimée", updatedAt = deletedAt).copy(isDeleted = true, deletedAt = deletedAt)
+        mac.notes["vieille-du-mac"] = tombstone("vieille-du-mac", now - 40 * day)
+        val local = FakeNotes(listOf(
+            tombstone("vieille-ici", now - 40 * day).toNote(1, lastSyncedAt = null),
+            tombstone("recente-ici", now - 5 * day).toNote(2, lastSyncedAt = null)
+        ))
+
+        val report = LanSyncEngine(local) { now }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertEquals(LanSyncEngine.Report(applied = 0, pushed = 1, refused = 0), report)
+        assertEquals(setOf("vieille-du-mac", "recente-ici"), mac.notes.keys)
+        assertEquals(listOf("vieille-ici", "recente-ici"), local.notes.map { it.uuid })
+        assertTrue(local.removedAttachments.isEmpty())
+    }
+
+    /** w1-s1 : une note sécurisée dont le texte n'est pas chiffré ne part jamais au Mac. */
+    @Test fun unsealedVaultTextNeverLeavesForTheMac() = runBlocking {
+        val (mac, paired) = pairedMac()
+        val local = FakeNotes(listOf(
+            localNote(1, "coffre-clair", "vault: Banque\ncode 1234"),
+            localNote(2, "coffre-titre", "vault: Idées"),
+            localNote(3, "normale", "courses")
+        ))
+        val report = LanSyncEngine(local) { 1_800_000_100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertEquals(1, report.withheld)
+        assertEquals(2, report.pushed)
+        assertEquals(setOf("coffre-titre", "normale"), mac.notes.keys)
+        assertFalse(mac.paths.any { it.contains("coffre-clair") })
+    }
+
+    // ---- Messages et appairage (lan-sync-7, 11, 12, 13) ----
+
+    /** lan-sync-11 : le trousseau du Mac refuse les clés (503 storage) : le message le dit, pas « injoignable ». */
+    @Test fun aMacWhoseKeychainRefusesTheKeysIsNamed() = runBlocking {
+        val (mac, paired) = pairedMac()
+        val refusing = Tampering(mac) { path, response ->
+            if (path == "/v2/session") LanHttpResponse(503, JSONObject().put("error", "storage").toString().toByteArray()) else response
+        }
+        val seen = LanSearchReport().apply { found = true }
+        val error = assertThrows(LanSyncException::class.java) {
+            runBlocking { LanSyncClient(refusing).channel(peer, deviceId, paired.pairKey).open() }
+        }
+        seen.record(error)
+        assertEquals(LanSyncCoordinator.State.Failed(LanSyncCoordinator.MAC_KEYCHAIN_LOCKED), seen.failure())
+        assertTrue(LanSyncCoordinator.MAC_KEYCHAIN_LOCKED.contains("trousseau"))
+    }
+
+    /** lan-sync-11 : seul un autre Mac AlphaNote est annoncé : on le dit, au lieu de « introuvable ». */
+    @Test fun anotherMacOnTheWiFiIsNamed() {
+        val seen = LanSearchReport().apply { otherMac = true }
+        assertEquals(LanSyncCoordinator.State.Failed(LanSyncCoordinator.OTHER_MAC), seen.failure())
+        assertEquals(LanSyncCoordinator.State.NotFound, LanSearchReport().failure())
+        val unreachable = LanSearchReport().apply { found = true; record(java.io.IOException("refusé")) }
+        assertEquals(LanSyncCoordinator.State.Failed("Mac injoignable sur le réseau."), unreachable.failure())
+    }
+
+    /** lan-sync-12 : la demande d'appairage est partie et le Mac n'a pas répondu à temps (dialogue du trousseau). */
+    @Test fun aPairingAnsweredTooLateSaysSo() {
+        val mac = FakeMac().apply { activeCode = code }
+        val slow = object : LanTransport {
+            override suspend fun post(peer: LanPeer, path: String, body: ByteArray, contentType: String, maxResponseBytes: Int): LanHttpResponse {
+                mac.post(peer, path, body, contentType, maxResponseBytes) // le Mac l'a reçue…
+                throw java.io.InterruptedIOException("timeout")           // … la réponse n'arrive pas à temps
+            }
+        }
+        val attempts = LanPairingReport().apply { found = true }
+        val error = assertThrows(java.io.InterruptedIOException::class.java) {
+            runBlocking { LanSyncClient(slow).pair(peer, code, deviceId, "Pixel") }
+        }
+        attempts.record(error)
+        assertEquals(LanSyncCoordinator.MAC_TOO_SLOW, attempts.failureMessage())
+        // La recherche s'est arrêtée pendant l'attente : même message.
+        assertEquals(LanSyncCoordinator.MAC_TOO_SLOW, LanPairingReport().apply { found = true; waiting = true }.failureMessage())
+        // Le Mac ne répond pas du tout (connexion impossible) : message réseau.
+        val unreachable = LanPairingReport().apply { found = true; record(java.net.SocketTimeoutException("failed to connect to /192.0.2.10")) }
+        assertEquals("Mac injoignable sur le réseau.", unreachable.failureMessage())
+    }
+
+    /**
+     * lan-sync-7 : un second toucher pendant l'appairage n'envoie pas le code
+     * une seconde fois (le Mac le refusait : « Code refusé » s'affichait sous
+     * « Appairé avec… ») ; une fois appairé, plus de demande du tout.
+     */
+    @Test fun aSecondTapDuringPairingSendsNothing() = runBlocking {
+        val mac = FakeMac().apply { activeCode = code }
+        val gate = LanPairingGate()
+        var paired = false
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        suspend fun pairOnce(): String {
+            val result = LanSyncClient(mac).pair(peer, code, deviceId, "Pixel")
+            paired = true
+            return "Appairé avec ${result.serverName}."
+        }
+        val first = async {
+            gate.run({ paired }) {
+                started.complete(Unit)
+                release.await()
+                pairOnce()
+            }
+        }
+        started.await()
+        assertTrue(gate.active.value)
+        assertNull("second toucher ignoré", gate.run({ paired }) { pairOnce() })
+        release.complete(Unit)
+        assertEquals("Appairé avec Mac de test.", first.await())
+        assertFalse(gate.active.value)
+        assertNull("déjà appairé", gate.run({ paired }) { pairOnce() })
+        assertEquals(1, mac.paths.count { it == "/v2/pair" })
+    }
+
+    /**
+     * lan-sync-13 : une résolution à la fois (jusqu'à Android 13, une seconde
+     * échoue aussitôt), et une résolution échouée est réessayée.
+     */
+    @Test fun servicesAreResolvedOneAtATimeAndRetried() {
+        val queue = LanResolveQueue<String>(maxAttempts = 2)
+        assertEquals("bureau", queue.found("bureau"))
+        assertNull("une résolution est en cours", queue.found("portable"))
+        // Celle du bureau échoue (FAILURE_ALREADY_ACTIVE, par exemple) : réessayée après le portable.
+        assertTrue(queue.failed())
+        assertEquals("portable", queue.next())
+        assertNull(queue.next())
+        assertEquals("bureau", queue.resolved())
+        // Second échec du bureau : abandonné.
+        assertFalse(queue.failed())
+        assertNull(queue.next())
+    }
+
+    /** Une suppression reçue du Mac efface les pièces jointes de la note sur ce téléphone (finding nextcloud-sync-16). */
+    @Test fun aDeletionReceivedRemovesTheAttachments() = runBlocking {
+        val (mac, paired) = pairedMac()
+        mac.notes["memo"] = cloudNote("memo", "mémo vocal", updatedAt = 1_800_000_060_000).copy(isDeleted = true, deletedAt = 1_800_000_060_000)
+        val local = FakeNotes(listOf(localNote(1, "memo", "mémo vocal")))
+        LanSyncEngine(local) { 1_800_000_100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertTrue(local.notes.single().isDeleted)
+        assertEquals(listOf("memo"), local.removedAttachments)
+    }
+
+    /** Supprimée sur le Mac pendant l'envoi : la suppression revient, les pièces jointes partent d'ici aussi. */
+    @Test fun aDeletionAnsweredByTheMacRemovesTheAttachments() = runBlocking {
+        val (mac, paired) = pairedMac()
+        mac.notes["memo"] = cloudNote("memo", "mémo vocal", updatedAt = 1_800_000_000_000)
+        val local = FakeNotes(listOf(localNote(1, "memo", "mémo vocal, complété", updatedAt = 1_800_000_060_000)))
+        mac.beforePut["memo"] = {
+            mac.notes["memo"] = cloudNote("memo", "mémo vocal", updatedAt = 1_800_000_090_000).copy(isDeleted = true, deletedAt = 1_800_000_090_000)
+        }
+        LanSyncEngine(local) { 1_800_000_100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertTrue(local.notes.single().isDeleted)
+        assertEquals(listOf("memo"), local.removedAttachments)
     }
 
     @Test fun unreadableNoteListStopsThePass() {

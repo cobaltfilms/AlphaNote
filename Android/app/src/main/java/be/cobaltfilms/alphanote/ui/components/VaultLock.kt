@@ -28,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,10 +40,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 import be.cobaltfilms.alphanote.vault.VaultKeyring
+import be.cobaltfilms.alphanote.vault.VaultNotes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Écran d'une note sécurisée quand le coffre est fermé (port de
@@ -63,30 +69,57 @@ fun SecureWindow(enabled: Boolean) {
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
 
+/**
+ * [unopenable] : coffre ouvert, et l'enveloppe de cette note a été essayée sans
+ * s'ouvrir (autre mot de passe maître). Avant l'essai, l'écran dit « Ouverture du
+ * coffre… ». [onNotice] est appelé sur le fil d'interface, même si l'écran est
+ * déjà parti (il part dès que le coffre s'ouvre).
+ */
 @Composable
-fun VaultLockScreen(title: String, sealedContents: () -> List<String>, modifier: Modifier = Modifier) {
+fun VaultLockScreen(title: String, sealedContents: () -> List<String>, onNotice: (String) -> Unit = {}, unopenable: Boolean = true, modifier: Modifier = Modifier) {
     val palette = LocalAlphaPalette.current
-    val activity = LocalContext.current as? FragmentActivity
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val configured by VaultKeyring.isConfigured.collectAsState()
+    val unlocked by VaultKeyring.isUnlocked.collectAsState()
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
+    // Clé en calcul (PBKDF2, ~1 s), hors du fil d'interface.
+    var opening by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val main = remember(context) { ContextCompat.getMainExecutor(context) }
     val vaultColor = palette.mode(NoteMode.VAULT)
 
     fun biometrics() {
         activity ?: return
-        VaultKeyring.unlockWithBiometrics(activity) { error -> if (!error.isNullOrEmpty()) message = error }
+        // Calcul terminé, coffre ouvert ou non (refermé pendant le calcul) : les boutons reviennent.
+        VaultKeyring.unlockWithBiometrics(activity, onFinished = { opening = false }) { error ->
+            if (error == null) opening = true else if (error.isNotEmpty()) message = error
+        }
+    }
+
+    /** Ouverture ou mise en place hors du fil d'interface ; l'écran dit qu'il travaille. */
+    fun work(action: () -> Unit, onSuccess: () -> Unit) {
+        if (opening) return
+        opening = true
+        message = null
+        scope.launch {
+            val result = withContext(Dispatchers.Default) { runCatching(action) }
+            opening = false
+            result.onFailure { message = it.message }.onSuccess { onSuccess() }
+        }
     }
 
     // Empreinte proposée d'emblée, sauf juste après un verrouillage demandé.
     LaunchedEffect(Unit) {
-        if (configured && !VaultKeyring.justLockedManually && activity != null && VaultKeyring.canUseBiometrics(activity)) biometrics()
+        if (configured && !unlocked && !VaultKeyring.justLockedManually && activity != null && VaultKeyring.canUseBiometrics(activity)) biometrics()
     }
 
     Column(
@@ -97,21 +130,28 @@ fun VaultLockScreen(title: String, sealedContents: () -> List<String>, modifier:
         Icon(Icons.Default.Lock, contentDescription = null, tint = vaultColor, modifier = Modifier.size(40.dp))
         Text(title.ifEmpty { "Note sécurisée" }, color = palette.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
 
+        // Liste affichée ; celle de la mise en place est relue au moment de valider
+        // (des notes peuvent arriver par la synchro pendant la saisie).
         val existing = remember(configured) { sealedContents() }
-        if (configured) {
+        if (unlocked) {
+            // Coffre ouvert, mais cette note ne s'ouvre pas : lecture seule, intacte.
+            // Pas encore essayée (déchiffrement en cours) : rien d'alarmant.
+            Text(if (unopenable) VaultNotes.UNOPENABLE_MESSAGE else "Ouverture du coffre…", color = palette.secondary, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 340.dp))
+        } else if (configured) {
             Button(
-                onClick = ::biometrics, modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                onClick = ::biometrics, enabled = !opening, modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = vaultColor)
             ) {
                 Icon(Icons.Default.Fingerprint, contentDescription = null)
                 Text("  Ouvrir le coffre")
             }
             PasswordField("Mot de passe maître", password, { password = it }) {
-                runCatching { VaultKeyring.unlock(password) }.onFailure { message = it.message }.onSuccess { password = "" }
+                val candidate = password
+                work({ VaultKeyring.unlock(candidate) }) { password = "" }
             }
         } else {
             Text(
-                if (existing.isEmpty()) "Choisis un mot de passe maître. Il chiffre tes notes sécurisées sur tous tes appareils : sans lui, elles sont illisibles, et personne ne peut le retrouver."
+                if (existing.isEmpty()) "Choisis un mot de passe maître. Il chiffre tes notes sécurisées sur tous tes appareils : sans lui, elles sont illisibles, et personne ne peut le retrouver. Déjà choisi sur un autre appareil ? Saisis le même."
                 else "Des notes sécurisées arrivent d'un autre appareil. Saisis le mot de passe maître choisi là-bas.",
                 color = palette.secondary, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.widthIn(max = 340.dp)
             )
@@ -119,18 +159,25 @@ fun VaultLockScreen(title: String, sealedContents: () -> List<String>, modifier:
                 if (existing.isEmpty() && password != confirmation) {
                     message = "Les deux mots de passe diffèrent."
                 } else {
-                    runCatching { VaultKeyring.setUp(password, existing) }
-                        .onFailure { message = it.message }
-                        .onSuccess { password = ""; confirmation = "" }
+                    val candidate = password
+                    val current = sealedContents()
+                    work({
+                        val result = VaultKeyring.setUp(candidate, current)
+                        // Dit depuis le calcul même : l'écran part dès que le coffre s'ouvre,
+                        // et sa suite (annulée avec lui) perdait ces messages.
+                        val notices = listOfNotNull(VaultNotes.unopenableNotice(result.unopenable), VaultNotes.PASSWORD_NOT_SAVED.takeUnless { result.saved })
+                        notices.forEach { notice -> main.execute { onNotice(notice) } }
+                    }) { password = ""; confirmation = "" }
                 }
             }
             PasswordField("Mot de passe maître", password, { password = it }, onDone = if (existing.isEmpty()) null else setUp)
             if (existing.isEmpty()) PasswordField("Confirmation", confirmation, { confirmation = it }, onDone = setUp)
             Button(
-                onClick = setUp, enabled = password.isNotEmpty(), modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                onClick = setUp, enabled = password.isNotEmpty() && !opening, modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = vaultColor)
             ) { Text("Définir le mot de passe") }
         }
+        if (opening && !unlocked) Text("Ouverture du coffre…", color = palette.secondary, fontSize = 14.sp, textAlign = TextAlign.Center)
         message?.let { Text(it, color = palette.timer, fontSize = 14.sp, textAlign = TextAlign.Center) }
     }
 }
