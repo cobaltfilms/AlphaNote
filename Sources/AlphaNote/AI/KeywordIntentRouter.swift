@@ -11,6 +11,12 @@ enum KeywordIntentRouter {
         case alarm
     }
 
+    /// La demande n'est qu'un lien (sans autre mot) : une recette à lire.
+    static func isBareLink(_ question: String) -> Bool {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !trimmed.contains(where: \.isWhitespace) && !URLDetector.extractURLs(from: trimmed).isEmpty
+    }
+
     static func classify(_ question: String, noteKeyword: String?) -> NoteMode {
         // Un lien = une recette à lire en liste ; à tester avant les maths,
         // qu'une URL (chiffres, « / », « - ») déclencherait.
@@ -96,8 +102,9 @@ enum KeywordIntentRouter {
         if markers.contains(where: { query.contains($0) }) {
             return true
         }
-        // « à 7h30 », « vers 14:15 » : une heure, donc une alarme.
-        if query.range(of: #"\b(a|vers|pour)\s+\d{1,2}\s*(h|:)\s*\d{0,2}\b"#, options: .regularExpression) != nil {
+        // « à 7h30 », « vers 14:15 », « at 7 pm » : une heure, donc une alarme.
+        if query.range(of: #"\b(a|vers|pour|at)\s+(\d{1,2}\s*(h|:)\s*\d{0,2}\b|\d{1,2}\s*(am|pm)\b)"#,
+                       options: .regularExpression) != nil {
             return true
         }
 
@@ -113,47 +120,31 @@ enum KeywordIntentRouter {
         return false
     }
 
+    /// Minuteur, chrono ou alarme demandés. Nil quand la demande donne une
+    /// durée ou une heure qu'on ne sait pas lire ou qui n'existe pas (« 3
+    /// jours », « 25h », « 7h60 ») : rien n'est créé au hasard. Sans nombre, un
+    /// minuteur dure 10 min ; une alarme sans heure est à 7h, et `armsAlarm`
+    /// dit alors de ne pas l'armer. Mêmes règles qu'Android (ModeRouting.kt),
+    /// mêmes cas : docs/vectors/timer-requests.json.
     static func parseTimerRequest(_ question: String) -> (type: TimerType, totalSeconds: Int)? {
         let query = normalized(question)
-
-        let type: TimerType
         if query.contains("stopwatch") || query.contains("chrono") {
-            type = .stopwatch
-        } else if isAlarmRequest(query) {
-            return (.alarm, alarmTime(in: query) ?? 7 * 3600)
-        } else {
-            type = .countdown
+            return (.stopwatch, 10 * 60)
         }
-
-        var totalSeconds = 0
-
-        let patterns: [(pattern: String, unit: String)] = [
-            (#"(\d+)\s*(?:h|heure|hour)s?"#, "hour"),
-            (#"(\d+)\s*(?:min|minute|mn)s?"#, "min"),
-            (#"(\d+)\s*(?:sec|secondes?)s?"#, "sec"),
-            (#"(\d+)s"#, "sec")
-        ]
-
-        for (pattern, unit) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            let range = NSRange(query.startIndex..., in: query)
-            guard let match = regex.firstMatch(in: query, options: [], range: range),
-                  let numberRange = Range(match.range(at: 1), in: query) else { continue }
-            let digits = Int(query[numberRange]) ?? 0
-            guard digits > 0 else { continue }
-            switch unit {
-            case "hour": totalSeconds += digits * 3600
-            case "min": totalSeconds += digits * 60
-            case "sec": totalSeconds = max(totalSeconds, digits)
-            default: break
+        if isAlarmRequest(query) {
+            switch clockReading(query) {
+            case let .time(seconds): return (.alarm, seconds)
+            case .invalid: return nil
+            case .absent: return (.alarm, 7 * 3600)
             }
         }
+        return countdownSeconds(query).map { (.countdown, $0) }
+    }
 
-        if totalSeconds == 0 {
-            totalSeconds = 10 * 60
-        }
-
-        return (type, totalSeconds)
+    /// Une alarme demandée est armée tout de suite, sauf quand la demande ne
+    /// dit pas d'heure (« mets une alarme ») : elle attend qu'on la règle.
+    static func armsAlarm(_ question: String) -> Bool {
+        clockReading(normalized(question)) != .absent
     }
 
     /// Une heure de la journée plutôt qu'une durée : « réveille-moi à 7h »,
@@ -161,26 +152,150 @@ enum KeywordIntentRouter {
     /// minuteur, comme « minuteur pour 2h ».
     private static func isAlarmRequest(_ query: String) -> Bool {
         if query.contains("dans ") || query.contains("pendant ") { return false }
-        if ["alarme", "alarm", "reveil"].contains(where: { query.contains($0) }) { return true }
+        // « wake me in 20 minutes », « wake me in an hour » : une durée, comme « dans ».
+        if matches(inDuration, query) { return false }
+        if ["alarme", "alarm", "reveil", "wake"].contains(where: { query.contains($0) }) { return true }
         let durationWords = ["minuteur", "timer", "countdown", "compte a rebours", "decompte", "minuterie"]
         if durationWords.contains(where: { query.contains($0) }) { return false }
-        return query.range(of: #"\b(a|vers|pour)\s+(\d{1,2}\s*(h|:)|midi\b|minuit\b)"#, options: .regularExpression) != nil
+        return matches(#"\b(a|vers|pour|at)\s+(\d{1,2}\s*(h|:)|\d{1,2}\s*(am|pm)\b|midi\b|minuit\b)"#, query)
+    }
+
+    /// « in 20 minutes », « in an hour », « in half an hour », « in a quarter of an hour ».
+    private static let inDuration = #"\bin\s+(?:\d|(?:an?|one|half\s+an|a\s+quarter\s+(?:of\s+)?an?|three\s+quarters?\s+(?:of\s+)?an?)\s+(?:hours?|minutes?)\b)"#
+
+    /// Ce que dit la barre quand `parseTimerRequest` ne rend rien.
+    static func unreadableTimerMessage(_ question: String) -> String {
+        isAlarmRequest(normalized(question))
+            ? "Heure de l'alarme non reconnue (par exemple « 7h30 ») — rien n'est armé."
+            : "Durée non reconnue (par exemple « 1h30 », « 90 s ») — note inchangée."
     }
 
     /// Heure lue dans la demande, en secondes depuis minuit.
     static func alarmTime(in question: String) -> Int? {
-        let query = normalized(question)
-        if query.range(of: #"\bmidi\b"#, options: .regularExpression) != nil { return 12 * 3600 }
-        if query.range(of: #"\bminuit\b"#, options: .regularExpression) != nil { return 0 }
-        guard let regex = try? NSRegularExpression(pattern: #"(\d{1,2})\s*(?:h|:|heures?)\s*(\d{1,2})?"#),
-              let match = regex.firstMatch(in: query, range: NSRange(query.startIndex..., in: query)),
-              let hourRange = Range(match.range(at: 1), in: query),
-              var hours = Int(query[hourRange]) else { return nil }
-        let minutes = Range(match.range(at: 2), in: query).flatMap { Int(query[$0]) } ?? 0
-        guard hours < 24, minutes < 60 else { return nil }
-        let evening = query.range(of: #"\bdu soir\b|apres-midi|\d\s*pm\b|\bpm\b"#, options: .regularExpression) != nil
-        if evening, hours < 12 { hours += 12 }
-        return hours * 3600 + minutes * 60
+        if case let .time(seconds) = clockReading(normalized(question)) { return seconds }
+        return nil
+    }
+
+    // MARK: - Durée
+
+    private static let hourUnit = #"(?:heures?|hours?|hrs?|h)"#
+    private static let minuteUnit = #"(?:minutes?|mins?|mn|m)"#
+    private static let secondUnit = #"(?:secondes?|seconds?|secs?|s)"#
+    /// Nombre sans unité après une unité (« 1h30 », « 2 min 30 ») : la sous-unité.
+    private static let subUnit = #"(?:\s*(\d{1,2})(?!\d|\s*:|\s*(?:"# + hourUnit + "|" + minuteUnit + "|" + secondUnit + #")(?![a-z])))?"#
+
+    /// Durée lue dans la demande, en secondes. Sans nombre : 10 min ; un
+    /// nombre seul : des minutes (« minuteur 25 »). Nil quand des nombres sont
+    /// là sans unité connue (« 3 jours », « 1,5 h »), pour une durée nulle ou
+    /// démesurée (mêmes bornes qu'Android, en entiers 32 bits).
+    private static func countdownSeconds(_ query: String) -> Int? {
+        func number(_ text: String?) -> Int64? { text.flatMap { Int32($0) }.map(Int64.init) }
+        var total: Int64 = 0
+        var hasHours = false
+        var hasMinutes = false
+        var hasSeconds = false
+        if let groups = captures(#"(?<![\d.,])(\d+)\s*"# + hourUnit + #"(?![a-z])"# + subUnit, in: query) {
+            guard let hours = number(groups[0]) else { return nil }
+            total += hours * 3600
+            if let minutes = number(groups[1]), minutes < 60 { total += minutes * 60 }
+            hasHours = true
+        }
+        if let groups = captures(#"(?<![\d.,])(\d+)\s*"# + minuteUnit + #"(?![a-z])"# + subUnit, in: query) {
+            guard let minutes = number(groups[0]) else { return nil }
+            total += minutes * 60
+            if let seconds = number(groups[1]), seconds < 60 { total += seconds }
+            hasMinutes = true
+        }
+        if let groups = captures(#"(?<![\d.,])(\d+)\s*"# + secondUnit + #"(?![a-z])"#, in: query) {
+            guard let seconds = number(groups[0]) else { return nil }
+            total += seconds
+            hasSeconds = true
+        }
+        // En toutes lettres : « une demi-heure », « un quart d'heure », « une heure et demie ».
+        var words: Int64 = 0
+        if matches(#"\b(?:une\s+)?demi[- ]?heure\b|\bhalf\s+an\s+hour\b"#, query) {
+            words = 1800
+        } else if matches(#"\btrois\s+quarts?\s+d['’]?\s*heure\b|\bthree\s+quarters?\s+(?:of\s+)?an?\s+hour\b"#, query) {
+            words = 2700
+        } else if matches(#"\bquart\s+d['’]?\s*heure\b|\bquarter\s+(?:of\s+)?an?\s+hour\b"#, query) {
+            words = 900
+        } else if !hasHours, matches(#"\b(?:une|an|one)\s+(?:heure|hour)\b"#, query) {
+            words = 3600
+        }
+        if matches(#"\bet\s+demie?\b|\band\s+a\s+half\b"#, query), hasHours || words == 3600 { words += 1800 }
+        if !hasMinutes, matches(#"\b(?:une|one|a)\s+minute\b"#, query) { words += 60 }
+        total += words
+
+        if !hasHours, !hasMinutes, !hasSeconds, words == 0 {
+            let numbers = all(#"\d+"#, in: query)
+            if numbers == 0 { return 10 * 60 }
+            // Un nombre seul, sans mot collé derrière : des minutes.
+            guard numbers == 1, let groups = captures(#"(?<![\d.,])(\d+)(?![\d.,])(?!\s*\p{L})"#, in: query),
+                  let minutes = number(groups[0]) else { return nil }
+            total = minutes * 60
+        }
+        guard total > 0, total <= Int64(Int32.max) else { return nil }
+        return Int(total)
+    }
+
+    // MARK: - Heure
+
+    private enum ClockReading: Equatable {
+        case time(Int)
+        /// Une heure est écrite mais n'existe pas (« 25h », « 7h60 », « 13 pm »).
+        case invalid
+        case absent
+    }
+
+    /// Heure de la demande, en secondes depuis minuit : « 7h30 », « 7 heures
+    /// 30 », « 18:15 », « 7 pm », « 12:15 am », « midi », « à 7 ».
+    private static func clockReading(_ query: String) -> ClockReading {
+        // « midi » seul, pas celui de « après-midi » (« à 3h de l'après-midi » = 15:00).
+        if matches(#"(?<!apres-)(?<!apres )\bmidi\b"#, query) { return .time(12 * 3600) }
+        if matches(#"\bminuit\b"#, query) { return .time(0) }
+        let evening = matches(#"\bdu soir\b|apres[- ]?midi|\d\s*pm\b|\bpm\b"#, query)
+        let morning = matches(#"\d\s*am\b"#, query)
+        func reading(_ hour: Int, _ minute: Int) -> ClockReading {
+            var hour = hour
+            guard hour < 24, minute < 60 else { return .invalid }
+            if morning, hour == 12 { hour = 0 }
+            if evening, hour < 12 { hour += 12 }
+            return .time(hour * 3600 + minute * 60)
+        }
+        if let groups = captures(#"(?<!\d)(\d{1,2})\s*(?:heures?|h(?![a-z])|:)\s*(\d{1,2})?(?!\d)"#, in: query),
+           let hour = groups[0].flatMap({ Int($0) }) {
+            return reading(hour, groups[1].flatMap { Int($0) } ?? 0)
+        }
+        if let groups = captures(#"(?<![\d:])(\d{1,2})\s*(am|pm)\b"#, in: query), let hour = groups[0].flatMap({ Int($0) }) {
+            guard (1...12).contains(hour) else { return .invalid }
+            return reading(hour, 0)
+        }
+        // « réveille-moi à 7 » : une heure sans « h » après « à », « vers », « at ».
+        let notAnHour = #"(?!\s*(?:"# + hourUnit + "|" + minuteUnit + "|" + secondUnit + #"|jours?)(?![a-z]))"#
+        if let groups = captures(#"\b(?:a|vers|at)\s+(\d{1,2})(?![\d:])"# + notAnHour, in: query),
+           let hour = groups[0].flatMap({ Int($0) }) {
+            return reading(hour, 0)
+        }
+        return matches(#"\d\s*(?:heures?|h(?![a-z]))|\d\s*:\s*\d|\d\s*(?:am|pm)\b"#, query) ? .invalid : .absent
+    }
+
+    // MARK: - Outils
+
+    private static func matches(_ pattern: String, _ text: String) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// Groupes de la première correspondance (nil pour un groupe absent), ou nil sans correspondance.
+    private static func captures(_ pattern: String, in text: String) -> [String?]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (1..<max(match.numberOfRanges, 2)).map { index in
+            index < match.numberOfRanges ? Range(match.range(at: index), in: text).map { String(text[$0]) } : nil
+        }
+    }
+
+    private static func all(_ pattern: String, in text: String) -> Int {
+        (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) ?? 0
     }
 
     private static func normalized(_ text: String) -> String {

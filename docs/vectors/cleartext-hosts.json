@@ -1,0 +1,22 @@
+{
+  "comment": "Où AlphaNote accepte de parler à JEV en clair (http://). Lu par CleartextPolicyTests.swift (Mac, iOS) et CleartextPolicyTest.kt (Android) : un hôte est classé de la même façon partout. 'local' : boucle locale, réseau privé (RFC 1918, lien local, IPv6 ULA et lien local), Tailscale (100.64.0.0/10, *.ts.net), noms .local, .home.arpa, ou nom sans point. 'public' : tout le reste, y compris les écritures numériques que le résolveur peut lire comme une adresse IPv4 publique (« 134744072 » = 8.8.8.8, « 010.0.0.1 » = 8.0.0.1 en octal) ; en http://, la requête est refusée avant tout envoi. 'loopback' / 'notLoopback' : la boucle locale seule (règle de Nextcloud sur Android). 'jevWithoutScheme' : adresses JEV saisies sans http:// ni https:// (« jev.local:8096 » se lit comme le schéma « jev.local ») ; les réglages et l'envoi disent qu'il faut http:// ou https://, pas que le clair est refusé. Aucun appel DNS.",
+  "local": [
+    "localhost", "127.0.0.1", "::1", "[::1]", "10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.20",
+    "169.254.1.1", "100.64.0.7", "100.64.0.1", "100.127.255.254", "fd12:3456::1", "fd00::1", "fc00::1", "fe80::1",
+    "jev", "nas", "serveur.local", "SERVEUR.LOCAL.", "nas.home.arpa", "jev.tail1234.ts.net", "sub.localhost"
+  ],
+  "public": [
+    "jev.example.org", "example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "192.169.0.1", "2001:db8::1", "",
+    "256.1.1.1", "1.2.3", "local.example.com", "134744072", "0x8080808", "010.0.0.1", "0177.0.0.1", "127.1",
+    "8.8.2056", "0x8.0x8.0x8.0x8", "+10.0.0.1", "fc::1", "fd::1", "fe8::1"
+  ],
+  "loopback": ["localhost", "127.0.0.1", "127.255.255.254", "::1", "[::1]", "sub.localhost"],
+  "notLoopback": [
+    "192.168.1.10", "cloud.example.com", "134744072", "0x8080808", "010.0.0.1", "0177.0.0.1", "127.1", "8.8.2056",
+    "0x8.0x8.0x8.0x8", "+10.0.0.1", "fc::1", "fd::1", "fe8::1", ""
+  ],
+  "jevWithoutScheme": [
+    "jev.local:8096", "localhost:8096", "192.168.1.20:8096", "jev", "jev.example.org", "jev.example.org/v1",
+    "ftp://jev.example.org", "jev.local://x"
+  ]
+}

@@ -1,0 +1,269 @@
+import XCTest
+@testable import AlphaNote
+
+/// Ce qui part vers JEV, champ par champ, pour chaque fonction qui lui parle :
+/// la barre de commande (classement, puis formule), « Ranger avec JEV » et
+/// « Tester le serveur ». Le contenu des notes ne part que pour le rangement
+/// demandé (titre et début des notes sans thème), jamais celui d'une note
+/// sécurisée, jamais un texte pas encore enregistré, jamais ailleurs. Faux
+/// transport, base en mémoire : aucun réseau. Mêmes cas que
+/// JEVPayloadLeakTest.kt (Android).
+@MainActor
+final class JEVPayloadLeakTests: XCTestCase {
+    private var store: NoteStore!
+    private let serverURL = "http://jev.local:8096"
+
+    /// Garde chaque requête et répond comme un serveur JEV.
+    private final class RecordingTransport: JEVTransport, @unchecked Sendable {
+        struct Request {
+            let path: String
+            let body: [String: Any]
+        }
+
+        private let lock = NSLock()
+        private var recorded: [Request] = []
+        let decision: [String: Any]
+
+        init(decision: [String: Any]) { self.decision = decision }
+
+        var requests: [Request] { lock.withLock { recorded } }
+
+        func post(url: URL, body: Data, delaiMs: Int, headers: [String: String]) async throws -> Data {
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            lock.withLock { recorded.append(Request(path: url.path, body: json)) }
+            if url.path == "/v1/chat/completions" {
+                return try JSONSerialization.data(withJSONObject: [
+                    "model": "/models/test.gguf",
+                    "choices": [["message": ["role": "assistant", "content": #"{"lignes": ["aire: 2^2 ="]}"#]]]
+                ])
+            }
+            let contexts = json["contexts"] as? [Any] ?? []
+            return try JSONSerialization.data(withJSONObject: ["results": contexts.map { _ in ["decision": decision] }])
+        }
+    }
+
+    override func setUp() async throws {
+        try DatabaseManager.shared.useInMemoryDatabaseForTesting()
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: AISettingsKeys.enabled)
+        defaults.set(serverURL, forKey: AISettingsKeys.jevURL)
+        defaults.set(false, forKey: AISettingsKeys.formulaDraftEnabled)
+        // Pas d'identifiant : aucune lecture du trousseau.
+        defaults.removeObject(forKey: JEVAccessToken.clientIDKey)
+        JEVReachability.forget()
+        store = NoteStore()
+        store.loadNotes()
+    }
+
+    override func tearDown() async throws {
+        let defaults = UserDefaults.standard
+        for key in [AISettingsKeys.enabled, AISettingsKeys.jevURL, AISettingsKeys.formulaDraftEnabled, AISettingsKeys.formulaEngine] {
+            defaults.removeObject(forKey: key)
+        }
+        JEVReachability.forget()
+    }
+
+    // MARK: - Outils
+
+    /// Toutes les chaînes d'un corps JSON, clés comprises.
+    private func strings(in value: Any) -> [String] {
+        switch value {
+        case let text as String: return [text]
+        case let array as [Any]: return array.flatMap(strings(in:))
+        case let object as [String: Any]: return object.keys + object.values.flatMap(strings(in:))
+        default: return []
+        }
+    }
+
+    private func assertNothingLeaks(_ requests: [RecordingTransport.Request], _ secrets: [String],
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        for request in requests {
+            for text in strings(in: request.body) {
+                for secret in secrets where text.contains(secret) {
+                    XCTFail("« \(secret) » est parti vers \(request.path)", file: file, line: line)
+                }
+            }
+        }
+    }
+
+    /// Corps de /v1/decision : exactement instructions, schéma, fragments et température.
+    private func assertDecisionBody(_ body: [String: Any], instructions: String, field: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(body.keys.sorted(), ["contexts", "instructions", "schema", "temperature"], file: file, line: line)
+        XCTAssertEqual(body["instructions"] as? String, instructions, file: file, line: line)
+        XCTAssertEqual((body["schema"] as? [String: Any])?.keys.sorted(), [field], file: file, line: line)
+        XCTAssertEqual(body["temperature"] as? Double, 1, file: file, line: line)
+    }
+
+    /// Corps de /v1/chat/completions : la consigne fixe et la demande, rien d'autre.
+    private func assertChatBody(_ body: [String: Any], question: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(body.keys.sorted(), ["max_tokens", "messages", "temperature"], file: file, line: line)
+        let messages = body["messages"] as? [[String: String]]
+        XCTAssertEqual(messages, [["role": "system", "content": FormulaDraftFeature.systemPrompt],
+                                  ["role": "user", "content": question]], file: file, line: line)
+    }
+
+    private func contexts(_ request: RecordingTransport.Request) -> [String] {
+        request.body["contexts"] as? [String] ?? []
+    }
+
+    /// Notes qu'aucune demande de la barre n'envoie : une autre note, une note
+    /// sécurisée (ici gardée en mémoire, sans coffre ouvert).
+    private let privateNotes = ["Compte bancaire identifiant ABC-123", "vault: Banque\ncode 9876"]
+    private let privateWords = ["ABC-123", "9876", "Banque"]
+
+    // MARK: - Barre de commande
+
+    /// Une demande de la barre lit le secret du jeton une seule fois, même
+    /// quand le trousseau refuse (le refus n'est pas gardé) : avant, le
+    /// classement, `hasDrafter` puis la rédaction de la formule relisaient
+    /// chacun (trois invites du trousseau) (w5-s3). Rien ne part sans le jeton.
+    func testBarRequestReadsTheKeychainOnce() async throws {
+        final class Reads: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func add() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+        let reads = Reads()
+        JEVAccessToken.store = JEVAccessToken.SecretStore(
+            read: { _ in reads.add(); throw KeychainServiceError.osStatus(-25293) },
+            write: { _, _ in }, delete: { _ in })
+        let defaults = UserDefaults.standard
+        defaults.set("abc.access", forKey: JEVAccessToken.clientIDKey)
+        defaults.set(true, forKey: AISettingsKeys.formulaDraftEnabled)
+        defaults.set(FormulaDraftFeature.Engine.server.rawValue, forKey: AISettingsKeys.formulaEngine)
+        defer {
+            defaults.removeObject(forKey: JEVAccessToken.clientIDKey)
+            JEVAccessToken.store = .keychain
+        }
+        _ = try XCTUnwrap(store.addNote(content: "Calculs"))
+        let transport = RecordingTransport(decision: ["mode": "math"])
+        store.aiStore = AIStore(noteStore: store, formulas: FormulaDraftFeature(onDevice: .unavailable), transport: transport)
+
+        await store.aiStore.routeQuestion("aire d'un carré de côté 2")
+
+        XCTAssertEqual(store.lastRoute?.mode, .math, "la rédaction de la formule est bien tentée")
+        XCTAssertEqual(reads.value, 1, "une lecture du trousseau par demande")
+        XCTAssertTrue(transport.requests.isEmpty, "rien ne part sans le jeton")
+        XCTAssertTrue(store.aiStatusMessage?.contains(JEVAccessToken.readRefusedMessage) == true, "\(store.aiStatusMessage ?? "")")
+
+        // La demande suivante relit (un refus n'est jamais gardé).
+        await store.aiStore.routeQuestion("aire d'un carré de côté 3")
+        XCTAssertEqual(reads.value, 2)
+    }
+
+    /// Seule la demande envoyée part : ni la note ouverte, ni le texte tapé pas
+    /// encore enregistré, ni les autres notes.
+    func testBarRequestSendsOnlyTheSubmittedQuestion() async throws {
+        for content in privateNotes { _ = store.addNote(content: content) }
+        var current = try XCTUnwrap(store.addNote(content: "Réunion lundi\nBudget confidentiel"))
+        current.content += "\nbrouillon pas encore enregistré QQ-42"
+        store.edit(current)
+        let transport = RecordingTransport(decision: ["mode": "timer"])
+        store.aiStore = AIStore(noteStore: store, transport: transport)
+
+        await store.aiStore.routeQuestion("  minuteur 5 minutes ")
+
+        let sent = transport.requests
+        XCTAssertEqual(sent.map(\.path), ["/v1/decision"])
+        assertDecisionBody(sent[0].body, instructions: ModeRoutingFeature.instructions, field: "mode")
+        XCTAssertEqual(contexts(sent[0]), ["minuteur 5 minutes"])
+        assertNothingLeaks(sent, privateWords + ["Réunion lundi", "Budget confidentiel", "QQ-42"])
+    }
+
+    /// Depuis une note sécurisée, même la demande ne part pas.
+    func testBarRequestFromAVaultNoteSendsNothing() async throws {
+        let vault = try XCTUnwrap(store.addNote(content: "vault: Banque\ncode 9876"))
+        XCTAssertEqual(store.currentNote?.id, vault.id)
+        XCTAssertEqual(store.currentNote?.isVault, true)
+        let transport = RecordingTransport(decision: ["mode": "timer"])
+        store.aiStore = AIStore(noteStore: store, transport: transport)
+
+        await store.aiStore.routeQuestion("minuteur 5 minutes")
+
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    /// Classée calcul, une formule en mots est rédigée par le serveur : il
+    /// reçoit la consigne fixe et la demande, jamais la note.
+    func testFormulaRequestSendsOnlyTheQuestion() async throws {
+        UserDefaults.standard.set(true, forKey: AISettingsKeys.formulaDraftEnabled)
+        UserDefaults.standard.set(FormulaDraftFeature.Engine.server.rawValue, forKey: AISettingsKeys.formulaEngine)
+        for content in privateNotes { _ = store.addNote(content: content) }
+        _ = try XCTUnwrap(store.addNote(content: "Notes de chantier PRIV-88"))
+        let transport = RecordingTransport(decision: ["mode": "math"])
+        store.aiStore = AIStore(noteStore: store, formulas: FormulaDraftFeature(onDevice: .unavailable), transport: transport)
+
+        let question = "aire d'un carré de côté 2"
+        await store.aiStore.routeQuestion(question)
+
+        let sent = transport.requests
+        XCTAssertEqual(sent.map(\.path), ["/v1/decision", "/v1/chat/completions"])
+        assertDecisionBody(sent[0].body, instructions: ModeRoutingFeature.instructions, field: "mode")
+        XCTAssertEqual(contexts(sent[0]), [question])
+        assertChatBody(sent[1].body, question: question)
+        XCTAssertEqual(sent[1].body["temperature"] as? Int, 0)
+        XCTAssertEqual(sent[1].body["max_tokens"] as? Int, 4_000)
+        assertNothingLeaks(sent, privateWords + ["PRIV-88", "chantier"])
+    }
+
+    // MARK: - Ranger avec JEV
+
+    /// Seules les notes sans thème partent, et d'elles seulement le titre et le
+    /// début du texte utile : ni note sécurisée, ni note rangée, ni note
+    /// supprimée, ni pièce jointe, ni texte au-delà de l'extrait.
+    func testShelfClassificationSendsOnlyTheDocumentedExcerpts() async throws {
+        let recipe = try XCTUnwrap(store.addNote(content: "Tarte aux pommes\nfarine, beurre, sucre"))
+        let long = try XCTUnwrap(store.addNote(content: "Journal de bord\n" + String(repeating: "a", count: ThemeClassificationFeature.excerptLength) + " FIN-AU-DELA"))
+        let photo = try XCTUnwrap(store.addNote(content: "Photo du devis\n![image](att:devis-T-12.jpg)"))
+        let archived = try XCTUnwrap(store.addNote(content: "Archivée mais à ranger"))
+        store.archiveNote(try XCTUnwrap(store.notes.first { $0.id == archived.id }))
+        _ = store.addNote(content: "Déjà rangée R-55\nthème : Cuisine")
+        _ = store.addNote(content: "vault: Banque\ncode 9876")
+        let deleted = try XCTUnwrap(store.addNote(content: "Supprimée S-77 pour de bon"))
+        Note.delete(deleted)  // en base seulement : aucun dossier de pièces jointes touché
+        store.loadNotes()
+
+        let candidates = ThemeClassificationFeature.candidates(store.notes + store.archivedNotes)
+        XCTAssertEqual(Set(candidates.map(\.uuid)), Set([recipe, long, photo, archived].map(\.uuid)))
+        let expected = candidates.map(ThemeClassificationFeature.fragment(for:))
+
+        let transport = RecordingTransport(decision: ["rayon": "cuisine"])
+        await store.classifyWithJEV(transport: transport)
+
+        let sent = transport.requests
+        XCTAssertFalse(sent.isEmpty)
+        for request in sent {
+            XCTAssertEqual(request.path, "/v1/decision")
+            assertDecisionBody(request.body, instructions: ThemeClassificationFeature.instructions, field: "rayon")
+        }
+        XCTAssertEqual(sent.flatMap(contexts).sorted(), expected.sorted())
+        for context in sent.flatMap(contexts) {
+            XCTAssertLessThanOrEqual(context.count, ThemeClassificationFeature.excerptLength + 1)
+            XCTAssertFalse(context.contains("thème :"), context)
+        }
+        assertNothingLeaks(sent, privateWords + ["R-55", "S-77", "FIN-AU-DELA", "att:", "T-12"])
+    }
+
+    // MARK: - Tester le serveur
+
+    /// Le test du serveur envoie ses propres phrases, jamais une note.
+    func testServerProbeSendsOnlyItsFixedSentences() async throws {
+        for content in privateNotes { _ = store.addNote(content: content) }
+        let config = JEVConfig(url: serverURL, delaiMs: 1_000)
+        let transport = RecordingTransport(decision: ["mode": "timer"])
+
+        let decision = await JEVServerProbe.decision(config: config, transport: transport)
+        let formula = await JEVServerProbe.formula(config: config, transport: transport)
+
+        XCTAssertTrue(decision.ok, decision.message)
+        XCTAssertTrue(formula.ok, formula.message)
+        let sent = transport.requests
+        XCTAssertEqual(sent.map(\.path), ["/v1/decision", "/v1/chat/completions"])
+        assertDecisionBody(sent[0].body, instructions: ModeRoutingFeature.instructions, field: "mode")
+        XCTAssertEqual(contexts(sent[0]), [JEVServerProbe.decisionFragment])
+        assertChatBody(sent[1].body, question: JEVServerProbe.formulaQuestion)
+        assertNothingLeaks(sent, privateWords)
+    }
+}

@@ -1,5 +1,7 @@
 package be.cobaltfilms.alphanote.search
 
+import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.model.Note
 import kotlin.math.sqrt
 
@@ -51,6 +53,7 @@ class SemanticSearch {
         if (trimmed.isEmpty()) return emptyList()
         val queryVector = HashEmbedding.embed(trimmed)
         val scored = notes.mapNotNull { note ->
+            if (!sharesWord(trimmed, note.effectiveTitle + "\n" + note.content)) return@mapNotNull null
             val vector = embedding(note)
             val semantic = HashEmbedding.cosineSimilarity(queryVector, vector)
             val lexical = lexicalScore(trimmed, note)
@@ -58,6 +61,21 @@ class SemanticSearch {
             if (score > 0.05) SemanticSearchHit(note, score) else null
         }
         return scored.sortedByDescending { it.score }.take(maxOf(1, topK))
+    }
+
+    companion object {
+        /**
+         * Garde-fou du hachage sur 64 cases, qui rapproche des notes sans
+         * rapport : un mot de la recherche (3 lettres ou plus, accents et pluriel
+         * simple ignorés, mots vides exclus) doit commencer un mot du texte.
+         * Port de VectorIndex.sharesWord (Swift).
+         */
+        fun sharesWord(query: String, text: String): Boolean {
+            val wanted = ThemeSorter.tokens(query).toSet()
+            if (wanted.isEmpty()) return false
+            val words = NoteThemes.fold(text).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.map { ThemeSorter.stem(it) }.toSet()
+            return wanted.any { token -> words.any { it.startsWith(token) } }
+        }
     }
 
     private fun embedding(note: Note): DoubleArray {

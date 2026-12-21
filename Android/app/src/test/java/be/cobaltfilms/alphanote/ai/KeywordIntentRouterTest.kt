@@ -19,6 +19,14 @@ class KeywordIntentRouterTest {
         assertEquals(KeywordIntentRouter.TimerType.COUNTDOWN to 90 * 60, KeywordIntentRouter.parseTimerRequest("1 h 30 min"))
     }
 
+    /** « 1h30 » : les minutes suivent l'heure sans unité (ai-A1). */
+    @Test
+    fun parsesHoursFollowedByMinutes() {
+        assertEquals(KeywordIntentRouter.TimerType.COUNTDOWN to 5_400, KeywordIntentRouter.parseTimerRequest("minuteur 1h30"))
+        assertEquals(KeywordIntentRouter.TimerType.COUNTDOWN to 8_100, KeywordIntentRouter.parseTimerRequest("timer 2 h 15"))
+        assertEquals(KeywordIntentRouter.TimerType.COUNTDOWN to 5_400, KeywordIntentRouter.parseTimerRequest("minuteur 1h30min"))
+    }
+
     @Test
     fun parsesAlarmTimes() {
         val alarm = KeywordIntentRouter.TimerType.ALARM

@@ -9,7 +9,7 @@
   fonctionnalités IA que Paul ne veut plus, rendre ce qui reste **transparent**
   (affichage du modèle/serveur utilisé, de la source de chaque décision, aucune
   IA silencieuse).
-- **Inspiration JEV** (jevai.net, appris dans `/Users/paul/workspace/cockpit`,
+- **Inspiration JEV** (jevai.net, appris dans le projet `cockpit`,
   voir `cockpit/src/lib/jev.ts` et `cockpit/LECTURE-DEMANDE.md`) :
   - un petit modèle local **classe** selon un schéma strict (enum/booléen/
     champs bornés), il ne **rédige jamais** ;
@@ -22,7 +22,7 @@
 - **Features IA SUPPRIMÉES** : summarize, rewrite, extract actions, Q/R
   (askNotes), recherche web/contexte remote (Brave), transform, intent timer
   par IA, tout le runtime local (MLX/GGUF/llama.cpp, registry, diagnostics).
-- **Backend** : serveur **JEV du LAN** `http://192.168.3.169:8096` (endpoint
+- **Backend** : serveur **JEV du LAN** `http://<serveur-jev>:8096` (endpoint
   `POST /v1/decision`), plus de runtime local embarqué.
 - **Périmètre** : **macOS d'abord**. iOS/Android figés (Android a des modifs
   locales non commitées — NE PAS TOUCHER, ne pas stasher).
@@ -137,7 +137,7 @@
 - `iOS/Sources/AlphaNote/AI/` contient encore l'ancienne pile IA iOS :
   **figée** (macOS d'abord), à ressouder plus tard avec JEVClient.
 - Le serveur JEV du LAN tourne déjà (utilisé par cockpit, `JEV_URL`
-  `http://192.168.3.169:8096`, endpoint `/v1/decision`, body
+  `http://<serveur-jev>:8096`, endpoint `/v1/decision`, body
   `{instructions, schema, contexts, temperature}`).
 - Le schéma JEV refuse un enum sans description (HTTP 400) — d'où
   `verifierSchema` côté client.
@@ -149,12 +149,12 @@
 ```bash
 swift build          # racine du repo (macOS 14+, SPM)
 swift test
-# serveur JEV : http://192.168.3.169:8096 (POST /v1/decision)
+# serveur JEV : http://<serveur-jev>:8096 (POST /v1/decision)
 ```
 
 ## Références
 
-- Contrat JEV de référence : `/Users/paul/workspace/cockpit/src/lib/jev.ts`
+- Contrat JEV de référence : `cockpit/src/lib/jev.ts`
   + commentaires d'en-tête (leçons d'étalonnage).
 - `cockpit/LECTURE-DEMANDE.md` §4.1 « Le schéma jev reste court ».
 - GOALS.md = spec produit (philosophie : ephemeral, zero-friction, words as

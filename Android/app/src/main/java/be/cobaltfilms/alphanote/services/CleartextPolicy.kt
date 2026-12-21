@@ -1,5 +1,6 @@
 package be.cobaltfilms.alphanote.services
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 /**
@@ -19,6 +20,23 @@ object CleartextPolicy {
         "Nextcloud doit être en https:// : en http://, le mot de passe d'application et les notes circuleraient en clair."
     const val JEV_HTTP_REFUSED =
         "En http://, le serveur JEV doit être sur le réseau local ou Tailscale ; sinon, utilisez https://."
+    /** Adresse saisie sans http:// ni https:// (« jev.local:8096 ») (w5-s2). */
+    const val JEV_SCHEME_MISSING = "L'adresse du serveur JEV doit commencer par http:// ou https://."
+
+    /**
+     * Message de refus pour une adresse JEV saisie (réglages) ou appelée, sinon
+     * null (vide, https://, ou http:// vers le réseau local). Même règle que
+     * `CleartextPolicy.jevRefusal` côté macOS.
+     */
+    fun jevRefusal(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return null
+        val lowered = trimmed.lowercase(Locale.ROOT)
+        if (lowered.startsWith("https://")) return null
+        if (!lowered.startsWith("http://")) return JEV_SCHEME_MISSING
+        val host = trimmed.toHttpUrlOrNull()?.host ?: return JEV_HTTP_REFUSED
+        return if (isLocalNetwork(host)) null else JEV_HTTP_REFUSED
+    }
 
     /** `localhost`, 127.0.0.0/8, ::1. */
     fun isLoopback(host: String): Boolean {

@@ -71,7 +71,8 @@ struct ModeRoutingFeature {
         - timer : la demande veut un minuteur, un compte à rebours, un chronomètre \
         ou une alarme à une heure donnée. Exemples : « minuteur 25 minutes », « lance un chrono », \
         « réveille-moi à 7h30 », « alarme à 14h ».
-        - code : la demande écrit, corrige ou range un snippet de code ou une commande.
+        - code : la demande veut afficher la note comme du code (snippet, commande, script \
+        déjà écrit). Une demande d'écrire du code n'en est pas : AlphaNote ne rédige pas, c'est plain.
         - plain : cas par défaut — une pensée, une question, du texte, une note \
         qui ne correspond à aucun autre mode.
         """
@@ -82,17 +83,31 @@ struct ModeRoutingFeature {
     }
 
     func route(question: String, noteKeyword: String?) async -> ModeDecision {
+        // Configuration lue une seule fois (le secret vient du trousseau).
+        await route(question: question, noteKeyword: noteKeyword,
+                    config: AIFeatureGate.isEnabled ? JEVClient.config() : nil)
+    }
+
+    func route(
+        question: String,
+        noteKeyword: String?,
+        config: JEVConfig?,
+        transport: JEVTransport = URLSessionJEVTransport(),
+        local: (String) -> LocalModeClassifier.Decision? = { LocalModeClassifier.shared.classify($0) }
+    ) async -> ModeDecision {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ModeDecision(mode: .plain, source: .motsCles)
         }
 
         var echec: String? = nil
-        if AIFeatureGate.isEnabled, JEVClient.config() != nil {
+        if let config {
             switch await JEVClient.decider(
+                config: config,
                 instructions: Self.instructions,
                 schema: Self.schema,
-                fragments: [trimmed]
+                fragments: [trimmed],
+                transport: transport
             ) {
             case let .ok(decisions):
                 if case let .string(modeRaw)? = decisions.first?["mode"],
@@ -105,10 +120,13 @@ struct ModeRoutingFeature {
             }
         }
 
-        // Sans serveur (ou s'il a échoué) : le modèle local de l'appareil.
-        if let local = LocalModeClassifier.shared.classify(trimmed),
-           local.confidence >= LocalModeClassifier.minimumConfidence {
-            return ModeDecision(mode: local.mode, source: .local, echec: echec)
+        // Sans serveur (ou s'il a échoué) : le modèle local de l'appareil. Pas
+        // pour un simple lien : ses chemins pleins de chiffres (dates, numéros
+        // de recette) lui font répondre « math », et les mots-clés savent qu'un
+        // lien est une recette à lire.
+        if !KeywordIntentRouter.isBareLink(trimmed),
+           let decision = local(trimmed), decision.confidence >= LocalModeClassifier.minimumConfidence {
+            return ModeDecision(mode: decision.mode, source: .local, echec: echec)
         }
 
         return ModeDecision(

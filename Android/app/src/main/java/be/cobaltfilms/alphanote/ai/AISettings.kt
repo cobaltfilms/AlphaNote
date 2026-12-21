@@ -22,7 +22,12 @@ data class AISettings(
     val formulaDraftEnabled: Boolean = true,
     /** Jeton de service Cloudflare Access ; vides pour un serveur local ou Tailscale. */
     val accessClientId: String = "",
-    val accessClientSecret: String = ""
+    val accessClientSecret: String = "",
+    /**
+     * Le Keystore a refusé de lire le secret (identifiant présent) : les
+     * demandes ne partent pas, et la suivante relit ([AISettingsRepository.forRequest]).
+     */
+    val accessSecretRefused: Boolean = false
 ) {
     val accessHeaders: Map<String, String>
         get() = if (accessClientId.isBlank() || accessClientSecret.isBlank()) emptyMap()
@@ -34,8 +39,41 @@ data class AISettings(
             if (!enabled) return null
             val url = jevUrl.trim().trimEnd('/')
             if (url.isEmpty()) return null
-            return JEVConfig(url, if (jevDelaiMs > 0) jevDelaiMs else AISettingsRepository.JEV_DELAI_DEFAULT, accessHeaders)
+            return JEVConfig(url, if (jevDelaiMs > 0) jevDelaiMs else AISettingsRepository.JEV_DELAI_DEFAULT, accessHeaders,
+                accessRefusal = if (accessSecretRefused) AISettingsRepository.ACCESS_SECRET_READ_REFUSED else null)
         }
+
+    /** Un serveur JEV sert vraiment : activé et adresse indiquée (sinon le modèle local classe). */
+    val serverInUse: Boolean get() = config != null
+
+    /** Qui classe les demandes, comme ModeRoutingFeature le fait vraiment : (moteur, détail). */
+    val classificationEngine: Pair<String, String>
+        get() = if (serverInUse) {
+            "Serveur JEV" to "Le serveur classe la demande ; s'il ne répond pas, le modèle du téléphone prend le relais."
+        } else {
+            (if (enabled) "Modèle local (aucune URL)" else "Modèle local") to
+                ("Un petit modèle sur le téléphone classe la demande (calcul, liste, minuteur, code, texte), hors ligne." +
+                    if (enabled) " Indique l'URL du serveur pour qu'il serve." else "")
+        }
+
+    /** Qui rédige les formules : (moteur, détail). */
+    val formulaEngine: Pair<String, String>
+        get() = when {
+            !formulaDraftEnabled -> "Désactivée" to "Les demandes en mots ne deviennent pas des formules."
+            serverInUse -> "Serveur JEV" to "Une demande en mots (« aire d'un cercle de rayon 3 ») devient une formule, gardée seulement si la note sait la calculer."
+            else -> "Indisponible" to "Il faut un serveur JEV avec son URL : le téléphone n'a pas de modèle capable de rédiger."
+        }
+
+    /** Les réglages tels que saisis dans les champs (pas encore enregistrés), pour « Tester ». */
+    fun typed(url: String, clientId: String, secret: String, delaiSeconds: String): AISettings = copy(
+        enabled = true,
+        jevUrl = url,
+        jevDelaiMs = delaiSeconds.toIntOrNull()?.takeIf { it > 0 }?.let { (it * 1000).coerceIn(1000, 120_000) } ?: jevDelaiMs,
+        accessClientId = clientId,
+        accessClientSecret = secret,
+        // Le secret saisi est testé tel quel : le Keystore n'y est pour rien.
+        accessSecretRefused = false
+    )
 }
 
 class AISettingsRepository internal constructor(
@@ -49,17 +87,29 @@ class AISettingsRepository internal constructor(
     )
 
     val settings: Flow<AISettings> = dataStore.data.map { prefs ->
+        val clientId = prefs[ACCESS_CLIENT_ID] ?: ""
+        val secret = accessSecretStore.readChecked()
         AISettings(
             enabled = prefs[ENABLED] ?: false,
             jevUrl = prefs[JEV_URL] ?: JEV_URL_DEFAULT,
             jevDelaiMs = prefs[JEV_DELAI] ?: JEV_DELAI_DEFAULT,
             formulaDraftEnabled = prefs[FORMULA_DRAFT] ?: true,
-            accessClientId = prefs[ACCESS_CLIENT_ID] ?: "",
-            accessClientSecret = accessSecretStore.readPassword().orEmpty()
+            accessClientId = clientId,
+            accessClientSecret = secret.value.orEmpty(),
+            // Sans identifiant, pas de jeton à présenter : rien à bloquer.
+            accessSecretRefused = secret.refused && clientId.isNotBlank()
         )
     }
 
     suspend fun current(): AISettings = settings.first()
+
+    /**
+     * Réglages pour une demande : ceux déjà lus, sauf si le Keystore avait
+     * refusé le secret — alors relus. Un refus n'est jamais gardé : l'écran
+     * garde les réglages de la dernière émission, la demande suivante relit.
+     */
+    suspend fun forRequest(held: AISettings): AISettings =
+        if (held.accessSecretRefused) current() else held
     suspend fun setEnabled(enabled: Boolean) { dataStore.edit { it[ENABLED] = enabled } }
     suspend fun setJevUrl(url: String) { dataStore.edit { it[JEV_URL] = url.trim() } }
     suspend fun setJevDelaiMs(ms: Int) { dataStore.edit { it[JEV_DELAI] = ms.coerceIn(1000, 120_000) } }
@@ -70,6 +120,11 @@ class AISettingsRepository internal constructor(
      * ([ACCESS_SECRET_REFUSED] pour l'utilisateur). Un secret vide efface le jeton.
      */
     suspend fun setAccessToken(clientId: String, secret: String): Boolean {
+        // Le champ est vide parce que le Keystore n'a pas donné le secret : même
+        // identifiant, on n'efface pas ce qu'on n'a pas pu lire.
+        val storedId = dataStore.data.first()[ACCESS_CLIENT_ID] ?: ""
+        if (secret.isBlank() && clientId.isNotBlank() && clientId.trim() == storedId &&
+            accessSecretStore.readChecked().refused) return true
         if (secret.isBlank()) {
             accessSecretStore.clearPassword()
         } else if (!accessSecretStore.savePassword(secret.trim())) {
@@ -88,6 +143,11 @@ class AISettingsRepository internal constructor(
         const val JEV_DELAI_DEFAULT = 20_000
         const val ACCESS_SECRET_REFUSED = "Le Keystore d'Android refuse de chiffrer le secret du jeton Cloudflare Access : il n'est pas enregistré (jamais en clair), " +
             "et le jeton précédent reste en place. Réessayez après un redémarrage."
+        /** Demande arrêtée : le Keystore n'a pas donné le secret (barre de commande, rangement, formules). */
+        const val ACCESS_SECRET_READ_REFUSED = "Le Keystore d'Android a refusé de donner le secret du jeton d'accès : demande non envoyée. Réessayez dans un instant."
+        /** Même refus, dit dans Réglages › IA. */
+        const val ACCESS_SECRET_READ_REFUSED_SETTINGS = "Le Keystore d'Android a refusé de donner le secret du jeton d'accès : les demandes au serveur ne partiront pas. " +
+            "Il est relu à chaque demande ; le secret enregistré n'est pas effacé."
         private val ENABLED = booleanPreferencesKey("jev_enabled")
         private val JEV_URL = stringPreferencesKey("jev_url")
         private val JEV_DELAI = intPreferencesKey("jev_delai_ms")

@@ -2,11 +2,16 @@
 et liste les désaccords avec nos étiquettes, à relire à la main.
 
     python3 ml/jev_teacher.py [URL]   → ml/data/jev_labels.csv
+
+L'adresse du serveur vient de l'argument, sinon de la variable JEV_URL.
 """
-import csv, json, sys, urllib.request
+import csv, json, os, sys, urllib.request
 from pathlib import Path
 
-URL = (sys.argv[1] if len(sys.argv) > 1 else "http://100.95.198.127:8096") + "/v1/decision"
+BASE = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("JEV_URL", "")
+if not BASE:
+    sys.exit("Adresse du serveur JEV manquante : python3 ml/jev_teacher.py http://hôte:8096 (ou JEV_URL=…)")
+URL = BASE.rstrip("/") + "/v1/decision"
 DATA = Path(__file__).parent / "data"
 SCHEMA = {"mode": {"type": "enum", "choices": ["math", "list", "timer", "code", "plain"], "description": (
     "Le mode que la demande appelle.\n- math : la demande cherche un résultat chiffré — calcul, pourcentage, réduction, écart de prix, "

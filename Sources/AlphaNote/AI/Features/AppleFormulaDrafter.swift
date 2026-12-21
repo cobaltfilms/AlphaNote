@@ -26,6 +26,9 @@ enum AppleFormulaDrafter {
                 let session = LanguageModelSession(instructions: FormulaDraftFeature.systemPrompt)
                 let response = try await session.respond(to: question, generating: GeneratedFormula.self,
                                                          options: GenerationOptions(temperature: 0))
+                if let missing = FormulaDraftFeature.missingDataMessage(response.content.manque) {
+                    return .erreur(missing)
+                }
                 var lines = response.content.lignes
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
@@ -50,5 +53,7 @@ enum AppleFormulaDrafter {
 struct GeneratedFormula {
     @Guide(description: "Lignes de la note math : « nom: expression » pour les intermédiaires, la dernière se termine par « = ».")
     var lignes: [String]
+    @Guide(description: "La donnée qui manque dans la demande pour pouvoir calculer ; chaîne vide s'il ne manque rien.")
+    var manque: String
 }
 #endif

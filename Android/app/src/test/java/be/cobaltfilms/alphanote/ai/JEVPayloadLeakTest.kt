@@ -1,0 +1,166 @@
+package be.cobaltfilms.alphanote.ai
+
+import be.cobaltfilms.alphanote.model.Note
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Ce qui part vers JEV, champ par champ, pour chaque fonction qui lui parle :
+ * la barre de commande (classement, puis formule), « Ranger avec JEV » et
+ * « Tester le serveur ». Le contenu des notes ne part que pour le rangement
+ * demandé (titre et début des notes sans thème), jamais celui d'une note
+ * sécurisée, d'une note supprimée, ni au-delà de l'extrait. Faux transport :
+ * aucun réseau. Mêmes cas que JEVPayloadLeakTests.swift (macOS, iOS).
+ *
+ * La barre ne part pas depuis une note sécurisée : NoteViewModel.routeQuestion
+ * s'arrête avant ModeRoutingFeature (note.isVault ou currentIsVault), et
+ * n'envoie que la demande tapée (trimmed) à ModeRoutingFeature.route.
+ */
+class JEVPayloadLeakTest {
+    private val config = JEVConfig("http://jev.local:8096", 1000)
+
+    private class Request(val path: String, val body: JSONObject)
+
+    /** Garde chaque requête et répond comme un serveur JEV. */
+    private class Recording(val decision: JSONObject) : JEVTransport {
+        val requests = mutableListOf<Request>()
+
+        override suspend fun post(url: String, body: String, delaiMs: Int, headers: Map<String, String>): String {
+            val path = url.substringAfter("//").substringAfter('/', "").let { "/$it" }
+            val json = JSONObject(body)
+            synchronized(requests) { requests.add(Request(path, json)) }
+            if (path == "/v1/chat/completions") {
+                return JSONObject()
+                    .put("model", "/models/test.gguf")
+                    .put("choices", JSONArray().put(JSONObject().put("message",
+                        JSONObject().put("role", "assistant").put("content", """{"lignes": ["aire: 2^2 ="]}"""))))
+                    .toString()
+            }
+            val results = JSONArray()
+            repeat(json.optJSONArray("contexts")?.length() ?: 0) { results.put(JSONObject().put("decision", decision)) }
+            return JSONObject().put("results", results).toString()
+        }
+    }
+
+    @Before fun forgetFailures() = JevReachability.forget()
+    @After fun forgetAgain() = JevReachability.forget()
+
+    /** Toutes les chaînes d'un corps JSON, clés comprises. */
+    private fun strings(value: Any?): List<String> = when (value) {
+        is String -> listOf(value)
+        is JSONArray -> (0 until value.length()).flatMap { strings(value.get(it)) }
+        is JSONObject -> value.keys().asSequence().toList().flatMap { listOf(it) + strings(value.get(it)) }
+        else -> emptyList()
+    }
+
+    private fun assertNothingLeaks(requests: List<Request>, secrets: List<String>) {
+        for (request in requests) for (text in strings(request.body)) for (secret in secrets) {
+            assertFalse("« $secret » est parti vers ${request.path}", text.contains(secret))
+        }
+    }
+
+    /** Corps de /v1/decision : exactement instructions, schéma, fragments et température. */
+    private fun assertDecisionBody(body: JSONObject, instructions: String, field: String) {
+        assertEquals(listOf("contexts", "instructions", "schema", "temperature"), body.keys().asSequence().sorted().toList())
+        assertEquals(instructions, body.getString("instructions"))
+        assertEquals(listOf(field), body.getJSONObject("schema").keys().asSequence().toList())
+        assertEquals(1.0, body.getDouble("temperature"), 0.0)
+    }
+
+    /** Corps de /v1/chat/completions : la consigne fixe et la demande, rien d'autre. */
+    private fun assertChatBody(body: JSONObject, question: String) {
+        assertEquals(listOf("max_tokens", "messages", "temperature"), body.keys().asSequence().sorted().toList())
+        val messages = body.getJSONArray("messages")
+        assertEquals(2, messages.length())
+        assertEquals(listOf("system", FormulaDraftFeature.systemPrompt),
+            listOf(messages.getJSONObject(0).getString("role"), messages.getJSONObject(0).getString("content")))
+        assertEquals(listOf("user", question),
+            listOf(messages.getJSONObject(1).getString("role"), messages.getJSONObject(1).getString("content")))
+        assertEquals(2, messages.getJSONObject(0).length())
+        assertEquals(2, messages.getJSONObject(1).length())
+        assertEquals(0, body.getInt("temperature"))
+        assertEquals(4_000, body.getInt("max_tokens"))
+    }
+
+    private fun contexts(request: Request): List<String> {
+        val array = request.body.getJSONArray("contexts")
+        return (0 until array.length()).map(array::getString)
+    }
+
+    private val privateWords = listOf("ABC-123", "9876", "Banque")
+
+    // ---- Barre de commande ----
+
+    @Test fun barRequestSendsOnlyTheQuestion() = runBlocking {
+        val transport = Recording(JSONObject().put("mode", "timer"))
+        val decision = ModeRoutingFeature.route("  minuteur 5 minutes ", "", config, transport)
+        assertEquals(RouteSource.JEV, decision.source)
+        assertEquals(listOf("/v1/decision"), transport.requests.map { it.path })
+        assertDecisionBody(transport.requests[0].body, ModeRoutingFeature.instructions, "mode")
+        assertEquals(listOf("minuteur 5 minutes"), contexts(transport.requests[0]))
+    }
+
+    @Test fun formulaRequestSendsOnlyTheQuestion() = runBlocking {
+        val transport = Recording(JSONObject().put("mode", "math"))
+        val question = "aire d'un carré de côté 2"
+        val outcome = FormulaDraftFeature.draft(question, config, transport)
+        assertTrue(outcome.toString(), outcome is JEVOutcome.Ok)
+        assertEquals(listOf("/v1/chat/completions"), transport.requests.map { it.path })
+        assertChatBody(transport.requests[0].body, question)
+    }
+
+    // ---- Ranger avec JEV ----
+
+    @Test fun shelfClassificationSendsOnlyTheDocumentedExcerpts() = runBlocking {
+        val recipe = Note(uuid = "recette", content = "Tarte aux pommes\nfarine, beurre, sucre")
+        val long = Note(uuid = "long", content = "Journal de bord\n" + "a".repeat(ThemeClassificationFeature.EXCERPT_LENGTH) + " FIN-AU-DELA")
+        val photo = Note(uuid = "photo", content = "Photo du devis\n![image](att:devis-T-12.jpg)")
+        val archived = Note(uuid = "archivee", content = "Archivée mais à ranger", archived = true)
+        val notes = listOf(
+            recipe, long, photo, archived,
+            Note(uuid = "rangee", content = "Déjà rangée R-55\nthème : Cuisine"),
+            Note(uuid = "coffre", content = "vault: Banque\ncode 9876", keyword = "vault"),
+            Note(uuid = "supprimee", content = "Supprimée S-77 pour de bon", isDeleted = true),
+        )
+        val candidates = ThemeClassificationFeature.candidates(notes)
+        assertEquals(setOf("recette", "long", "photo", "archivee"), candidates.map { it.uuid }.toSet())
+        val expected = candidates.map(ThemeClassificationFeature::fragment)
+
+        val transport = Recording(JSONObject().put("rayon", "cuisine"))
+        ThemeClassificationFeature.classify(candidates, config, transport)
+
+        assertTrue(transport.requests.isNotEmpty())
+        for (request in transport.requests) {
+            assertEquals("/v1/decision", request.path)
+            assertDecisionBody(request.body, ThemeClassificationFeature.instructions, "rayon")
+        }
+        val sent = transport.requests.flatMap(::contexts)
+        assertEquals(expected.sorted(), sent.sorted())
+        for (context in sent) {
+            assertTrue(context, context.length <= ThemeClassificationFeature.EXCERPT_LENGTH + 1)
+            assertFalse(context, context.contains("thème :"))
+        }
+        assertNothingLeaks(transport.requests, privateWords + listOf("R-55", "S-77", "FIN-AU-DELA", "att:", "T-12"))
+    }
+
+    // ---- Tester le serveur ----
+
+    @Test fun serverProbeSendsOnlyItsFixedSentences() = runBlocking {
+        val transport = Recording(JSONObject().put("mode", "timer"))
+        val decision = JevServerProbe.decision(config, transport)
+        val formula = JevServerProbe.formula(config, transport)
+        assertTrue(decision.message, decision.ok)
+        assertTrue(formula.message, formula.ok)
+        assertEquals(listOf("/v1/decision", "/v1/chat/completions"), transport.requests.map { it.path })
+        assertDecisionBody(transport.requests[0].body, ModeRoutingFeature.instructions, "mode")
+        assertEquals(listOf(JevServerProbe.DECISION_FRAGMENT), contexts(transport.requests[0]))
+        assertChatBody(transport.requests[1].body, JevServerProbe.FORMULA_QUESTION)
+    }
+}

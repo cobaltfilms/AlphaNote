@@ -9,23 +9,31 @@ struct AISettingsView: View {
     @AppStorage(AISettingsKeys.jevURL) private var jevURL = AISettingsKeys.jevURLDefault
     @AppStorage(AISettingsKeys.jevDelaiMs) private var jevDelaiMs = AISettingsKeys.jevDelaiMsDefault
     @AppStorage(AISettingsKeys.formulaDraftEnabled) private var formulaDraftEnabled = true
+    @AppStorage(AISettingsKeys.formulaEngine) private var formulaEngineRaw = FormulaDraftFeature.Engine.device.rawValue
 
-    @AppStorage(JEVAccessToken.clientIDKey) private var accessClientID = ""
+    /// Jeton saisi, enregistré d'un coup par « Enregistrer le jeton » (pas à
+    /// chaque frappe : un élément du trousseau par identifiant intermédiaire).
+    @State private var accessClientID = ""
     @State private var accessSecret = ""
+    @State private var savedClientID = ""
+    @State private var savedSecret = ""
+    @State private var tokenMessage: String?
+    @State private var tokenIsError = false
     @State private var isTesting = false
+    @State private var isTestingFormula = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
+    @State private var formulaMessage: String?
+    @State private var formulaIsError = false
 
     @State private var showTechnicalDetails = false
 
     var body: some View {
         Form {
             Section {
-                engineRow("Classement des demandes", systemImage: aiEnabled ? "server.rack" : "cpu",
-                          value: aiEnabled ? "Serveur JEV" : "Modèle local",
-                          detail: aiEnabled
-                            ? "Le serveur classe la demande ; s'il ne répond pas, le modèle de cet appareil prend le relais."
-                            : "Un petit modèle sur cet appareil classe la demande (calcul, liste, minuteur, code, texte), hors ligne.")
+                let classifier = Self.classificationEngine(enabled: aiEnabled, url: jevURL)
+                engineRow("Classement des demandes", systemImage: classifier.symbol,
+                          value: classifier.name, detail: classifier.detail)
                 engineRow("Rédaction des formules", systemImage: formulaEngine.symbol,
                           value: formulaEngine.name, detail: formulaEngine.detail)
             } header: {
@@ -37,11 +45,22 @@ struct AISettingsView: View {
             Section {
                 HelpToggle("Laisser l'IA rédiger les formules", isOn: $formulaDraftEnabled,
                            help: "En mode math, une demande en mots (« aire d'un cercle de rayon 3 ») devient une formule, calculée par la note.")
-                    .disabled(!aiEnabled && !AppleFormulaDrafter.isAvailable)
+                    .disabled(!serverInUse && !AppleFormulaDrafter.isAvailable)
+                if formulaDraftEnabled, serverInUse, AppleFormulaDrafter.isAvailable {
+                    LabeledContent {
+                        Picker("Rédiger d'abord avec", selection: $formulaEngineRaw) {
+                            Text("Apple Intelligence (sur l'appareil)").tag(FormulaDraftFeature.Engine.device.rawValue)
+                            Text("Serveur JEV").tag(FormulaDraftFeature.Engine.server.rawValue)
+                        }
+                        .labelsHidden()
+                    } label: {
+                        FieldLabel("Rédiger d'abord avec", help: "L'autre moteur sert de secours si le premier échoue ou si sa formule est refusée. Avec le serveur d'abord, la demande lui est envoyée à chaque fois.")
+                    }
+                }
             } header: {
                 Text("Rédaction des formules")
             } footer: {
-                HelpNote("Une formule rédigée n'est gardée que si la note sait la calculer, et elle est marquée « formule proposée par l'IA, à vérifier ».")
+                HelpNote("Une formule rédigée n'est gardée que si la note sait la calculer et si ses nombres viennent de la demande — sauf les petits entiers, les puissances de dix et les conversions courantes (60, 24, 1000…), qu'elle peut ajouter ; un nombre écrit en lettres n'est pas contrôlé. Le sens n'est pas vérifié : elle est marquée « formule proposée par l'IA, à vérifier ». S'il manque une donnée, rien n'est écrit et la barre dit laquelle.")
             }
 
             Section {
@@ -51,16 +70,30 @@ struct AISettingsView: View {
                 if aiEnabled {
                     HelpTextField("URL du serveur", text: $jevURL, prompt: "https://jev.exemple.com",
                                   help: "Serveur de décision JEV (POST /v1/decision).")
+                    // Dit avant tout essai : rien ne part en clair vers Internet.
+                    if let refusal = CleartextPolicy.jevRefusal(jevURL) {
+                        Label(refusal, systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
 
                     HelpTextField("Jeton d'accès (ID)", text: $accessClientID, prompt: "….access",
                                   help: "Client ID du jeton de service Cloudflare Access. Vide pour un serveur sur le réseau local ou Tailscale.")
-                        .onChange(of: accessClientID) { _, _ in saveAccessToken() }
                     LabeledContent {
                         SecureField("Secret", text: $accessSecret)
                             .onSubmit(saveAccessToken)
-                            .onChange(of: accessSecret) { _, _ in saveAccessToken() }
                     } label: {
                         FieldLabel("Jeton d'accès (secret)", help: "Client Secret du jeton, gardé dans le trousseau.")
+                    }
+                    HStack {
+                        Button("Enregistrer le jeton", action: saveAccessToken)
+                            .disabled(!tokenEdited)
+                        Spacer()
+                    }
+                    if let tokenMessage {
+                        Label(tokenMessage, systemImage: tokenIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(tokenIsError ? .red : .green)
                     }
 
                     LabeledContent {
@@ -74,6 +107,11 @@ struct AISettingsView: View {
                             Task { await testServer() }
                         }
                         .disabled(isTesting)
+                        // Un appel au modèle (7 à 20 s) : à part du test rapide.
+                        Button(isTestingFormula ? "Rédaction en cours…" : "Tester une formule") {
+                            Task { await testFormula() }
+                        }
+                        .disabled(isTestingFormula)
                         Spacer()
                     }
 
@@ -81,6 +119,11 @@ struct AISettingsView: View {
                         Label(statusMessage, systemImage: statusIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
                             .font(.callout)
                             .foregroundStyle(statusIsError ? .red : .green)
+                    }
+                    if let formulaMessage {
+                        Label(formulaMessage, systemImage: formulaIsError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(formulaIsError ? .red : .green)
                     }
                 }
             } header: {
@@ -114,7 +157,25 @@ struct AISettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { accessSecret = JEVAccessToken.storedSecret(clientID: accessClientID) }
+        .onAppear(perform: loadAccessToken)
+    }
+
+    /// Un serveur JEV sert vraiment : activé et adresse indiquée (sans
+    /// adresse, `JEVClient.config()` est nil et le modèle local classe).
+    private var serverInUse: Bool {
+        aiEnabled && !jevURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Qui classe les demandes, comme ModeRoutingFeature le fait vraiment.
+    nonisolated static func classificationEngine(enabled: Bool, url: String) -> (name: String, symbol: String, detail: String) {
+        let hasURL = !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if enabled, hasURL {
+            return ("Serveur JEV", "server.rack",
+                    "Le serveur classe la demande ; s'il ne répond pas, le modèle de cet appareil prend le relais.")
+        }
+        return (enabled ? "Modèle local (aucune URL)" : "Modèle local", "cpu",
+                "Un petit modèle sur cet appareil classe la demande (calcul, liste, minuteur, code, texte), hors ligne."
+                + (enabled ? " Indique l'URL du serveur pour qu'il serve." : ""))
     }
 
     /// Qui rédige les formules, dans l'ordre réellement suivi par FormulaDraftFeature.
@@ -122,11 +183,16 @@ struct AISettingsView: View {
         if !formulaDraftEnabled {
             return ("Désactivée", "nosign", "Les demandes en mots ne deviennent pas des formules.")
         }
+        let serverFirst = formulaEngineRaw == FormulaDraftFeature.Engine.server.rawValue
+        if AppleFormulaDrafter.isAvailable, serverInUse, serverFirst {
+            return ("Serveur JEV", "server.rack",
+                    "La demande part au serveur ; Apple Intelligence, sur cet appareil, sert de secours.")
+        }
         if AppleFormulaDrafter.isAvailable {
             return ("Apple Intelligence", "sparkles",
-                    "Sur cet appareil, hors ligne." + (aiEnabled ? " Le serveur JEV sert de secours." : ""))
+                    "Sur cet appareil, hors ligne." + (serverInUse ? " Le serveur JEV sert de secours." : ""))
         }
-        if aiEnabled {
+        if serverInUse {
             return ("Serveur JEV", "server.rack", "Apple Intelligence n'est pas disponible sur cet appareil.")
         }
         return ("Indisponible", "exclamationmark.circle",
@@ -182,9 +248,48 @@ struct AISettingsView: View {
         }
     }
 
+    private var tokenEdited: Bool {
+        accessClientID.trimmingCharacters(in: .whitespacesAndNewlines) != savedClientID
+            || accessSecret.trimmingCharacters(in: .whitespacesAndNewlines) != savedSecret
+    }
+
+    /// Une lecture du trousseau à l'ouverture (gardée en mémoire ensuite).
+    private func loadAccessToken() {
+        savedClientID = (UserDefaults.standard.string(forKey: JEVAccessToken.clientIDKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let read = JEVAccessToken.readSecret(clientID: savedClientID)
+        savedSecret = read.secret
+        accessClientID = savedClientID
+        accessSecret = savedSecret
+        if read.refused {
+            tokenMessage = JEVAccessToken.readRefusedSettingsMessage
+            tokenIsError = true
+        }
+    }
+
     @MainActor
     private func saveAccessToken() {
-        JEVAccessToken.save(clientID: accessClientID, secret: accessSecret)
+        guard tokenEdited else { return }
+        if JEVAccessToken.save(clientID: accessClientID, secret: accessSecret) {
+            savedClientID = accessClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+            savedSecret = accessSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            tokenMessage = "Jeton enregistré."
+            tokenIsError = false
+        } else {
+            tokenMessage = "Le trousseau a refusé le secret : les demandes partiront sans jeton et le serveur les refusera. Réessaie, et autorise AlphaNote si le trousseau le demande."
+            tokenIsError = true
+        }
+    }
+
+    /// Ce qui est saisi, même pas encore enregistré : on teste ce qu'on voit.
+    private var typedConfig: JEVConfig? {
+        let url = jevURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        guard !url.isEmpty else { return nil }
+        let id = accessClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = accessSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        return JEVConfig(url: url, delaiMs: jevDelaiMs > 0 ? jevDelaiMs : AISettingsKeys.jevDelaiMsDefault,
+                         access: id.isEmpty || secret.isEmpty ? nil : JEVAccessToken(clientID: id, clientSecret: secret))
     }
 
     private func testServer() async {
@@ -192,29 +297,28 @@ struct AISettingsView: View {
         statusIsError = false
         isTesting = true
         defer { isTesting = false }
-
-        let url = jevURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !url.isEmpty else {
+        guard let config = typedConfig else {
             statusMessage = "Aucune URL de serveur configurée."
             statusIsError = true
             return
         }
+        let probe = await JEVServerProbe.decision(config: config)
+        statusMessage = probe.message
+        statusIsError = !probe.ok
+    }
 
-        // Même jeton d'accès que les vraies demandes (JEVClient.config()).
-        let config = JEVConfig(url: url, delaiMs: jevDelaiMs > 0 ? jevDelaiMs : AISettingsKeys.jevDelaiMsDefault,
-                               access: JEVAccessToken.load())
-        switch await JEVClient.decider(
-            config: config,
-            instructions: ModeRoutingFeature.instructions,
-            schema: ModeRoutingFeature.schema,
-            fragments: ["minuteur 5 minutes"]
-        ) {
-        case .ok:
-            statusMessage = "Serveur joignable — décision rendue."
-            statusIsError = false
-        case let .erreur(message):
-            statusMessage = message
-            statusIsError = true
+    private func testFormula() async {
+        formulaMessage = nil
+        formulaIsError = false
+        isTestingFormula = true
+        defer { isTestingFormula = false }
+        guard let config = typedConfig else {
+            formulaMessage = "Aucune URL de serveur configurée."
+            formulaIsError = true
+            return
         }
+        let probe = await JEVServerProbe.formula(config: config)
+        formulaMessage = probe.message
+        formulaIsError = !probe.ok
     }
 }
