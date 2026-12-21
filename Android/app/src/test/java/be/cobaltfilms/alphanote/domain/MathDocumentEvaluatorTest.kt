@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MathDocumentEvaluatorTest {
-    private val rates = CurrencyRateService(persists = false)
+    private val rates = CurrencyRateService(persists = false).also { it.fetcher = { null } } // jamais de réseau
     private val evaluator = MathDocumentEvaluator(Converter(rates))
 
     @Test

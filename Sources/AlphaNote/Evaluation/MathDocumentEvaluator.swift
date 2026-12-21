@@ -4,6 +4,8 @@ import Foundation
 /// résultats inline (`expr =`), unités et devises, pourcentages relatifs.
 /// Logique pure, sans AppKit, testable : l'éditeur ne fait que comparer les
 /// lignes transformées aux lignes d'origine et remplacer celles qui changent.
+/// Même logique, mêmes textes sur Android : cas communs dans
+/// docs/vectors/math-notes.json.
 struct MathDocumentEvaluator {
     struct LineOutcome: Equatable {
         let index: Int
@@ -21,12 +23,60 @@ struct MathDocumentEvaluator {
 
     // MARK: - API
 
+    /// Les lignes de la note, coupées comme le fait l'éditeur de texte : à
+    /// chaque `\n`, `\r`, U+2028… (« \r\n » compte pour deux coupures, d'où une
+    /// ligne vide entre les deux). `MathInlineApplier` repère les lignes dans le
+    /// texte avec cette même coupure, jamais avec une autre.
+    static func lines(of content: String) -> [String] {
+        content.components(separatedBy: .newlines)
+    }
+
     func evaluate(content: String) -> [LineOutcome] {
-        let lines = content.components(separatedBy: .newlines)
+        let lines = Self.lines(of: content)
         var variables: [String: Double] = [:]
         var variableUnits: [String: String] = [:]
         var percentVariables = Set<String>()
+        var ratioVariables = Set<String>()
+        // Noms définis par une ligne « nom = valeur » (pas « nom: valeur ») : une ligne
+        // « nom = autre valeur » plus bas les redéfinit au lieu de réafficher l'ancienne.
+        var equalDefined = Set<String>()
         var outcomes: [LineOutcome] = []
+
+        func evaluate(_ expression: String, forcePercentOutput: Bool = false) -> Result? {
+            evaluateExpression(
+                expression,
+                variables: variables,
+                variableUnits: variableUnits,
+                percentVariables: percentVariables,
+                forcePercentOutput: forcePercentOutput
+            )
+        }
+
+        func define(_ name: String, expression: String, result: Result, byEquals: Bool = false) {
+            guard let numeric = result.numericValue else { return }
+            let key = name.lowercased()
+            variables[key] = numeric
+            if byEquals { equalDefined.insert(key) } else { equalDefined.remove(key) }
+            // Pourcentage seulement s'il est écrit comme tel (« 15% »), pas quand
+            // le « % » est déjà appliqué (« 200 - 15% » est un montant).
+            if Self.isPercentDefinition(expression, percentVariables: percentVariables) {
+                percentVariables.insert(key)
+            } else {
+                percentVariables.remove(key)
+            }
+            // Rapport de deux grandeurs de même nature : affiché en %, mais
+            // utilisé comme un nombre.
+            if shouldTreatAsUnitlessRatio(expression: expression, variableUnits: variableUnits) {
+                ratioVariables.insert(key)
+            } else {
+                ratioVariables.remove(key)
+            }
+            if let unitHint = result.unitHint {
+                variableUnits[key] = unitHint
+            } else {
+                variableUnits.removeValue(forKey: key)
+            }
+        }
 
         for (index, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -37,34 +87,30 @@ struct MathDocumentEvaluator {
             }
 
             if let assignment = Self.parseVariableAssignment(from: line) {
-                if let result = evaluateExpression(
-                    assignment.expression,
-                    variables: variables,
-                    variableUnits: variableUnits,
-                    percentVariables: percentVariables
-                ), let numeric = result.numericValue {
-                    variables[assignment.name] = numeric
-                    let key = assignment.name.lowercased()
-                    let isRatioPercent = shouldTreatAsUnitlessRatio(expression: assignment.expression, variableUnits: variableUnits)
-                    if assignment.expression.contains("%") || isRatioPercent {
-                        percentVariables.insert(key)
-                    } else {
-                        percentVariables.remove(key)
-                    }
-                    if let unitHint = result.unitHint {
-                        variableUnits[assignment.name] = unitHint
-                    } else {
-                        variableUnits.removeValue(forKey: assignment.name)
-                    }
+                let result = evaluate(assignment.expression)
+                if let result { define(assignment.name, expression: assignment.expression, result: result) }
 
-                    // « nom: expr = » affiche aussi le résultat.
-                    if assignment.showsResult {
-                        let prefix = String(line[..<line.firstIndex(of: "=")!]).trimmingCharacters(in: .whitespaces)
-                        outcomes.append(LineOutcome(index: index, original: line, transformed: "\(prefix) = \(result.display)"))
-                        continue
+                // « nom: expr = » affiche aussi le résultat, ou vide un résultat
+                // devenu faux (expression inévaluable), comme une ligne « expr = » :
+                // seulement si ce qui suit le « = » ressemble à un résultat et que
+                // l'expression ressemble à un calcul. « rdv: lundi = 14h » reste tel quel.
+                if assignment.showsResult {
+                    let equalIndex = line.firstIndex(of: "=")!
+                    let prefix = String(line[..<equalIndex]).trimmingCharacters(in: .whitespaces)
+                    let tail = String(line[line.index(after: equalIndex)...])
+                    let transformed: String
+                    if let result {
+                        transformed = "\(prefix) = \(result.display)"
+                    } else if Self.looksLikeResult(tail),
+                              looksComputable(assignment.expression, variables: variables, variableUnits: variableUnits) {
+                        transformed = "\(prefix) ="
+                    } else {
+                        transformed = line
                     }
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: transformed))
+                } else {
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: line))
                 }
-                outcomes.append(LineOutcome(index: index, original: line, transformed: line))
                 continue
             }
 
@@ -74,18 +120,33 @@ struct MathDocumentEvaluator {
                     outcomes.append(LineOutcome(index: index, original: line, transformed: line))
                     continue
                 }
+                let tail = String(line[line.index(after: equalIndex)...])
 
-                if let result = evaluateExpression(
-                    lhs,
-                    variables: variables,
-                    variableUnits: variableUnits,
-                    percentVariables: percentVariables,
-                    forcePercentOutput: percentVariables.contains(lhs.lowercased())
-                ) {
-                    outcomes.append(LineOutcome(index: index, original: line, transformed: "\(lhs) = \(result.display)"))
-                } else {
-                    // Expression devenue inévaluable : on vide la partie droite.
+                let key = lhs.lowercased()
+                let tailValue = Self.isVariableName(lhs) ? evaluate(tail) : nil
+                let tailDefinition = tailValue?.numericValue != nil ? tailValue : nil
+                let current = evaluate(lhs, forcePercentOutput: percentVariables.contains(key) || ratioVariables.contains(key))
+                // « x = 7 » après « x = 5 » (ou « pi = 3 ») : une nouvelle définition, le nombre
+                // tapé reste. Sauf si ce qui suit le « = » est justement ce que la note écrirait
+                // (« tiers = 0.3333 » après « tiers = 1/3 ») : c'est un résultat, pas une valeur
+                // arrondie à reprendre pour la suite.
+                let redefinable = equalDefined.contains(key) || (variables[key] == nil && MathEvaluator.isConstant(key))
+                if let tailDefinition, redefinable,
+                   current?.display != tail.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    define(lhs, expression: tail, result: tailDefinition, byEquals: true)
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: line))
+                } else if let current {
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: "\(lhs) = \(current.display)"))
+                } else if let tailDefinition {
+                    // « x = 5 », « Réunion = 14h » : une définition, pas un résultat périmé.
+                    define(lhs, expression: tail, result: tailDefinition, byEquals: true)
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: line))
+                } else if Self.looksLikeResult(tail) {
+                    // Expression devenue inévaluable : on vide le résultat qu'elle avait.
                     outcomes.append(LineOutcome(index: index, original: line, transformed: "\(lhs) ="))
+                } else {
+                    // Texte écrit à la main après « = » : jamais effacé.
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: line))
                 }
                 continue
             }
@@ -103,7 +164,7 @@ struct MathDocumentEvaluator {
     /// Noms de variables définis dans la note (pour la coloration).
     func variableNames(in content: String) -> Set<String> {
         var names = Set<String>()
-        for (index, line) in content.components(separatedBy: .newlines).enumerated() {
+        for (index, line) in Self.lines(of: content).enumerated() {
             if index == 0, Self.isMathHeader(line.trimmingCharacters(in: .whitespaces)) { continue }
             if let assignment = Self.parseVariableAssignment(from: line) {
                 names.insert(assignment.name)
@@ -121,6 +182,43 @@ struct MathDocumentEvaluator {
         Note.knownKeywords.contains(name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    /// Un nom de variable est un mot (lettres, chiffres décimaux, espaces, _), pas une
+    /// expression : « côté² » est le carré de « côté », jamais un nom.
+    static func isVariableName(_ name: String) -> Bool {
+        !name.isEmpty && !isModeKeyword(name)
+            && name.range(of: #"^[\p{L}_][\p{L}\p{Nd}_ ]*$"#, options: .regularExpression) != nil
+    }
+
+    /// Vrai si le texte après « = » ressemble à un résultat écrit par la note
+    /// (nombre avec unité, devise ou %, « … », « ⚠︎ … »), donc à vider quand
+    /// l'expression ne s'évalue plus ; faux pour du texte tapé à la main.
+    static func looksLikeResult(_ tail: String) -> Bool {
+        let text = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return false }
+        if text == "…" || text.hasPrefix("⚠︎") { return true }
+        return text.range(
+            of: #"^[-+]?[0-9]+(?:[.,][0-9]+)?(?:[eE][-+]?[0-9]+)?\s*(?:%|[€$£¥]|[A-Za-z°²³µμ"']{1,12})?$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    /// Vrai si le texte a la forme d'un calcul : un opérateur, et un chiffre ou le nom
+    /// d'une variable connue. « a * 2 » ou « prix + b » (prix défini) en ont la forme ;
+    /// « lundi », « lundi-mardi » ou « rien » sont des mots, pas un calcul à vider.
+    private func looksComputable(_ expression: String, variables: [String: Double], variableUnits: [String: String]) -> Bool {
+        guard expression.contains(where: { "+-*/^%×÷!()".contains($0) }) else { return false }
+        if expression.contains(where: { $0 >= "0" && $0 <= "9" }) { return true }
+        guard let substituted = substituteVariables(in: expression, variables: variables, variableUnits: variableUnits) else { return true }
+        return substituted != expression
+    }
+
+    /// « 15% » seul, ou le nom d'un pourcentage déjà défini.
+    static func isPercentDefinition(_ expression: String, percentVariables: Set<String>) -> Bool {
+        let text = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.range(of: #"^[-+]?[0-9]+(?:[.,][0-9]+)?\s*%$"#, options: .regularExpression) != nil { return true }
+        return percentVariables.contains(text.lowercased())
+    }
+
     struct Assignment {
         let name: String
         let expression: String
@@ -132,11 +230,7 @@ struct MathDocumentEvaluator {
         guard let colonIndex = line.firstIndex(of: ":") else { return nil }
 
         let name = String(line[..<colonIndex]).trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !isModeKeyword(name) else { return nil }
-        // Un nom de variable est un mot (lettres, chiffres, espaces, _), pas une expression.
-        guard name.range(of: #"^[\p{L}_][\p{L}\p{N}_ ]*$"#, options: .regularExpression) != nil else {
-            return nil
-        }
+        guard isVariableName(name) else { return nil }
 
         var expression = String(line[line.index(after: colonIndex)...]).trimmingCharacters(in: .whitespaces)
         var showsResult = false
@@ -165,73 +259,211 @@ struct MathDocumentEvaluator {
         percentVariables: Set<String> = [],
         forcePercentOutput: Bool = false
     ) -> Result? {
-        let expanded = expandRelativePercentVariables(in: expression, percentVariables: percentVariables)
-        let substituted = substituteVariables(in: expanded, variables: variables)
+        let grouped = NumberText.normalizeGrouping(expression)
+        let expanded = expandRelativePercentVariables(in: grouped, percentVariables: percentVariables)
+        // nil : une variable à unité élevée à une puissance sans unité correspondante (« km » au cube).
+        guard let substituted = substituteVariables(in: expanded, variables: variables, variableUnits: variableUnits) else { return nil }
+        // « 50 dm² » : un mot à exposant collé à un nombre est une unité, pas un mot
+        // à ignorer ; inconnue, elle tomberait en silence (« 2 m² + 50 dm² = 52 m² »).
+        if hasUnknownPoweredUnit(in: substituted) { return nil }
 
-        if let converted = converter.convert(substituted) {
-            return Result(
-                display: converted,
-                numericValue: extractLeadingNumber(from: converted),
-                unitHint: extractTrailingUnitHint(from: converted)
-            )
-        }
-
-        // Conversion de devise dont le taux n'est pas encore chargé : on
-        // affiche une attente plutôt qu'un résultat faux.
-        if looksLikeCurrencyConversion(substituted) {
+        // Les variables ont leur unité dans le texte (« 5 km ») : conversion,
+        // somme de longueurs de natures différentes… tout passe par le même chemin.
+        switch converter.attempt(substituted) {
+        case let .converted(conversion):
+            return Result(display: conversion.display, numericValue: conversion.value, unitHint: conversion.unit)
+        case .waitingForRate:
+            // Taux pas encore chargé : on affiche une attente plutôt qu'un résultat faux.
             return Result(display: "…", numericValue: nil, unitHint: nil)
+        case .rateUnavailable:
+            return Result(display: "⚠︎ taux indisponible", numericValue: nil, unitHint: nil, isError: true)
+        case .none:
+            break
         }
 
-        let explicitUnitHintsOrdered = detectExplicitUnitHints(in: expression)
-        let explicitUnitHints = Set(explicitUnitHintsOrdered)
-        let inferredVariableUnitHints = inferVariableUnitHints(in: expression, variableUnits: variableUnits)
-        let combinedHints = explicitUnitHints.union(inferredVariableUnitHints)
-
-        // L'unité préférée est celle qui apparaît en premier dans l'expression.
-        let preferredUnit = explicitUnitHintsOrdered.first ?? inferredVariableUnitHints.first
-        var unitHint = resolveCompatibleUnitHint(hints: combinedHints, preferred: preferredUnit)
-
-        if shouldTreatAsUnitlessRatio(expression: expression, variableUnits: variableUnits) {
-            unitHint = nil
+        // « 10 km + 5 km to mi » : le calcul d'abord, puis la conversion du total.
+        if let split = converter.splitConversion(substituted.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let left = evaluateArithmetic(split.left, original: grouped, variableUnits: variableUnits, percentVariables: percentVariables, forcePercentOutput: false) {
+            if left.isError { return left }
+            if let value = left.numericValue, let unit = left.unitHint {
+                let literal = "\(NumberText.plain(value)) \(UnitCatalog.display(unit)) to \(split.right)"
+                switch converter.attempt(literal) {
+                case let .converted(conversion):
+                    return Result(display: conversion.display, numericValue: conversion.value, unitHint: conversion.unit)
+                case .waitingForRate:
+                    return Result(display: "…", numericValue: nil, unitHint: nil)
+                case .rateUnavailable:
+                    return Result(display: "⚠︎ taux indisponible", numericValue: nil, unitHint: nil, isError: true)
+                case .none:
+                    return Result(display: "⚠︎ unités incompatibles", numericValue: nil, unitHint: nil, isError: true)
+                }
+            }
+            // Rien à convertir : pas d'unité au départ (« 5 to cm », « x to cm » avec x
+            // sans unité, « 5 pommes to cm ») ou une unité inconnue (« 5 dm to cm »).
+            // Pas de résultat, plutôt que le nombre recopié comme s'il était converti.
+            if left.numericValue != nil, left.unitHint == nil { return nil }
         }
 
-        if combinedHints.count > 1, unitHint == nil {
-            return Result(display: "⚠︎ unités incompatibles", numericValue: nil, unitHint: nil, isError: true)
+        return evaluateArithmetic(
+            substituted, original: grouped, variableUnits: variableUnits,
+            percentVariables: percentVariables, forcePercentOutput: forcePercentOutput
+        )
+    }
+
+    /// Le calcul lui-même : unités et devises ramenées à une seule, puis évaluation.
+    private func evaluateArithmetic(
+        _ substituted: String,
+        original: String,
+        variableUnits: [String: String],
+        percentVariables: Set<String>,
+        forcePercentOutput: Bool
+    ) -> Result? {
+        let hints = detectExplicitUnitHints(in: substituted)
+        // L'unité écrite dans la ligne l'emporte sur celle d'une variable ;
+        // sinon la première qui apparaît (jamais l'ordre d'un dictionnaire).
+        let typed = detectExplicitUnitHints(in: original)
+        let preferred = typed.first(where: { hints.contains($0) }) ?? hints.first
+
+        var target: String?
+        if hints.isEmpty {
+            target = nil
+        } else if Self.areCompatible(hints) {
+            target = preferred
+        } else {
+            // Nature différente : refusé entre termes d'une somme (« 3 km + 2 l »),
+            // permis dans un produit ou un quotient (« 8 h * 25 € », « 100 km / 2 h »).
+            var kinds = Set<String>()
+            for term in splitTopLevelAddSub(substituted).terms {
+                let termHints = detectExplicitUnitHints(in: term)
+                if let first = termHints.first, Self.areCompatible(termHints) { kinds.insert(Self.kind(of: first)) }
+            }
+            if kinds.count > 1 {
+                return Result(display: "⚠︎ unités incompatibles", numericValue: nil, unitHint: nil, isError: true)
+            }
+            // Une seule devise dans le produit : le résultat est dans cette devise.
+            let currencies = hints.filter { UnitCatalog.family(of: $0) == "currency" }
+            let codes = Set(currencies.map(UnitCatalog.currencyCode(for:)))
+            target = codes.count == 1 ? currencies.first : nil
         }
 
-        let normalizedForMath = normalizeUnitLiterals(in: substituted, targetUnit: unitHint)
-        let sanitized = sanitize(normalizedForMath)
-        guard let value = evaluator.evaluate(sanitized) else {
-            return nil
-        }
+        var label = target
+        if shouldTreatAsUnitlessRatio(expression: original, variableUnits: variableUnits) { label = nil }
 
-        let display = forcePercentOutput ? "\(Self.format(value * 100))%" : formatWithUnit(value, unitHint: unitHint)
-        return Result(display: display, numericValue: value, unitHint: unitHint)
+        let normalized = normalizeUnitLiterals(in: substituted, targetUnit: target)
+        guard let value = evaluator.evaluate(sanitize(normalized)) else { return nil }
+
+        let display = forcePercentOutput ? "\(Self.format(value * 100))%" : formatWithUnit(value, unitHint: label)
+        return Result(display: display, numericValue: value, unitHint: label)
+    }
+
+    /// Mêmes unités : une seule famille connue (et une seule devise).
+    private static func areCompatible(_ hints: [String]) -> Bool {
+        let families = Set(hints.map { UnitCatalog.family(of: $0) })
+        guard families.count == 1, let family = families.first, family != "unknown" else { return false }
+        if family == "currency" { return Set(hints.map(UnitCatalog.currencyCode(for:))).count == 1 }
+        return true
+    }
+
+    private static func kind(of hint: String) -> String {
+        let family = UnitCatalog.family(of: hint)
+        return family == "currency" ? "currency:\(UnitCatalog.currencyCode(for: hint))" : family
     }
 
     // MARK: - Variables
 
-    private func substituteVariables(in expression: String, variables: [String: Double]) -> String {
-        var resolved = expression
-        let sortedNames = variables.keys.sorted { $0.count > $1.count }
+    /// Remplace chaque variable par sa valeur, d'un seul passage (une valeur
+    /// substituée n'est jamais relue comme un nom), plus long nom d'abord :
+    /// « prix ht » avant « prix ». Un nombre décimal, jamais « 1.2E7 » ; avec
+    /// son unité s'il en a une (« 5 km »), entre parenthèses s'il est négatif.
+    /// Une variable à unité élevée au carré ou au cube (« côté² », « d^3 ») est
+    /// calculée ici : « 4 m » puis « ² » donnerait 4 m², pas 16 m². nil quand la
+    /// puissance n'a pas d'unité (« km » au cube, une devise, une autre puissance).
+    private func substituteVariables(in expression: String, variables: [String: Double], variableUnits: [String: String]) -> String? {
+        guard !variables.isEmpty else { return expression }
+        let names = variables.keys.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+        let chars = Array(expression)
+        var output = ""
+        var index = 0
 
-        for name in sortedNames {
-            guard let value = variables[name] else { continue }
-            let escapedName = NSRegularExpression.escapedPattern(for: name)
-            let pattern: String
-            if name.contains(where: { $0.isWhitespace }) {
-                pattern = "(?<![\\p{L}\\p{N}_])\(escapedName)(?![\\p{L}\\p{N}_])"
-            } else {
-                // Évite de remplacer un nom court inclus dans un nom composé.
-                pattern = "(?<![\\p{L}\\p{N}_])\(escapedName)(?![\\p{L}\\p{N}_]|\\s+[\\p{L}_])"
-            }
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            resolved = regex.stringByReplacingMatches(
-                in: resolved, options: [], range: NSRange(resolved.startIndex..., in: resolved),
-                withTemplate: "\(value)"
-            )
+        // Chiffres décimaux seulement : « a² » est le carré de « a » (² est un nombre, pas un chiffre).
+        func isWordCharacter(_ ch: Character) -> Bool {
+            ch.isLetter || ch == "_" || ch.unicodeScalars.allSatisfy { $0.properties.generalCategory == .decimalNumber }
         }
-        return resolved
+
+        while index < chars.count {
+            var replaced = false
+            if index == 0 || !isWordCharacter(chars[index - 1]) {
+                for name in names {
+                    let length = name.count
+                    guard index + length <= chars.count,
+                          String(chars[index..<index + length]).lowercased() == name,
+                          index + length == chars.count || !isWordCharacter(chars[index + length]),
+                          let value = variables[name] else { continue }
+                    // « m: 5 » puis « 3 m to cm » : après un nombre, « m » est l'unité ;
+                    // « c: 5 » puis « 30 °C » : après le degré aussi.
+                    if UnitCatalog.canonical(name) != nil, Self.followsNumber(chars, before: index) { continue }
+                    if let unit = variableUnits[name], !unit.isEmpty,
+                       let power = Self.powerSuffix(chars, from: index + length) {
+                        guard let exponent = power.exponent, let powered = UnitCatalog.power(of: unit, exponent) else { return nil }
+                        let raised = exponent == 2 ? value * value : value * value * value
+                        output += Self.literal(raised, unit: powered)
+                        index = power.end
+                    } else {
+                        output += Self.literal(value, unit: variableUnits[name])
+                        index += length
+                    }
+                    replaced = true
+                    break
+                }
+            }
+            if !replaced {
+                output.append(chars[index])
+                index += 1
+            }
+        }
+        return output
+    }
+
+    /// Une puissance écrite juste après un nom : « ² », « ³ », « ^2 », « ^ 3 ».
+    /// `exponent` est nil quand ce n'est ni 2 ni 3 (« ^4 », « ^(2) », « ^-1 »).
+    private static func powerSuffix(_ chars: [Character], from start: Int) -> (exponent: Int?, end: Int)? {
+        guard let power = singlePowerSuffix(chars, from: start) else { return nil }
+        // Une deuxième puissance de suite (« d²² », « d^2^2 ») n'a pas d'unité non plus.
+        if power.exponent != nil, singlePowerSuffix(chars, from: power.end) != nil { return (nil, power.end) }
+        return power
+    }
+
+    private static func singlePowerSuffix(_ chars: [Character], from start: Int) -> (exponent: Int?, end: Int)? {
+        guard start < chars.count else { return nil }
+        if chars[start] == "²" { return (2, start + 1) }
+        if chars[start] == "³" { return (3, start + 1) }
+        var cursor = start
+        while cursor < chars.count, chars[cursor].isWhitespace { cursor += 1 }
+        guard cursor < chars.count, chars[cursor] == "^" else { return nil }
+        cursor += 1
+        while cursor < chars.count, chars[cursor].isWhitespace { cursor += 1 }
+        let digitsStart = cursor
+        while cursor < chars.count, chars[cursor] >= "0", chars[cursor] <= "9" { cursor += 1 }
+        let digits = String(chars[digitsStart..<cursor])
+        // « ^2,5 » ou « ^2.5 » : une autre puissance, pas le carré.
+        let decimal = cursor + 1 < chars.count && (chars[cursor] == "." || chars[cursor] == ",") && chars[cursor + 1] >= "0" && chars[cursor + 1] <= "9"
+        guard (digits == "2" || digits == "3"), !decimal else { return (nil, cursor) }
+        return (digits == "2" ? 2 : 3, cursor)
+    }
+
+    private static func followsNumber(_ chars: [Character], before index: Int) -> Bool {
+        var cursor = index - 1
+        while cursor >= 0, chars[cursor].isWhitespace { cursor -= 1 }
+        return cursor >= 0 && (chars[cursor] >= "0" && chars[cursor] <= "9" || chars[cursor] == "°")
+    }
+
+    private static func literal(_ value: Double, unit: String?) -> String {
+        let number = NumberText.plain(value)
+        guard let unit, !unit.isEmpty else {
+            return value < 0 ? "(\(number))" : number
+        }
+        let text = ["€", "$", "£", "¥"].contains(unit) ? "\(number)\(unit)" : "\(number) \(UnitCatalog.display(unit))"
+        return value < 0 ? "(\(text))" : text
     }
 
     private func expandRelativePercentVariables(in expression: String, percentVariables: Set<String>) -> String {
@@ -257,14 +489,15 @@ struct MathDocumentEvaluator {
         var depth = 0
         var current = ""
         var previousNonSpace: Character?
+        let chars = Array(expression)
 
-        for char in expression {
+        for (index, char) in chars.enumerated() {
             if char == "(" { depth += 1; current.append(char); previousNonSpace = char; continue }
             if char == ")" { depth = max(0, depth - 1); current.append(char); previousNonSpace = char; continue }
 
             if depth == 0, char == "+" || char == "-" {
                 let isUnary = previousNonSpace == nil || "(+-*/^".contains(previousNonSpace!)
-                if !isUnary {
+                if !isUnary, !Self.isExponentSign(chars, at: index) {
                     terms.append(current.trimmingCharacters(in: .whitespacesAndNewlines))
                     operators.append(String(char))
                     current = ""
@@ -279,13 +512,23 @@ struct MathDocumentEvaluator {
         return (terms, operators)
     }
 
+    /// Le signe d'un exposant (« 1e-5 », « 2.5E+3 ») : collé à un « e » qui suit
+    /// un chiffre, et suivi d'un chiffre. Il fait partie du nombre.
+    private static func isExponentSign(_ chars: [Character], at index: Int) -> Bool {
+        func isDigit(_ position: Int) -> Bool {
+            position >= 0 && position < chars.count && chars[position] >= "0" && chars[position] <= "9"
+        }
+        return index >= 2 && (chars[index - 1] == "e" || chars[index - 1] == "E") && isDigit(index - 2) && isDigit(index + 1)
+    }
+
     private func isPercentVariableTerm(_ term: String, percentVariables: Set<String>) -> Bool {
         var candidate = term.trimmingCharacters(in: .whitespacesAndNewlines)
         while candidate.hasPrefix("("), candidate.hasSuffix(")"), candidate.count >= 2 {
             candidate.removeFirst(); candidate.removeLast()
             candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard candidate.range(of: #"^[\p{L}_][\p{L}\p{N}_]*$"#, options: .regularExpression) != nil else { return false }
+        // Un nom peut contenir des espaces (« taux tva »).
+        guard candidate.range(of: #"^[\p{L}_][\p{L}\p{N}_ ]*$"#, options: .regularExpression) != nil else { return false }
         return percentVariables.contains(candidate.lowercased())
     }
 
@@ -300,33 +543,32 @@ struct MathDocumentEvaluator {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func looksLikeCurrencyConversion(_ expression: String) -> Bool {
-        expression.range(
-            of: #"(?i)^\s*[-+]?\d+(?:[.,]\d+)?\s*[A-Za-z]{3}\s+(to|in|en)\s+[A-Za-z]{3}\s*=?\s*$"#,
-            options: .regularExpression
-        ) != nil
-    }
-
-    private func extractLeadingNumber(from text: String) -> Double? {
-        guard let range = text.range(of: #"[-+]?\d+(?:[.,]\d+)?"#, options: .regularExpression) else { return nil }
-        return Double(text[range].replacingOccurrences(of: ",", with: "."))
-    }
-
     // MARK: - Unités
 
-    private struct UnitDescriptor {
-        let canonical: String
-        let family: String
-        let dimension: Dimension?
+    /// Un nombre suivi de son unité : « 12,5 km », « 100€ », « 20 °C ».
+    private static let unitLiteral = try! NSRegularExpression(
+        pattern: "([-+]?\(NumberText.numberPattern))\\s*(€|\\$|£|¥|￥|[A-Za-z°²³µμ]+)"
+    )
+
+    /// Un nombre suivi d'un mot à exposant (« 50 dm² ») que le catalogue ne connaît
+    /// pas. « 3² » (pas de lettre) et les unités connues (« 5 m² ») ne comptent pas.
+    private func hasUnknownPoweredUnit(in expression: String) -> Bool {
+        for match in Self.unitLiteral.matches(in: expression, range: NSRange(expression.startIndex..., in: expression)) {
+            guard let range = Range(match.range(at: 2), in: expression) else { continue }
+            let token = expression[range]
+            if token.contains(where: { $0 == "²" || $0 == "³" }), token.contains(where: \.isLetter),
+               UnitCatalog.canonical(String(token)) == nil {
+                return true
+            }
+        }
+        return false
     }
 
     private func detectExplicitUnitHints(in expression: String) -> [String] {
         var hints: [String] = []
-        let pattern = "[-+]?\\d+(?:[.,]\\d+)?\\s*(€|\\$|£|¥|￥|[A-Za-z°²]+)"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return hints }
-        for match in regex.matches(in: expression, range: NSRange(expression.startIndex..., in: expression)) {
-            guard let range = Range(match.range(at: 1), in: expression) else { continue }
-            if let canonical = Self.canonicalUnitToken(String(expression[range])), !hints.contains(canonical) {
+        for match in Self.unitLiteral.matches(in: expression, range: NSRange(expression.startIndex..., in: expression)) {
+            guard let range = Range(match.range(at: 2), in: expression) else { continue }
+            if let canonical = UnitCatalog.canonical(String(expression[range])), !hints.contains(canonical) {
                 hints.append(canonical)
             }
         }
@@ -337,212 +579,53 @@ struct MathDocumentEvaluator {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let escaped = NSRegularExpression.escapedPattern(for: trimmed)
-        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}_])\(escaped)(?![\\p{L}\\p{N}_])", options: [.caseInsensitive])
-    }
-
-    private func inferVariableUnitHints(in expression: String, variableUnits: [String: String]) -> Set<String> {
-        var hints = Set<String>()
-        for (name, unit) in variableUnits {
-            guard let regex = variableRegex(name) else { continue }
-            if regex.firstMatch(in: expression, range: NSRange(expression.startIndex..., in: expression)) != nil,
-               let canonical = Self.canonicalUnitToken(unit) {
-                hints.insert(canonical)
-            }
-        }
-        return hints
+        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{Nd}_])\(escaped)(?![\\p{L}\\p{Nd}_])", options: [.caseInsensitive])
     }
 
     private func shouldTreatAsUnitlessRatio(expression: String, variableUnits: [String: String]) -> Bool {
         guard expression.contains("/") else { return false }
         var matched: [String] = []
-        for (name, unit) in variableUnits {
-            guard let regex = variableRegex(name),
-                  let canonical = Self.canonicalUnitToken(unit) else { continue }
+        for name in variableUnits.keys.sorted() {
+            guard let unit = variableUnits[name],
+                  let regex = variableRegex(name),
+                  UnitCatalog.family(of: unit) != "unknown" else { continue }
             let count = regex.numberOfMatches(in: expression, range: NSRange(expression.startIndex..., in: expression))
-            matched.append(contentsOf: Array(repeating: canonical, count: count))
+            matched.append(contentsOf: Array(repeating: unit, count: count))
         }
         guard matched.count >= 2 else { return false }
-        return Set(matched.compactMap { unitDescriptor(for: $0)?.family }).count == 1
+        return Set(matched.map { UnitCatalog.family(of: $0) }).count == 1
     }
 
-    private func extractTrailingUnitHint(from text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let regex = try? NSRegularExpression(pattern: "[-+]?\\d+(?:[.,]\\d+)?\\s*([^0-9\\s]+|[A-Za-z°²]+)$"),
-              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-              let unitRange = Range(match.range(at: 1), in: trimmed) else {
-            return nil
-        }
-        return Self.canonicalUnitToken(String(trimmed[unitRange]))
-    }
-
-    private func resolveCompatibleUnitHint(hints: Set<String>, preferred: String?) -> String? {
-        guard !hints.isEmpty else { return nil }
-        if hints.count == 1 { return hints.first }
-
-        let descriptors = hints.compactMap { unitDescriptor(for: $0) }
-        guard descriptors.count == hints.count,
-              Set(descriptors.map(\.family)).count == 1 else { return nil }
-
-        if descriptors.first?.family == "currency",
-           Set(descriptors.map { Self.currencyCode(for: $0.canonical) }).count != 1 {
-            return nil
-        }
-
-        if let preferred, let canonical = Self.canonicalUnitToken(preferred), hints.contains(canonical) {
-            return canonical
-        }
-        return hints.first
-    }
-
+    /// Réécrit chaque « nombre unité » dans l'unité cible, en pleine précision
+    /// (jamais arrondi à 4 décimales avant le calcul). Un « + » collé au nombre
+    /// (« 100€+50€ ») est l'opérateur : il reste.
     private func normalizeUnitLiterals(in expression: String, targetUnit: String?) -> String {
-        guard let targetUnit, let target = unitDescriptor(for: targetUnit),
-              let regex = try? NSRegularExpression(pattern: "([-+]?\\d+(?:[.,]\\d+)?)\\s*(€|\\$|£|¥|￥|[A-Za-z°²]+)") else {
-            return expression
-        }
+        guard let target = targetUnit, UnitCatalog.family(of: target) != "unknown" else { return expression }
+        let targetFamily = UnitCatalog.family(of: target)
 
         var result = expression
-        for match in regex.matches(in: expression, range: NSRange(expression.startIndex..., in: expression)).reversed() {
+        for match in Self.unitLiteral.matches(in: expression, range: NSRange(expression.startIndex..., in: expression)).reversed() {
             guard let valueRange = Range(match.range(at: 1), in: expression),
                   let unitRange = Range(match.range(at: 2), in: expression),
                   let fullRange = Range(match.range, in: result),
                   let value = Double(expression[valueRange].replacingOccurrences(of: ",", with: ".")),
-                  let source = unitDescriptor(for: String(expression[unitRange])),
-                  source.family == target.family else {
+                  let source = UnitCatalog.canonical(String(expression[unitRange])),
+                  UnitCatalog.family(of: source) == targetFamily else {
                 continue
             }
 
-            if target.family == "currency" {
-                guard Self.currencyCode(for: source.canonical) == Self.currencyCode(for: target.canonical) else { continue }
-                result.replaceSubrange(fullRange, with: Self.format(value))
-                continue
+            let converted: Double
+            if targetFamily == "currency" {
+                guard UnitCatalog.currencyCode(for: source) == UnitCatalog.currencyCode(for: target) else { continue }
+                converted = value
+            } else {
+                guard let other = UnitCatalog.convert(value, from: source, to: target) else { continue }
+                converted = other
             }
-
-            guard let sourceDimension = source.dimension, let targetDimension = target.dimension else { continue }
-            let base = sourceDimension.converter.baseUnitValue(fromValue: value)
-            result.replaceSubrange(fullRange, with: Self.format(targetDimension.converter.value(fromBaseUnitValue: base)))
+            let sign = expression[valueRange].hasPrefix("+") ? "+" : ""
+            result.replaceSubrange(fullRange, with: sign + NumberText.plain(converted))
         }
         return result
-    }
-
-    private func unitDescriptor(for token: String) -> UnitDescriptor? {
-        guard let canonical = Self.canonicalUnitToken(token) else { return nil }
-        let family = Self.unitFamily(for: canonical)
-        let dimension: Dimension?
-        switch canonical {
-        case "$", "€", "£", "¥", "usd", "eur", "gbp", "jpy", "chf", "cad": dimension = nil
-        case "mm": dimension = UnitLength.millimeters
-        case "cm": dimension = UnitLength.centimeters
-        case "m": dimension = UnitLength.meters
-        case "km": dimension = UnitLength.kilometers
-        case "in": dimension = UnitLength.inches
-        case "ft": dimension = UnitLength.feet
-        case "yd": dimension = UnitLength.yards
-        case "mi": dimension = UnitLength.miles
-        case "mm2": dimension = UnitArea.squareMillimeters
-        case "cm2": dimension = UnitArea.squareCentimeters
-        case "m2": dimension = UnitArea.squareMeters
-        case "km2": dimension = UnitArea.squareKilometers
-        case "ft2": dimension = UnitArea.squareFeet
-        case "in2": dimension = UnitArea.squareInches
-        case "yd2": dimension = UnitArea.squareYards
-        case "mi2": dimension = UnitArea.squareMiles
-        case "ha": dimension = UnitArea.hectares
-        case "acre": dimension = UnitArea.acres
-        case "are": dimension = UnitArea.ares
-        case "ml": dimension = UnitVolume.milliliters
-        case "l": dimension = UnitVolume.liters
-        case "gal": dimension = UnitVolume.gallons
-        case "qt": dimension = UnitVolume.quarts
-        case "pt": dimension = UnitVolume.pints
-        case "cup": dimension = UnitVolume.cups
-        case "mg": dimension = UnitMass.milligrams
-        case "g": dimension = UnitMass.grams
-        case "kg": dimension = UnitMass.kilograms
-        case "lb": dimension = UnitMass.pounds
-        case "oz": dimension = UnitMass.ounces
-        case "°c": dimension = UnitTemperature.celsius
-        case "°f": dimension = UnitTemperature.fahrenheit
-        case "k": dimension = UnitTemperature.kelvin
-        case "s": dimension = UnitDuration.seconds
-        case "min": dimension = UnitDuration.minutes
-        case "h": dimension = UnitDuration.hours
-        default: return nil
-        }
-        return UnitDescriptor(canonical: canonical, family: family, dimension: dimension)
-    }
-
-    static func unitFamily(for hint: String) -> String {
-        switch hint {
-        case "$", "€", "£", "¥", "usd", "eur", "gbp", "jpy", "chf", "cad": return "currency"
-        case "mm", "cm", "m", "km", "in", "ft", "yd", "mi": return "length"
-        case "mm2", "cm2", "m2", "km2", "ft2", "in2", "yd2", "mi2", "ha", "acre", "are": return "area"
-        case "ml", "l", "gal", "qt", "pt", "cup": return "volume"
-        case "mg", "g", "kg", "lb", "oz": return "mass"
-        case "°c", "°f", "k": return "temperature"
-        case "s", "min", "h": return "duration"
-        default: return "unknown"
-        }
-    }
-
-    static func currencyCode(for unit: String) -> String {
-        switch unit.lowercased() {
-        case "€", "eur": return "eur"
-        case "$", "usd": return "usd"
-        case "£", "gbp": return "gbp"
-        case "¥", "jpy": return "jpy"
-        default: return unit.lowercased()
-        }
-    }
-
-    static func canonicalUnitToken(_ rawToken: String) -> String? {
-        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if token.isEmpty { return nil }
-        switch token {
-        case "￥": return "¥"
-        case "€", "$", "£", "¥": return token
-        default: break
-        }
-
-        switch token.lowercased() {
-        case "usd", "eur", "gbp", "jpy", "chf", "cad": return token.lowercased()
-        case "mm", "millimeter", "millimetre", "millimeters", "millimetres": return "mm"
-        case "cm", "centimeter", "centimetre", "centimeters", "centimetres": return "cm"
-        case "m", "meter", "metre", "meters", "metres": return "m"
-        case "km", "kilometer", "kilometre", "kilometers", "kilometres": return "km"
-        case "in", "inch", "inches": return "in"
-        case "ft", "foot", "feet": return "ft"
-        case "yd", "yard", "yards": return "yd"
-        case "mi", "mile", "miles": return "mi"
-        case "mm²", "sqmm", "squaremillimeter", "squaremillimeters", "squaremm": return "mm2"
-        case "cm²", "sqcm", "squarecentimeter", "squarecentimeters", "squarecm": return "cm2"
-        case "m²", "sqm", "sqmeter", "sqmeters", "squaremeter", "squaremeters", "squarem": return "m2"
-        case "km²", "sqkm", "squarekilometer", "squarekilometers", "squarekm": return "km2"
-        case "ft²", "sqft", "squarefoot", "squarefeet", "squareft": return "ft2"
-        case "in²", "sqin", "squareinch", "squareinches", "squarein": return "in2"
-        case "yd²", "sqyd", "squareyard", "squareyards", "squareyd": return "yd2"
-        case "mi²", "sqmi", "squaremile", "squaremiles", "squaremi": return "mi2"
-        case "ha", "hectare", "hectares": return "ha"
-        case "acre", "acres": return "acre"
-        case "are", "ares": return "are"
-        case "ml", "milliliter", "millilitre", "milliliters", "millilitres": return "ml"
-        case "l", "liter", "litre", "liters", "litres": return "l"
-        case "gal", "gallon", "gallons": return "gal"
-        case "qt", "quart", "quarts": return "qt"
-        case "pt", "pint", "pints": return "pt"
-        case "cup", "cups": return "cup"
-        case "mg", "milligram", "milligrams", "mgs": return "mg"
-        case "g", "gram", "grams", "gs": return "g"
-        case "kg", "kilogram", "kilograms", "kgs": return "kg"
-        case "lb", "lbs", "pound", "pounds": return "lb"
-        case "oz", "ozs", "ounce", "ounces": return "oz"
-        case "c", "°c", "celsius", "centigrade": return "°c"
-        case "f", "°f", "fahrenheit": return "°f"
-        case "k", "kelvin", "kelvins": return "k"
-        case "s", "sec", "secs", "second", "seconds": return "s"
-        case "min", "mins", "mn", "minute", "minutes": return "min"
-        case "h", "hr", "hrs", "hour", "hours": return "h"
-        default: return nil
-        }
     }
 
     // MARK: - Format
@@ -551,15 +634,10 @@ struct MathDocumentEvaluator {
         let number = Self.format(value)
         guard let unitHint, !unitHint.isEmpty else { return number }
         if ["€", "$", "£", "¥"].contains(unitHint) { return "\(number)\(unitHint)" }
-        return "\(number) \(unitHint)"
+        return "\(number) \(UnitCatalog.display(unitHint))"
     }
 
     static func format(_ value: Double) -> String {
-        if !value.isFinite { return String(value) }
-        if value == floor(value), Swift.abs(value) < 1e15 { return String(Int64(value)) }
-        var formatted = String(format: "%.4f", value)
-        while formatted.last == "0" { formatted.removeLast() }
-        if formatted.last == "." { formatted.removeLast() }
-        return formatted
+        NumberText.format(value)
     }
 }
