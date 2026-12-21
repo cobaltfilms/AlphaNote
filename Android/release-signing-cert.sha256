@@ -8,7 +8,5 @@
 # Les lignes suivantes, facultatives, sont d'anciens certificats acceptés
 # seulement comme ancêtres dans une lignée de rotation (apksigner rotate),
 # p. ex. la clé de debug qui a signé 0.2.1 à 0.6.2 : voir docs/ANDROID-SIGNING.md.
-#
-# Tant que la ligne ci-dessous n'est pas remplacée, aucune release Android
-# ne sort (échec volontaire).
-A_REMPLACER_PAR_L_EMPREINTE_SHA256_DU_CERTIFICAT_DE_RELEASE
+8fa11d780d631c3dbda045dcf8a4dcbb4dd017dee833172e4a6654874395a06d
+36d965cf25b73422bd3b49ebf9f757c2c549f824b2509a609ac9fdc5e9458b30

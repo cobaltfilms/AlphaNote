@@ -43,10 +43,17 @@ if [[ -n "${ALPHANOTE_SIGNING_LINEAGE:-}" ]]; then
     SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
     APKSIGNER="${APKSIGNER:-$SDK/build-tools/$(ls -1 "$SDK/build-tools" | sort -V | tail -1)/apksigner}"
     echo "› re-signature avec la lignée de rotation $ALPHANOTE_SIGNING_LINEAGE"
+    # Mots de passe : demandés au terminal, sauf si ALPHANOTE_OLD_KS_PASS /
+    # ALPHANOTE_NEW_KS_PASS / ALPHANOTE_NEW_KEY_PASS sont dans l'environnement
+    # (lus par apksigner sous la forme env:NOM, jamais en ligne de commande).
+    OLD_PASS=(); NEW_PASS=()
+    [[ -n "${ALPHANOTE_OLD_KS_PASS:-}" ]] && OLD_PASS=(--ks-pass env:ALPHANOTE_OLD_KS_PASS)
+    [[ -n "${ALPHANOTE_NEW_KS_PASS:-}" ]] && NEW_PASS=(--ks-pass env:ALPHANOTE_NEW_KS_PASS)
+    [[ -n "${ALPHANOTE_NEW_KEY_PASS:-}" ]] && NEW_PASS+=(--key-pass env:ALPHANOTE_NEW_KEY_PASS)
     "$APKSIGNER" sign \
-        --ks "${ALPHANOTE_OLD_KS:?ancien keystore requis}" --ks-key-alias "${ALPHANOTE_OLD_KS_ALIAS:?}" \
+        --ks "${ALPHANOTE_OLD_KS:?ancien keystore requis}" --ks-key-alias "${ALPHANOTE_OLD_KS_ALIAS:?}" ${OLD_PASS[@]+"${OLD_PASS[@]}"} \
         --next-signer \
-        --ks "${ALPHANOTE_NEW_KS:?keystore de release requis}" --ks-key-alias "${ALPHANOTE_NEW_KS_ALIAS:?}" \
+        --ks "${ALPHANOTE_NEW_KS:?keystore de release requis}" --ks-key-alias "${ALPHANOTE_NEW_KS_ALIAS:?}" ${NEW_PASS[@]+"${NEW_PASS[@]}"} \
         --lineage "$ALPHANOTE_SIGNING_LINEAGE" --rotation-min-sdk-version 28 \
         --out "$APK" "$APK_SRC"
 else
