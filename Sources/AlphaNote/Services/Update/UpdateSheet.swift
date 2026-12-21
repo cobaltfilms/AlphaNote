@@ -3,13 +3,10 @@ import AppKit
 
 struct UpdateSheet: View {
     @ObservedObject var updater: UpdateManager
-    /// Fenêtre autonome (menu « Rechercher des mises à jour… ») : la fermer.
-    /// Sinon la feuille des Réglages se referme d'elle-même.
-    var onClose: (() -> Void)? = nil
-    @Environment(\.dismiss) private var environmentDismiss
 
+    /// Ferme la fenêtre « Mises à jour » : l'app la tient sur `showingSheet`.
     private func dismiss() {
-        if let onClose { onClose() } else { environmentDismiss() }
+        updater.showingSheet = false
     }
 
     var body: some View {

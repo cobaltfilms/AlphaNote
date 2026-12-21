@@ -21,6 +21,10 @@ struct SettingsView: View {
     @AppStorage(SyncEngine.nextcloudServerURLKey) private var serverURL = ""
     @AppStorage(SyncEngine.nextcloudUsernameKey) private var username = ""
     @State private var appPassword = ""
+    /// Compte affiché quand le mot de passe a été tapé ; nil : montré depuis le
+    /// trousseau (pour `passwordLoadedFor`) ou déjà enregistré.
+    @State private var passwordTypedFor: NextcloudPasswordField.Account?
+    @State private var passwordLoadedFor: NextcloudPasswordField.Account?
     @State private var feedback: (message: String, isError: Bool)?
     @State private var isTesting = false
     @State private var alarmPreview = AlarmPlayer()
@@ -60,7 +64,12 @@ struct SettingsView: View {
                 }
             }
             .onAppear(perform: loadStoredPassword)
-            .onDisappear { alarmPreview.stop() }
+            .onDisappear {
+                alarmPreview.stop()
+                // OK ou glissement vers le bas : le mot de passe tapé est gardé,
+                // pour le compte pour lequel il a été tapé (w5-a6).
+                saveTypedPassword()
+            }
             .sheet(item: $exportFile) { file in
                 ActivityView(items: [file.url])
             }
@@ -146,19 +155,37 @@ struct SettingsView: View {
             Toggle("Synchronisation automatique", isOn: $syncEnabled)
                 .onChange(of: syncEnabled) { _, enabled in
                     SyncEngine.shared.configureTimer()
-                    if enabled { Task { await triggerSync() } }
+                    if enabled {
+                        // Le mot de passe tapé d'abord, comme sur le Mac : la synchro le lit dans le trousseau.
+                        saveTypedPassword()
+                        Task { await triggerSync() }
+                    }
                 }
             TextField("https://cloud.exemple.be", text: $serverURL)
                 .keyboardType(.URL)
                 .textContentType(.URL)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
+                .onSubmit(reloadPasswordForAccount)
+                .onChange(of: serverURL) { forgetLoadedPasswordIfAccountChanged() }
+            // Même avertissement que sur le Mac : http:// est refusé avant même un essai.
+            if NextcloudWebDAVClient.refusesCleartext(serverURL) {
+                Label(NextcloudClientError.insecureServerURL.errorDescription ?? "", systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             TextField("Utilisateur", text: $username)
                 .textContentType(.username)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-            SecureField("Mot de passe d'application", text: $appPassword)
+                .onSubmit(reloadPasswordForAccount)
+                .onChange(of: username) { forgetLoadedPasswordIfAccountChanged() }
+            SecureField("Mot de passe d'application", text: Binding(
+                get: { appPassword },
+                set: { appPassword = $0; passwordTypedFor = currentAccount }
+            ))
                 .textContentType(.password)
+                .onSubmit { savePassword(announce: true) }
             Stepper("Toutes les \(syncIntervalMinutes) min", value: $syncIntervalMinutes, in: 1...120)
                 .onChange(of: syncIntervalMinutes) { SyncEngine.shared.configureTimer() }
             HStack {
@@ -180,6 +207,8 @@ struct SettingsView: View {
         } footer: {
             Text("Mêmes réglages que sur le Mac et Android : les notes vont dans « AlphaNote/notes » sur ton Nextcloud. Le mot de passe reste dans le trousseau de l'iPhone.")
         }
+        // Retour à la page d'accueil des réglages : le mot de passe tapé est gardé.
+        .onDisappear { saveTypedPassword() }
     }
 
     private var exportSection: some View {
@@ -204,15 +233,74 @@ struct SettingsView: View {
 
     // MARK: - Nextcloud
 
+    private var currentAccount: NextcloudPasswordField.Account {
+        NextcloudPasswordField.Account(serverURL: serverURL, username: username)
+    }
+
     private func loadStoredPassword() {
         appPassword = (try? KeychainService.shared.readPassword(serverURL: serverURL, username: username)) ?? ""
+        passwordTypedFor = nil
+        passwordLoadedFor = currentAccount
     }
 
     private func persistPassword() throws {
-        let server = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !server.isEmpty, !user.isEmpty, !appPassword.isEmpty else { return }
-        try KeychainService.shared.savePassword(appPassword, serverURL: server, username: user)
+        try NextcloudPasswordField.persist(appPassword, serverURL: serverURL, username: username)
+    }
+
+    /// Garde le mot de passe tapé (champ validé, page ou réglages quittés) :
+    /// sans cela, il n'arrivait au trousseau que par « Tester » ou « Synchroniser ».
+    private func savePassword(announce: Bool) {
+        do {
+            let saved = try NextcloudPasswordField.persist(appPassword, serverURL: serverURL, username: username)
+            if saved || (!appPassword.isEmpty && currentAccount.isComplete) { markPasswordStored(for: currentAccount) }
+            if saved && announce {
+                feedback = ("Mot de passe enregistré dans le trousseau.", false)
+            }
+        } catch {
+            feedback = (error.localizedDescription, true)
+        }
+    }
+
+    /// Enregistrement automatique (page ou réglages quittés, synchro activée) :
+    /// le mot de passe tapé, pour le compte affiché quand il l'a été (w5-a6).
+    private func saveTypedPassword() {
+        guard !appPassword.isEmpty,
+              let account = NextcloudPasswordField.accountForAutomaticSave(typedFor: passwordTypedFor, current: currentAccount)
+        else { return }
+        do {
+            try NextcloudPasswordField.persist(appPassword, serverURL: account.serverURL, username: account.username)
+            markPasswordStored(for: account)
+        } catch {
+            feedback = (error.localizedDescription, true)
+        }
+    }
+
+    /// Le champ montre désormais le mot de passe gardé pour `account` ; si ce
+    /// n'est plus le compte affiché, il n'est plus montré.
+    private func markPasswordStored(for account: NextcloudPasswordField.Account) {
+        passwordLoadedFor = account
+        passwordTypedFor = nil
+        forgetLoadedPasswordIfAccountChanged()
+    }
+
+    /// Serveur ou identifiant changé : le mot de passe montré depuis le
+    /// trousseau était celui de l'ancien compte, il n'est plus montré
+    /// (« Tester » l'aurait rangé sous le nouveau et envoyé à son serveur).
+    private func forgetLoadedPasswordIfAccountChanged() {
+        guard passwordTypedFor == nil, let loaded = passwordLoadedFor, loaded != currentAccount else { return }
+        appPassword = ""
+        passwordLoadedFor = nil
+    }
+
+    /// Serveur ou identifiant validé : le champ montre le mot de passe gardé
+    /// pour ce compte s'il y en a un. Un mot de passe que l'on vient de taper
+    /// reste : il n'est jamais remplacé par celui du trousseau.
+    private func reloadPasswordForAccount() {
+        guard passwordTypedFor == nil else { return }
+        if let stored = try? NextcloudPasswordField.stored(serverURL: serverURL, username: username), !stored.isEmpty {
+            appPassword = stored
+            passwordLoadedFor = currentAccount
+        }
     }
 
     private func testConnection() async {

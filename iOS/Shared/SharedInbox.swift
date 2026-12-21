@@ -12,6 +12,16 @@ enum SharedInbox {
             .appendingPathComponent(folderName, isDirectory: true)
     }
 
+    /// Côté extension : texte reçu en octets. UTF-8, ou UTF-16 marqué (BOM) ;
+    /// sinon UTF-8 avec caractères de remplacement, comme l'app relit la boîte
+    /// (`SharedInboxImporter`) : un octet abîmé ne fait pas perdre le texte.
+    static func text(from data: Data) -> String {
+        if let text = String(data: data, encoding: .utf8) { return text }
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+           let text = String(data: data, encoding: .utf16) { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Côté extension : un fichier .txt par partage.
     static func deposit(_ text: String) throws {
         guard let folder else { throw CocoaError(.fileNoSuchFile) }

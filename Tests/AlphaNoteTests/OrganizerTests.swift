@@ -26,6 +26,15 @@ final class OrganizerTests: XCTestCase {
         XCTAssertEqual(NoteOrganizer.shape(of: note(String(repeating: "Une phrase assez longue pour remplir. ", count: 60))), .longText)
     }
 
+    func testMeaningfulLinesDropHeaderThemeRemindersAndAttachments() {
+        let content = "list: courses\npain\n\nrappel 2026-12-22 09:00 : notification\nthème : Cuisine\n![audio](att:a.m4a)"
+        XCTAssertEqual(NoteOrganizer.meaningfulLines(note(content)), ["pain"])
+        // Seule une vraie ligne de rappel est retirée : un texte qui commence par « Rappel » reste.
+        let text = "Rappel des consignes de sécurité sur le plateau"
+        XCTAssertEqual(NoteOrganizer.meaningfulLines(note(text)), [text])
+        XCTAssertEqual(NoteThemes.classifiableText(title: "", content: text).body, text)
+    }
+
     // MARK: - Tri à faire
 
     func testDuplicatesKeepTheOldestNote() {
@@ -46,11 +55,81 @@ final class OrganizerTests: XCTestCase {
         XCTAssertNil(NoteOrganizer.triageReason(for: note("pain\nlait\noeufs\nbeurre"), duplicates: []))
     }
 
+    /// La liste est redessinée à chaque frappe : le tri ne relit pas les rappels
+    /// et pièces jointes de chaque note à chaque fois, seulement d'une note qui a
+    /// changé ; le temps qui passe compte toujours (w5-p3, reminders-organizer-6).
+    func testTriageReadsEachNoteOncePerVersion() {
+        let paris = TimeZone(identifier: "Europe/Paris")!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = paris
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let formatter = Reminders.formatter()
+        formatter.timeZone = paris
+        let soon = formatter.string(from: now.addingTimeInterval(3_600))
+        var notes = (0..<300).map { note("ZR\($0)", uuid: "n\($0)") }
+        notes.append(note("Dentiste\nrappel \(soon) : notification", uuid: "rappel"))
+        notes.append(note("Mémo\n![audio](att:a.m4a)", uuid: "audio"))
+
+        let before = NoteOrganizer.keeperComputations
+        let first = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now)
+        XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count)
+        XCTAssertEqual(first.last?.noteUUIDs.sorted(), ["audio", "rappel"])
+        for _ in 0..<5 { // redessins
+            XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now), first)
+        }
+        XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count, "rien n'est relu d'un redessin à l'autre")
+
+        // Le rappel est passé : la note revient au tri, sans relecture.
+        let later = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now.addingTimeInterval(7_200))
+        XCTAssertEqual(later.last?.noteUUIDs, ["audio"])
+        XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count)
+
+        // Une note changée est relue, elle seule.
+        notes[0].content = "ZR0\n![image](att:b.jpg)"
+        notes[0].updatedAt = notes[0].updatedAt.addingTimeInterval(1)
+        let edited = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now)
+        XCTAssertEqual(edited.last?.noteUUIDs.sorted(), ["audio", "n0", "rappel"])
+        XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count + 1)
+    }
+
     func testTriageSectionsEndWithTheRest() {
         let notes = [note("https://example.org", uuid: "l"), note("pain\nlait\noeufs\nbeurre", uuid: "k"), note("timer", uuid: "t")]
         let sections = NoteOrganizer.sections(notes, grouping: .triage, themes: [:])
         XCTAssertEqual(sections.map(\.title), ["Minuteurs", "Liens seuls", NoteOrganizer.keepTitle])
         XCTAssertEqual(sections.last?.noteUUIDs, ["k"])
+    }
+
+    /// Cas partagés avec NoteOrganizerTest.kt (docs/vectors/triage-notes.json) :
+    /// jamais de pièce jointe, de rappel à venir ni de texte différent dans le
+    /// tri, et l'original d'un doublon reste dans « Le reste ».
+    func testTriageVectors() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("docs/vectors/triage-notes.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(root["zone"] as? String)))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: try XCTUnwrap(root["now"] as? String)))
+        let cases = try XCTUnwrap(root["cases"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 10)
+        var failures: [String] = []
+        for item in cases {
+            let name = try XCTUnwrap(item["name"] as? String)
+            let notes = try XCTUnwrap(item["notes"] as? [[String: Any]]).map { raw -> Note in
+                var made = Note(uuid: raw["uuid"] as? String ?? "", content: raw["content"] as? String ?? "",
+                                title: raw["title"] as? String ?? "", isPinned: raw["pinned"] as? Bool ?? false)
+                made.createdAt = Date(timeIntervalSince1970: (raw["created"] as? NSNumber)?.doubleValue ?? 0)
+                return made
+            }
+            let expected = try XCTUnwrap(item["sections"] as? [[String: Any]]).map {
+                "\($0["title"] as? String ?? ""): \(($0["notes"] as? [String] ?? []).joined(separator: ","))"
+            }
+            let got = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now).map {
+                "\($0.title): \($0.noteUUIDs.joined(separator: ","))"
+            }
+            if got != expected { failures.append("\(name) : attendu \(expected), obtenu \(got)") }
+        }
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
     }
 
     // MARK: - Sections

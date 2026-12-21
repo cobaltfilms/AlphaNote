@@ -1,26 +1,45 @@
 import SwiftUI
 import AppKit
 
-struct SettingsView: View {
-    var body: some View {
-        TabView {
-            GeneralSettingsView()
-                .tabItem { Label("Général", systemImage: "gear") }
-            AppearanceSettingsView()
-                .tabItem { Label("Apparence", systemImage: "paintbrush") }
-            SyncSettingsView()
-                .tabItem { Label("Synchronisation", systemImage: "arrow.triangle.2.circlepath.icloud") }
-            AISettingsView()
-                .tabItem { Label("IA", systemImage: "sparkles") }
-            Form { VaultSettingsSection() }
-                .formStyle(.grouped)
-                .tabItem { Label("Coffre", systemImage: "lock") }
-            UpdatesSettingsView()
-                .tabItem { Label("Mises à jour", systemImage: "arrow.down.circle") }
-            AdvancedSettingsView()
-                .tabItem { Label("Avancé", systemImage: "wrench.and.screwdriver") }
+/// Les onglets des Réglages, dans l'ordre de la barre d'outils. La fenêtre
+/// elle-même est gérée par `SettingsWindowController`.
+enum SettingsPane: String, CaseIterable {
+    case general, appearance, sync, ai, vault, updates, advanced
+
+    var title: String {
+        switch self {
+        case .general: return "Général"
+        case .appearance: return "Apparence"
+        case .sync: return "Synchronisation"
+        case .ai: return "IA"
+        case .vault: return "Coffre"
+        case .updates: return "Mises à jour"
+        case .advanced: return "Avancé"
         }
-        .frame(width: 620, height: 560)
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: return "gear"
+        case .appearance: return "paintbrush"
+        case .sync: return "arrow.triangle.2.circlepath.icloud"
+        case .ai: return "sparkles"
+        case .vault: return "lock"
+        case .updates: return "arrow.down.circle"
+        case .advanced: return "wrench.and.screwdriver"
+        }
+    }
+
+    @MainActor @ViewBuilder var content: some View {
+        switch self {
+        case .general: GeneralSettingsView()
+        case .appearance: AppearanceSettingsView()
+        case .sync: SyncSettingsView()
+        case .ai: AISettingsView()
+        case .vault: Form { VaultSettingsSection() }.formStyle(.grouped)
+        case .updates: UpdatesSettingsView()
+        case .advanced: AdvancedSettingsView()
+        }
     }
 }
 
@@ -36,6 +55,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppDelegate.autoCleanupKey) private var autoCleanup = true
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
     @State private var preview = AlarmPlayer()
+    @ObservedObject private var hotkeyStatus = HotkeyStatus.shared
 
     var body: some View {
         Form {
@@ -63,10 +83,16 @@ struct GeneralSettingsView: View {
                 } label: {
                     FieldLabel("Combinaison", help: "Cliquez puis appuyez sur la combinaison voulue (au moins un modificateur).")
                 }
+                if hotkeyEnabled, let refusal = hotkeyStatus.refusal {
+                    Label(refusal, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } header: {
                 Text("Raccourci")
             } footer: {
-                HelpNote("Échap cache aussi la fenêtre quand aucun volet n'est ouvert.")
+                HelpNote("Échap ferme d'abord la demande ⌘K, puis cache la fenêtre.")
             }
 
             Section {
@@ -74,7 +100,11 @@ struct GeneralSettingsView: View {
                            help: "La fenêtre flotte au-dessus des autres apps.")
                 HelpToggle("Afficher dans le Dock", isOn: $showInDock,
                            help: "Sinon, AlphaNote vit uniquement dans la barre des menus.")
-                HelpToggle("Afficher dans la barre des menus", isOn: $showInMenuBar,
+                // Sans Dock, l'icône est forcée : l'interrupteur la montre allumée.
+                HelpToggle("Afficher dans la barre des menus", isOn: Binding(
+                    get: { AppDelegate.showsMenuBarIcon(showInDock: showInDock, showInMenuBar: showInMenuBar) },
+                    set: { showInMenuBar = $0 }
+                ),
                            help: "Icône dans la barre des menus. Reste visible si le Dock est masqué.")
                     .disabled(!showInDock)
                 HelpToggle("Supprimer les notes vides à la fermeture", isOn: $autoCleanup,
@@ -210,23 +240,31 @@ struct AppearanceSettingsView: View {
                         .labelsHidden()
                         .frame(width: 90)
 
-                        TextField("Touche", text: $listModeShortcutKey)
+                        // Vide pendant la saisie : le menu garde « l » (placeholder).
+                        TextField("l", text: $listModeShortcutKey)
                             .labelsHidden()
                             .frame(width: 40)
                             .multilineTextAlignment(.center)
-                            .onChange(of: listModeShortcutKey) {
-                                let filtered = listModeShortcutKey.lowercased().filter { $0.isLetter || $0.isNumber }
-                                listModeShortcutKey = String(filtered.prefix(1))
-                                if listModeShortcutKey.isEmpty { listModeShortcutKey = "l" }
+                            .onChange(of: listModeShortcutKey) { previous, typed in
+                                let key = MainMenu.listShortcutKey(typed: typed, previous: previous)
+                                if key != typed { listModeShortcutKey = key }
                             }
                     }
                 } label: {
                     FieldLabel("Raccourci « Convertir en liste »", help: "Transforme la note active en liste cochable.")
                 }
+                if let taken = MainMenu.listShortcutConflict(key: listModeShortcutKey.isEmpty ? "l" : listModeShortcutKey,
+                                                             modifiers: MainMenu.listShortcutModifiers(listModeShortcutModifiers)) {
+                    Label("Ce raccourci est déjà celui de « \(taken) » : « Convertir en liste » n'y répondrait pas. Choisissez une autre touche ou d'autres modificateurs.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } header: {
                 Text("Listes")
             } footer: {
-                HelpNote("Les modes se changent aussi avec ⌥⌘1 à ⌥⌘5, ou en tapant math, list, code ou timer en première ligne.")
+                HelpNote("Les modes se changent aussi avec ⌥⌘1 à ⌥⌘6, ou en tapant math, list, code, timer ou vault en première ligne.")
             }
         }
         .formStyle(.grouped)
@@ -239,10 +277,12 @@ struct AppearanceSettingsView: View {
 /// voir docs/SYNC-LAN.md).
 struct LANSyncSettingsSection: View {
     @AppStorage(LANSyncServer.enabledKey) private var lanEnabled = false
-    @State private var pairingCode: String?
+    @State private var codeStatus = LANPairing.CodeStatus()
     @State private var devices: [LANPairedDevice] = []
     @State private var needsRepairing = false
     @State private var keychainRefused = false
+    @State private var keychainUnavailable = false
+    @State private var serverStatus = LANSyncServer.Status.stopped
 
     var body: some View {
         Section {
@@ -254,6 +294,13 @@ struct LANSyncSettingsSection: View {
                 }
 
             if lanEnabled {
+                if let line = Self.serverStatusLine(serverStatus) {
+                    Label(line.text, systemImage: line.isProblem ? "exclamationmark.triangle.fill" : "dot.radiowaves.left.and.right")
+                        .font(.callout)
+                        .foregroundStyle(line.isProblem ? Color.orange : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if needsRepairing {
                     Label("La synchro Wi-Fi est maintenant chiffrée. Les téléphones appairés avec une version précédente doivent être appairés de nouveau, avec AlphaNote à jour sur le téléphone.",
                           systemImage: "lock.shield")
@@ -261,28 +308,57 @@ struct LANSyncSettingsSection: View {
                         .foregroundStyle(.orange)
                 }
 
-                HStack {
-                    Button(pairingCode == nil ? "Appairer un téléphone" : "Nouveau code") {
-                        pairingCode = LANSyncServer.shared.pairing.beginPairing()
-                        keychainRefused = false
-                    }
-                    Spacer()
-                    if let pairingCode {
-                        Text(LANPairingCode.display(pairingCode))
-                            .font(.system(.title3, design: .monospaced).weight(.semibold))
+                if keychainUnavailable {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label("Le trousseau refuse l'accès aux clés d'appairage : les téléphones appairés ne peuvent pas se connecter. Autorisez AlphaNote à utiliser le trousseau.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Réessayer") { retryKeychain() }
                     }
                 }
+
+                // Le code disparaît à son expiration, sans attendre un autre événement.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let shown = codeStatus.code != nil && (codeStatus.expiresAt.map { context.date < $0 } ?? false)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Button(shown ? "Nouveau code" : "Appairer un téléphone") {
+                                LANSyncServer.shared.pairing.beginPairing()
+                                keychainRefused = false
+                                refresh()
+                            }
+                            Spacer()
+                            if shown, let code = codeStatus.code {
+                                Text(LANPairingCode.display(code))
+                                    .font(.system(.title3, design: .monospaced).weight(.semibold))
+                            }
+                        }
+                        if shown, let expiresAt = codeStatus.expiresAt {
+                            Text(Self.codeHint(expiresAt: expiresAt, now: context.date, failedAttempts: codeStatus.failedAttempts))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if codeStatus.cancelledAfterTooManyAttempts {
+                            Text("Code annulé après \(LANPairing.maxAttempts) essais faux sur un téléphone. Générez un nouveau code.")
+                                .font(.callout)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else if codeStatus.expiresAt != nil {
+                            Text("Le code a expiré. Générez-en un nouveau.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 if keychainRefused {
                     Label("Le trousseau a refusé d'enregistrer la clé du téléphone : rien n'est appairé, et le code ne vaut plus. Autorisez AlphaNote à utiliser le trousseau, puis appairez de nouveau.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if pairingCode != nil {
-                    Text("Saisissez ce code dans AlphaNote sur le téléphone (Réglages › Mac sur le Wi-Fi). Il sert une seule fois et reste valable 5 minutes. Ne le communiquez à personne : il ouvre l'accès à vos notes.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -304,16 +380,61 @@ struct LANSyncSettingsSection: View {
         }
         .onAppear(perform: refresh)
         .onReceive(NotificationCenter.default.publisher(for: .alphaNoteLANPairingDidChange)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .alphaNoteLANServerStatusDidChange)) { _ in refresh() }
     }
 
     /// Relit l'état de l'appairage : un téléphone vient peut-être de s'appairer,
-    /// ou le trousseau de refuser sa clé (le code, à usage unique, disparaît alors).
+    /// de se tromper de code, ou le trousseau de refuser sa clé (le code, à
+    /// usage unique, disparaît alors).
     private func refresh() {
-        let pairing = LANSyncServer.shared.pairing
+        let server = LANSyncServer.shared
+        let pairing = server.pairing
         devices = pairing.pairedDevices
-        pairingCode = pairing.activeCode
+        let status = pairing.codeStatus()
+        if status.code == nil, !status.cancelledAfterTooManyAttempts, let previous = codeStatus.expiresAt, previous <= Date() {
+            // Le code affiché a expiré : l'écran le dit (un code consommé par un appairage réussi, lui, disparaît).
+            codeStatus = LANPairing.CodeStatus(expiresAt: previous)
+        } else {
+            codeStatus = status
+        }
         needsRepairing = pairing.needsRepairingNotice
         keychainRefused = pairing.pairingRefusedByKeychain
+        keychainUnavailable = pairing.keychainUnavailable
+        serverStatus = server.status
+    }
+
+    /// Le trousseau est redemandé (action de l'utilisateur), hors du fil principal.
+    private func retryKeychain() {
+        let pairing = LANSyncServer.shared.pairing
+        DispatchQueue.global(qos: .userInitiated).async {
+            pairing.preloadKeys()
+            LANSyncRouter.postPairingChange()
+        }
+    }
+
+    static func codeHint(expiresAt: Date, now: Date, failedAttempts: Int) -> String {
+        let seconds = max(0, Int(expiresAt.timeIntervalSince(now).rounded(.up)))
+        var text = "Saisissez ce code dans AlphaNote sur le téléphone (Réglages › Mac sur le Wi-Fi). Il sert une seule fois et reste valable \(seconds / 60) min \(String(format: "%02d", seconds % 60)) s. Ne le communiquez à personne : il ouvre l'accès à vos notes."
+        if failedAttempts > 0 {
+            let remaining = max(0, LANPairing.maxAttempts - failedAttempts)
+            text += " Code erroné saisi sur un téléphone : \(remaining) essai(s) restant(s)."
+        }
+        return text
+    }
+
+    /// Ce que dit la ligne d'état de l'écoute ; nil quand il n'y a rien à dire.
+    static func serverStatusLine(_ status: LANSyncServer.Status) -> (text: String, isProblem: Bool)? {
+        let privacy = "Si macOS a refusé l'accès, autorisez AlphaNote dans Réglages Système › Confidentialité et sécurité › Réseau local."
+        switch status {
+        case .stopped, .starting:
+            return nil
+        case .ready:
+            return ("Ce Mac est annoncé sur le réseau local.", false)
+        case let .waiting(reason):
+            return ("Ce Mac n'est pas encore annoncé sur le réseau local (\(reason)) : nouvel essai dès que le réseau le permet. \(privacy)", true)
+        case let .failed(reason):
+            return ("Ce Mac n'a pas pu s'annoncer sur le réseau local (\(reason)) : nouvel essai dans 30 s. \(privacy)", true)
+        }
     }
 }
 
@@ -326,6 +447,10 @@ struct SyncSettingsView: View {
     @AppStorage(SyncEngine.nextcloudUsernameKey) private var nextcloudUsername = ""
 
     @State private var appPassword = ""
+    /// Compte affiché quand le mot de passe a été tapé ; nil : montré depuis le
+    /// trousseau (pour `passwordLoadedFor`) ou déjà enregistré.
+    @State private var passwordTypedFor: NextcloudPasswordField.Account?
+    @State private var passwordLoadedFor: NextcloudPasswordField.Account?
     @State private var feedbackMessage: String?
     @State private var feedbackIsError = false
     @State private var isTestingConnection = false
@@ -342,11 +467,16 @@ struct SyncSettingsView: View {
                            help: "WebDAV : un fichier JSON par note dans AlphaNote/notes.")
                     .onChange(of: syncEnabled) {
                         SyncEngine.shared.configureTimer()
-                        if syncEnabled { SyncEngine.shared.runManualSync() }
+                        if syncEnabled {
+                            // Le mot de passe tapé d'abord : la synchro le lit dans le trousseau.
+                            saveTypedPassword()
+                            SyncEngine.shared.runManualSync()
+                        }
                     }
 
                 HelpTextField("Serveur", text: $nextcloudServerURL, prompt: "https://cloud.exemple.be",
                               help: "Adresse de votre instance Nextcloud.")
+                    .onSubmit(reloadPasswordForAccount)
                 if NextcloudWebDAVClient.refusesCleartext(nextcloudServerURL) {
                     Label(NextcloudClientError.insecureServerURL.errorDescription ?? "", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
@@ -354,11 +484,16 @@ struct SyncSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HelpTextField("Utilisateur", text: $nextcloudUsername, help: "Identifiant Nextcloud.")
+                    .onSubmit(reloadPasswordForAccount)
 
                 LabeledContent {
-                    SecureField("Mot de passe d'application", text: $appPassword)
+                    SecureField("Mot de passe d'application", text: Binding(
+                        get: { appPassword },
+                        set: { appPassword = $0; passwordTypedFor = currentAccount }
+                    ))
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
+                        .onSubmit { savePassword(announce: true) }
                 } label: {
                     FieldLabel("Mot de passe d'application", help: "Créé dans Nextcloud › Sécurité. Stocké dans le trousseau macOS.")
                 }
@@ -417,6 +552,22 @@ struct SyncSettingsView: View {
             loadStoredPassword()
             syncIntervalMinutes = max(syncIntervalMinutes, 1)
         }
+        // Quitter la page (autre onglet, fenêtre fermée) garde le mot de passe
+        // tapé : sans cela, il n'arrivait au trousseau que par « Tester » ou
+        // « Synchroniser maintenant ».
+        // Seulement pour le compte pour lequel il a été tapé (w5-a6).
+        .onReceive(NotificationCenter.default.publisher(for: .alphaNoteSettingsWillLeavePane)) { _ in saveTypedPassword() }
+        .onDisappear { saveTypedPassword() }
+        // Serveur ou identifiant changé : le mot de passe montré depuis le
+        // trousseau était celui de l'ancien compte, il n'est plus montré
+        // (« Tester » l'aurait rangé sous le nouveau et envoyé à son serveur).
+        .onChange(of: nextcloudServerURL) { forgetLoadedPasswordIfAccountChanged() }
+        .onChange(of: nextcloudUsername) { forgetLoadedPasswordIfAccountChanged() }
+        // Une nouvelle synchro commence : son résultat remplace le message du
+        // dernier bouton (un « Connexion réussie. » ne cache plus une erreur).
+        .onChange(of: syncEngine.status) { _, status in
+            if status == .syncing { feedbackMessage = nil }
+        }
     }
 
     private var statusLine: String {
@@ -435,10 +586,16 @@ struct SyncSettingsView: View {
         return .secondary
     }
 
+    private var currentAccount: NextcloudPasswordField.Account {
+        NextcloudPasswordField.Account(serverURL: nextcloudServerURL, username: nextcloudUsername)
+    }
+
     @MainActor
     private func loadStoredPassword() {
         do {
             appPassword = try KeychainService.shared.readPassword(serverURL: nextcloudServerURL, username: nextcloudUsername) ?? ""
+            passwordTypedFor = nil
+            passwordLoadedFor = currentAccount
         } catch {
             feedbackMessage = error.localizedDescription
             feedbackIsError = true
@@ -447,10 +604,69 @@ struct SyncSettingsView: View {
 
     @MainActor
     private func persistPasswordIfPossible() throws {
-        let server = nextcloudServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let username = nextcloudUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !server.isEmpty, !username.isEmpty, !appPassword.isEmpty else { return }
-        try KeychainService.shared.savePassword(appPassword, serverURL: server, username: username)
+        try NextcloudPasswordField.persist(appPassword, serverURL: nextcloudServerURL, username: nextcloudUsername)
+    }
+
+    /// Garde le mot de passe tapé (activation, validation du champ, page
+    /// quittée). `announce` : le dire quand il vient d'être enregistré.
+    @MainActor
+    private func savePassword(announce: Bool) {
+        do {
+            let saved = try NextcloudPasswordField.persist(appPassword, serverURL: nextcloudServerURL, username: nextcloudUsername)
+            if saved || (!appPassword.isEmpty && currentAccount.isComplete) { markPasswordStored(for: currentAccount) }
+            if saved && announce {
+                feedbackMessage = "Mot de passe enregistré dans le trousseau."
+                feedbackIsError = false
+            }
+        } catch {
+            feedbackMessage = error.localizedDescription
+            feedbackIsError = true
+        }
+    }
+
+    /// Enregistrement automatique (page quittée, synchro activée) : le mot de
+    /// passe tapé, pour le compte affiché quand il l'a été (w5-a6).
+    @MainActor
+    private func saveTypedPassword() {
+        guard !appPassword.isEmpty,
+              let account = NextcloudPasswordField.accountForAutomaticSave(typedFor: passwordTypedFor, current: currentAccount)
+        else { return }
+        do {
+            try NextcloudPasswordField.persist(appPassword, serverURL: account.serverURL, username: account.username)
+            markPasswordStored(for: account)
+        } catch {
+            feedbackMessage = error.localizedDescription
+            feedbackIsError = true
+        }
+    }
+
+    /// Le champ montre désormais le mot de passe gardé pour `account` ; si ce
+    /// n'est plus le compte affiché, il n'est plus montré.
+    @MainActor
+    private func markPasswordStored(for account: NextcloudPasswordField.Account) {
+        passwordLoadedFor = account
+        passwordTypedFor = nil
+        forgetLoadedPasswordIfAccountChanged()
+    }
+
+    @MainActor
+    private func forgetLoadedPasswordIfAccountChanged() {
+        guard passwordTypedFor == nil, let loaded = passwordLoadedFor, loaded != currentAccount else { return }
+        appPassword = ""
+        passwordLoadedFor = nil
+    }
+
+    /// Serveur ou identifiant validé : le champ montre le mot de passe gardé
+    /// pour ce compte s'il y en a un. Un mot de passe que l'on vient de taper
+    /// reste : il n'est jamais remplacé par celui du trousseau.
+    @MainActor
+    private func reloadPasswordForAccount() {
+        guard passwordTypedFor == nil else { return }
+        if let stored = try? NextcloudPasswordField.stored(serverURL: nextcloudServerURL, username: nextcloudUsername),
+           !stored.isEmpty {
+            appPassword = stored
+            passwordLoadedFor = currentAccount
+        }
     }
 
     @MainActor
@@ -491,9 +707,11 @@ struct SyncSettingsView: View {
         do {
             try persistPasswordIfPossible()
             let password = try resolvePassword()
+            // Coffre ouvert : les notes sécurisées importées sont chiffrées.
             let report = try await NoteImportService.shared.importNextcloudNotes(
                 serverURL: nextcloudServerURL, username: nextcloudUsername,
-                password: password, folderPath: nextcloudNotesFolder
+                password: password, folderPath: nextcloudNotesFolder,
+                vault: VaultKeyring.shared.importAccess()
             )
             feedbackMessage = report.summary
         } catch {
@@ -509,8 +727,10 @@ struct SyncSettingsView: View {
         isImportingAppleNotes = true
         defer { isImportingAppleNotes = false }
         do {
+            // Coffre ouvert : les notes sécurisées importées sont chiffrées.
+            let vault = VaultKeyring.shared.importAccess()
             let report = try await Task.detached(priority: .userInitiated) {
-                try NoteImportService.shared.importAppleNotes()
+                try NoteImportService.shared.importAppleNotes(vault: vault)
             }.value
             feedbackMessage = report.scanned == 0
                 ? "\(report.summary) Ouvrez Apple Notes une fois, laissez-le se synchroniser, puis réessayez."
@@ -560,10 +780,10 @@ struct AdvancedSettingsView: View {
                 HStack {
                     Button("Déplacer la base…") { chooseDatabaseFolder() }
                     Button("Afficher dans le Finder") {
-                        NSWorkspace.shared.selectFile(
-                            DatabaseManager.shared.databaseFileURL.path,
-                            inFileViewerRootedAtPath: DatabaseManager.resolveDatabaseDirectoryPath(databaseLocation)
-                        )
+                        // Le fichier en service : celui du dossier par défaut
+                        // quand le dossier choisi est inaccessible.
+                        let file = DatabaseManager.shared.databaseFileURL
+                        NSWorkspace.shared.selectFile(file.path, inFileViewerRootedAtPath: file.deletingLastPathComponent().path)
                     }
                     Spacer()
                 }
@@ -602,7 +822,7 @@ struct AdvancedSettingsView: View {
             } header: {
                 Text("Export")
             } footer: {
-                HelpNote("JSON : toutes les notes actives avec leurs métadonnées. Markdown : un fichier .md par note dans un dossier.")
+                HelpNote("JSON : toutes les notes actives, au format de la synchronisation (le même qu'iOS et Android). Markdown : un fichier .md par note, dans un nouveau dossier « AlphaNote export <date> » créé dans celui que tu choisis : rien n'est remplacé.")
             }
         }
         .formStyle(.grouped)
@@ -651,10 +871,8 @@ struct AdvancedSettingsView: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                encoder.dateEncodingStrategy = .iso8601
-                try encoder.encode(Note.fetchAll()).write(to: url)
+                // Le panneau a déjà demandé confirmation si le fichier existe.
+                try NoteExport.jsonData(for: Note.fetchAll()).write(to: url)
                 feedbackMessage = "Export JSON terminé."
                 feedbackIsError = false
             } catch {
@@ -670,28 +888,19 @@ struct AdvancedSettingsView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Exporter ici"
+        panel.message = "Les notes seront écrites dans un nouveau dossier, créé dans celui que tu choisis. Aucun fichier existant n'est remplacé."
         panel.begin { response in
-            guard response == .OK, let folder = panel.url else { return }
-            var written = 0
-            var usedNames = Set<String>()
-            for note in Note.fetchAll() {
-                var base = note.effectiveTitle.isEmpty ? "Note \(note.id ?? 0)" : note.effectiveTitle
-                base = base.replacingOccurrences(of: #"[/:\\]"#, with: "-", options: .regularExpression)
-                base = String(base.prefix(60))
-                var name = base
-                var counter = 2
-                while usedNames.contains(name.lowercased()) {
-                    name = "\(base) \(counter)"
-                    counter += 1
-                }
-                usedNames.insert(name.lowercased())
-                let fileURL = folder.appendingPathComponent("\(name).md")
-                if (try? note.content.write(to: fileURL, atomically: true, encoding: .utf8)) != nil {
-                    written += 1
-                }
+            guard response == .OK, let parent = panel.url else { return }
+            let notes = Note.fetchAll()
+            let result = NoteExport.exportMarkdown(notes, into: parent)
+            let place = "dans « \(result.folder.lastPathComponent) »"
+            if result.failed > 0 {
+                feedbackMessage = "\(result.written) note\(result.written > 1 ? "s" : "") exportée\(result.written > 1 ? "s" : "") \(place), \(result.failed) en échec (écriture impossible)."
+                feedbackIsError = true
+            } else {
+                feedbackMessage = "\(result.written) note\(result.written > 1 ? "s" : "") exportée\(result.written > 1 ? "s" : "") en Markdown \(place)."
+                feedbackIsError = false
             }
-            feedbackMessage = "\(written) note\(written > 1 ? "s" : "") exportée\(written > 1 ? "s" : "") en Markdown."
-            feedbackIsError = false
         }
     }
 }
@@ -718,9 +927,13 @@ struct UpdatesSettingsView: View {
 
                 HStack {
                     Button(updater.phase == .checking ? "Vérification…" : "Rechercher des mises à jour") {
-                        updater.check(userInitiated: true)
+                        // Même chemin que le menu : la fenêtre « Mises à jour »
+                        // passe devant, même si elle était déjà ouverte derrière.
+                        NotificationCenter.default.post(name: .alphaNoteCheckForUpdates, object: nil)
                     }
-                    .disabled(updater.phase == .checking || appcastURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    // Pas pendant un téléchargement ou une installation : la
+                    // fenêtre « Mises à jour » (menu) montre où elles en sont.
+                    .disabled(updater.isBusy || appcastURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Spacer()
                 }
 
@@ -737,9 +950,8 @@ struct UpdatesSettingsView: View {
                 }
             }
         }
+        // Le résultat s'affiche dans la fenêtre « Mises à jour » de l'app
+        // (AppDelegate), la même qu'au lancement et depuis le menu.
         .formStyle(.grouped)
-        .sheet(isPresented: $updater.showingSheet) {
-            UpdateSheet(updater: updater)
-        }
     }
 }

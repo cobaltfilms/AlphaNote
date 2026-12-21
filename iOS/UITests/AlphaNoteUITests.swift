@@ -10,6 +10,9 @@ final class AlphaNoteUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         let scratch = NSTemporaryDirectory() + "alphanote-uitest-" + UUID().uuidString
+        // Le dossier doit exister : un dossier choisi absent (disque débranché)
+        // n'est jamais recréé, l'app se replierait sur la base par défaut.
+        try? FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
         app.launchArguments = ["-databaseLocation", scratch, "-syncEnabled", "0"]
         app.launch()
     }
@@ -95,10 +98,53 @@ final class AlphaNoteUITests: XCTestCase {
         app.buttons["Arrêter la sonnerie"].tap()
     }
 
-    /// Nécessite le serveur JEV joignable (Tailscale) ; sinon routage mots-clés.
+    /// Le minuteur (plus de 500 pt) tient en portrait au-dessus de la note ; en
+    /// paysage il passe à gauche de la note et défile si besoin : son bouton
+    /// « Démarrer » reste atteignable et la note reste lisible (ios-app-9).
+    func testTimerControlsAreReachableInLandscape() {
+        let editor = newNote()
+        editor.typeText("countdown 0:30")
+        app.buttons["OK"].tap()
+        app.buttons["Mode de la note : TEXTE"].tap()
+        app.buttons["Timer"].tap()
+        let play = app.buttons["Démarrer"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertTrue(play.isHittable, "en portrait, « Démarrer » se voit sans défiler")
+        XCTAssertGreaterThanOrEqual(editor.frame.height, 72, "la note reste visible sous le minuteur")
+        snapshot("minuteur portrait")
+
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        // Le geste part du minuteur lui-même (le centre de l'app peut tomber ailleurs).
+        let timer = app.scrollViews.containing(.button, identifier: play.identifier).firstMatch
+        var swipes = 0
+        while !play.isHittable, timer.exists, swipes < 4 {
+            timer.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(play.isHittable, "« Démarrer » reste hors d'atteinte en paysage")
+        XCTAssertGreaterThanOrEqual(editor.frame.height, 72, "la note reste visible")
+        if app.windows.firstMatch.frame.height < 500 {
+            // iPhone : la note à côté du minuteur, sur toute la hauteur.
+            XCTAssertGreaterThan(editor.frame.height, 150)
+            XCTAssertGreaterThan(editor.frame.minX, play.frame.maxX)
+        }
+        play.tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5), "le minuteur démarre")
+        snapshot("minuteur paysage")
+        app.buttons["Pause"].tap()
+    }
+
+    /// Nécessite un serveur JEV joignable depuis le simulateur :
+    /// `TEST_RUNNER_ALPHANOTE_TEST_JEV_URL=http://hôte:8096 scripts/ios.sh test`.
+    /// Sans cette variable le test est sauté (aucune adresse n'est écrite ici).
     func testCommandBarRoutesThroughJEV() throws {
+        guard let jevURL = ProcessInfo.processInfo.environment["ALPHANOTE_TEST_JEV_URL"], !jevURL.isEmpty else {
+            throw XCTSkip("Serveur JEV : définir TEST_RUNNER_ALPHANOTE_TEST_JEV_URL")
+        }
         app.terminate()
-        app.launchArguments += ["-aiEnabled", "1", "-jevURL", "http://100.95.198.127:8096", "-aiFormulaDraftEnabled", "0"]
+        app.launchArguments += ["-aiEnabled", "1", "-jevURL", jevURL, "-aiFormulaDraftEnabled", "0"]
         app.launch()
         _ = newNote()
         app.buttons["OK"].tap()
@@ -191,6 +237,7 @@ final class AlphaNoteUITests: XCTestCase {
     /// réouverture. Sur disque, le secret n'apparaît jamais en clair.
     func testVaultNoteIsEncryptedAndLocks() throws {
         let dbDir = NSTemporaryDirectory() + "alphanote-vault-" + UUID().uuidString
+        try? FileManager.default.createDirectory(atPath: dbDir, withIntermediateDirectories: true)
         app.terminate()
         app.launchArguments = ["-databaseLocation", dbDir, "-syncEnabled", "0", "-resetVault"]
         app.launch()

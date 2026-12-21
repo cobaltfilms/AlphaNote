@@ -32,11 +32,15 @@ object NoteThemes {
     /** Thème écrit dans la note (dernière ligne « thème : … »), sinon null. */
     fun explicit(content: String): String? {
         for (raw in content.split("\n").asReversed()) {
-            val match = line.find(raw) ?: continue
-            val name = normalized(match.groupValues[1])
-            if (name.isNotEmpty()) return name
+            nameInLine(raw)?.let { return it }
         }
         return null
+    }
+
+    /** Nom porté par une ligne de thème, null si la ligne n'en est pas une ou s'il est vide. */
+    private fun nameInLine(raw: String): String? {
+        val match = line.find(raw) ?: return null
+        return normalized(match.groupValues[1]).takeIf { it.isNotEmpty() }
     }
 
     /** Nom présentable : espaces resserrés, longueur bornée. */
@@ -49,15 +53,29 @@ object NoteThemes {
     /** Clé de comparaison : « Recettes », « recettes » et « RECETTES » sont un seul thème. */
     fun key(name: String): String = fold(normalized(name))
 
-    fun removingTheme(content: String): String =
-        content.split("\n").filterNot(::isThemeLine).joinToString("\n")
+    /**
+     * Retire le thème lu ([explicit]) : sa ligne, et celles qui répètent ce
+     * même thème. Les autres lignes qui ressemblent à un thème (« theme: dark »
+     * d'un fichier de réglages, une phrase « Thème : … ») restent : c'est du
+     * texte. Même règle que côté Apple (docs/vectors/theme-lines.json).
+     */
+    fun removingTheme(content: String): String {
+        val target = explicit(content)?.let(::key) ?: return content
+        return content.split("\n").filterNot { raw -> nameInLine(raw)?.let(::key) == target }.joinToString("\n")
+    }
 
     /**
      * Écrit (ou retire, si [theme] est null ou vide) la ligne de thème. Elle se
      * place en fin de texte, avant les pièces jointes qui ferment la note.
      */
-    fun settingTheme(theme: String?, content: String): String {
-        val lines = removingTheme(content).split("\n").toMutableList()
+    fun settingTheme(theme: String?, content: String): String = appendingThemeLine(theme, removingTheme(content))
+
+    /**
+     * Ajoute la ligne de thème en fin de texte (avant les pièces jointes), sans
+     * rien retirer : elle est la dernière, donc celle qui est lue.
+     */
+    fun appendingThemeLine(theme: String?, content: String): String {
+        val lines = content.split("\n").toMutableList()
         val name = theme?.let(::normalized).orEmpty()
         if (name.isEmpty()) return lines.joinToString("\n")
 
@@ -76,7 +94,7 @@ object NoteThemes {
     /** Texte utile au classement : sans en-tête de mode, thème, rappels ni pièces jointes. */
     fun classifiableText(title: String, content: String): ClassifiableText {
         val lines = content.split("\n").filterNot {
-            isThemeLine(it) || NoteAttachments.isImageLine(it) || trimSpaces(it).lowercase().startsWith("rappel ")
+            isThemeLine(it) || NoteAttachments.isImageLine(it) || Reminders.isReminderLine(it)
         }.toMutableList()
         val header = lines.firstOrNull()?.let(::trimSpaces)
         if (header != null && isModeHeader(header)) {

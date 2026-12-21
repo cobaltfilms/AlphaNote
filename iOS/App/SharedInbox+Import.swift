@@ -2,24 +2,20 @@ import Foundation
 import UIKit
 
 extension SharedInbox {
-    /// Côté app : crée une note par texte en attente, puis vide la boîte.
+    /// Côté app : crée une note par texte en attente. Un fichier de la boîte
+    /// n'est effacé qu'une fois sa note créée (`SharedInboxImporter`).
     @MainActor
     static func importPending(into store: NoteStore) {
-        guard let folder,
-              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                .filter({ $0.pathExtension == "txt" })
-                .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }),
-              !files.isEmpty else { return }
-        var created = 0
-        for file in files {
-            defer { try? FileManager.default.removeItem(at: file) }
-            guard let text = try? String(contentsOf: file, encoding: .utf8),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            if store.addNote(content: text) != nil { created += 1 }
-        }
-        if created > 0 {
-            store.showToast(created == 1 ? "Note créée depuis un partage" : "\(created) notes créées depuis des partages",
-                            symbol: "square.and.arrow.down")
+        // Base de secours en mémoire : les partages restent dans la boîte
+        // (importés, ils seraient perdus à la fermeture).
+        guard let folder, !DatabaseManager.shared.isTemporary else { return }
+        // Note sécurisée, coffre fermé : le fichier reste dans la boîte
+        // jusqu'à l'ouverture du coffre. Importé maintenant, le texte
+        // n'existerait qu'en mémoire, perdu si iOS ferme l'app.
+        let result = SharedInboxImporter.importFiles(in: folder) { store.importSharedText($0) }
+        // Un seul message, qui dit aussi ce qui reste en attente (illisible ou refusé).
+        if let message = result.message {
+            store.showToast(message.text, symbol: message.symbol)
         }
     }
 }

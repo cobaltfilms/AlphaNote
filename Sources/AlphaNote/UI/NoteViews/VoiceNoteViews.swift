@@ -61,12 +61,16 @@ struct VoiceRecordingBanner: View {
 
 /// Les notes vocales d'une note : une rangée par enregistrement (lecture,
 /// durée, suppression). Un fichier absent a été enregistré sur un autre
-/// appareil et n'est pas encore arrivé par la synchro Nextcloud.
+/// appareil et n'est pas encore arrivé par la synchro Nextcloud. Supprimer un
+/// enregistrement se confirme, comme sur Android : sans synchro, il n'en
+/// existe aucune autre copie.
 struct VoiceNoteStrip: View {
     let noteUUID: String
     let names: [String]
     @ObservedObject var player: VoiceNotePlayer
     let onDelete: (String) -> Void
+
+    @State private var pendingDelete: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,6 +80,17 @@ struct VoiceNoteStrip: View {
         }
         .background(Palette.windowColor)
         .overlay(alignment: .top) { Rectangle().fill(Palette.lineColor).frame(height: 1) }
+        .alert("Supprimer cet enregistrement ?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+               presenting: pendingDelete) { name in
+            Button("Supprimer", role: .destructive) {
+                if let url = NoteAttachments.fileURL(noteUUID: noteUUID, name: name), player.playingURL == url { player.stop() }
+                pendingDelete = nil
+                onDelete(name)
+            }
+            Button("Annuler", role: .cancel) { pendingDelete = nil }
+        } message: { _ in
+            Text("Le texte transcrit reste dans la note.")
+        }
     }
 
     private func row(name: String, number: Int) -> some View {
@@ -102,10 +117,7 @@ struct VoiceNoteStrip: View {
                 .monospacedDigit()
                 .foregroundStyle(Palette.secondaryColor)
             Spacer(minLength: 8)
-            Button { 
-                if playing { player.stop() }
-                onDelete(name)
-            } label: {
+            Button { pendingDelete = name } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Palette.secondaryColor)

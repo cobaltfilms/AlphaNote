@@ -1,0 +1,218 @@
+{
+  "comment": "Pages de recette synthetiques (petits morceaux de HTML inventes) lues par RecipeAndFormulaTests.swift (Swift) et RecipeIngredientExtractorTest.kt (Kotlin) : les deux plateformes doivent en tirer exactement la meme liste d'ingredients. ingredients = null : la page n'a pas de recette structuree.",
+  "cases": [
+    {
+      "name": "json-ld simple",
+      "html": "<html><head><script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"Crêpes\",\"recipeIngredient\":[\"250 g de farine\",\"4 œufs\"]}</script></head></html>",
+      "title": "Crêpes",
+      "ingredients": ["250 g de farine", "4 œufs"]
+    },
+    {
+      "name": "json-ld : retours a la ligne et tabulations bruts dans une chaine",
+      "html": "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\"name\":\"Gâteau\",\"recipeIngredient\":[\"200 g farine\",\"3 œufs\"],\"recipeInstructions\":\"Mélanger.\nCuire.\tà feu doux\"}</script>",
+      "title": "Gâteau",
+      "ingredients": ["200 g farine", "3 œufs"]
+    },
+    {
+      "name": "json-ld : enveloppe CDATA en commentaires de ligne",
+      "html": "<script type=\"application/ld+json\">//<![CDATA[\n{\"@type\":\"Recipe\",\"name\":\"Tarte\",\"recipeIngredient\":[\"1 pâte\",\"4 pommes\"]}\n//]]></script>",
+      "title": "Tarte",
+      "ingredients": ["1 pâte", "4 pommes"]
+    },
+    {
+      "name": "json-ld : enveloppe CDATA en commentaires de bloc",
+      "html": "<script type=\"application/ld+json\">/*<![CDATA[*/{\"@type\":\"Recipe\",\"recipeIngredient\":[\"2 carottes\"]}/*]]>*/</script>",
+      "title": null,
+      "ingredients": ["2 carottes"]
+    },
+    {
+      "name": "json-ld : enveloppe de commentaire HTML",
+      "html": "<script type=\"application/ld+json\"><!--\n{\"@type\":\"Recipe\",\"recipeIngredient\":[\"1 oignon\"]}\n--></script>",
+      "title": null,
+      "ingredients": ["1 oignon"]
+    },
+    {
+      "name": "json-ld : des barres obliques dans les chaines ne sont pas des commentaires",
+      "html": "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\"url\":\"https://exemple.test/a//b\",\"description\":\"voir /* ceci */ et // cela\",\"recipeIngredient\":[\"1 œuf\"]}</script>",
+      "title": null,
+      "ingredients": ["1 œuf"]
+    },
+    {
+      "name": "json-ld : recipeIngredient donne en une seule chaine, une ligne par ingredient",
+      "html": "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\"recipeIngredient\":\"200 g de farine, tamisée\\n100 g de sucre\\n\\n1 sachet de levure\"}</script>",
+      "title": null,
+      "ingredients": ["200 g de farine, tamisée", "100 g de sucre", "1 sachet de levure"]
+    },
+    {
+      "name": "json-ld : ancienne propriete ingredients en une seule chaine",
+      "html": "<script type=\"application/ld+json\">{\"@type\":\"Recipe\",\"ingredients\":\"2 poireaux\\n1 pomme de terre\"}</script>",
+      "title": null,
+      "ingredients": ["2 poireaux", "1 pomme de terre"]
+    },
+    {
+      "name": "microdonnees : une balise de meme nom dans l'ingredient",
+      "html": "<div><span itemprop=\"recipeIngredient\"><span class=\"q\">200 g</span> de farine</span><span itemprop=\"recipeIngredient\">3 œufs</span></div>",
+      "title": null,
+      "ingredients": ["200 g de farine", "3 œufs"]
+    },
+    {
+      "name": "microdonnees : liste avec des balises imbriquees",
+      "html": "<ul><li itemprop=\"recipeIngredient\"><ul><li>sans importance</li></ul>2 poires</li><li itemprop=\"recipeIngredient\">1 pincée de sel</li></ul>",
+      "title": null,
+      "ingredients": ["sans importance 2 poires", "1 pincée de sel"]
+    },
+    {
+      "name": "microdonnees : meta avec une apostrophe",
+      "html": "<meta itemprop=\"recipeIngredient\" content=\"2 gousses d'ail\"><meta itemprop=\"recipeIngredient\" content=\"1 c. à soupe d'huile d'olive\">",
+      "title": null,
+      "ingredients": ["2 gousses d'ail", "1 c. à soupe d'huile d'olive"]
+    },
+    {
+      "name": "microdonnees : meta avec content avant itemprop et guillemets simples",
+      "html": "<meta content=\"1 pincée de sel\" itemprop=\"recipeIngredient\"><meta itemprop='recipeIngredient' content='3 branches de \"thym\"'>",
+      "title": null,
+      "ingredients": ["1 pincée de sel", "3 branches de \"thym\""]
+    },
+    {
+      "name": "microdonnees : ancienne propriete ingredients",
+      "html": "<ul><li itemprop=\"ingredients\">200 g de farine</li></ul><meta itemprop=\"ingredients\" content=\"1 œuf\">",
+      "title": null,
+      "ingredients": ["200 g de farine", "1 œuf"]
+    },
+    {
+      "name": "microdonnees : balises li jamais fermees",
+      "html": "<ul><li itemprop=\"recipeIngredient\">200 g de farine<li itemprop=\"recipeIngredient\">3 œufs</ul><p>Préparation : mélanger.</p>",
+      "title": null,
+      "ingredients": ["200 g de farine", "3 œufs"]
+    },
+    {
+      "name": "microdonnees : script en ligne avec « i<n » et une apostrophe dans un commentaire",
+      "html": "<html><head><script>for (var i=0;i<n;i++) { // don't touch\n x(i);\n}</script></head><body><ul><li itemprop=\"recipeIngredient\">200 g de farine</li><li itemprop=\"recipeIngredient\">2 gousses d'ail</li><li itemprop=\"recipeIngredient\">3 œufs</li></ul></body></html>",
+      "title": null,
+      "ingredients": ["200 g de farine", "2 gousses d'ail", "3 œufs"]
+    },
+    {
+      "name": "microdonnees : gabarit de script avec une apostrophe",
+      "html": "<script>var s = a<b ? `l'article ${i}` : \"\";</script><ul><li itemprop=\"recipeIngredient\">200 g de farine</li><li itemprop=\"recipeIngredient\">2 gousses d'ail</li><li itemprop=\"recipeIngredient\">3 œufs</li></ul>",
+      "title": null,
+      "ingredients": ["200 g de farine", "2 gousses d'ail", "3 œufs"]
+    },
+    {
+      "name": "microdonnees : style en ligne avec une apostrophe",
+      "html": "<style>a<b { content: 'l }</style><ul><li itemprop=\"recipeIngredient\">200 g de farine</li><li itemprop=\"recipeIngredient\">2 gousses d'ail</li><li itemprop=\"recipeIngredient\">3 œufs</li></ul>",
+      "title": null,
+      "ingredients": ["200 g de farine", "2 gousses d'ail", "3 œufs"]
+    },
+    {
+      "name": "microdonnees : valeur d'attribut sans guillemets avec une apostrophe",
+      "html": "<div><img alt=Grand'mère src=photo.jpg><ul><li class=item itemprop=\"recipeIngredient\">200 g de farine</li><li itemprop=\"recipeIngredient\">2 gousses d'ail</li></ul></div>",
+      "title": null,
+      "ingredients": ["200 g de farine", "2 gousses d'ail"]
+    },
+    {
+      "name": "microdonnees : un ingredient en commentaire HTML n'est pas lu",
+      "html": "<!-- <li itemprop=\"recipeIngredient\">1 ancien ingrédient d'hier</li> --><ul><li itemprop=\"recipeIngredient\">200 g de farine</li></ul>",
+      "title": null,
+      "ingredients": ["200 g de farine"]
+    },
+    {
+      "name": "page sans recette structuree",
+      "html": "<html><body><h1>Mon blog</h1><ul><li>Accueil</li><li>Contact</li></ul><p>Un texte sans itemprop.</p></body></html>",
+      "title": null,
+      "ingredients": null
+    },
+    {
+      "name": "json-ld cassé sans microdonnees",
+      "html": "<script type=\"application/ld+json\">{ cassé </script>",
+      "title": null,
+      "ingredients": null
+    }
+  ],
+  "decoding_comment": "Octets de pages lus par decodeHTML (Swift) et decodeHtml (Kotlin) : declared = charset de l'en-tete HTTP (null : aucun). Les deux plateformes doivent rendre exactement le meme texte. hex : octets en hexadecimal.",
+  "decoding": [
+    {
+      "name": "en-tete windows-1252 : oe et apostrophe typographique",
+      "hex": "33 20 9c 75 66 73 2c 20 6c 92 68 75 69 6c 65",
+      "declared": "windows-1252",
+      "text": "3 œufs, l’huile"
+    },
+    {
+      "name": "en-tete ISO-8859-15 : oe",
+      "hex": "33 20 bd 75 66 73 2c 20 63 72 e8 6d 65",
+      "declared": "ISO-8859-15",
+      "text": "3 œufs, crème"
+    },
+    {
+      "name": "en-tete iso-8859-1 lu comme windows-1252 (comme les navigateurs)",
+      "hex": "6c 92 68 75 69 6c 65 20 64 92 6f 6c 69 76 65",
+      "declared": "iso-8859-1",
+      "text": "l’huile d’olive"
+    },
+    {
+      "name": "charset declare seulement dans une balise meta",
+      "hex": "3c 6d 65 74 61 20 63 68 61 72 73 65 74 3d 22 77 69 6e 64 6f 77 73 2d 31 32 35 32 22 3e 3c 70 3e 33 20 9c 75 66 73 2c 20 6c 92 68 75 69 6c 65 3c 2f 70 3e",
+      "declared": null,
+      "text": "<meta charset=\"windows-1252\"><p>3 œufs, l’huile</p>"
+    },
+    {
+      "name": "meta http-equiv avec charset ISO-8859-15",
+      "hex": "3c 6d 65 74 61 20 68 74 74 70 2d 65 71 75 69 76 3d 22 43 6f 6e 74 65 6e 74 2d 54 79 70 65 22 20 63 6f 6e 74 65 6e 74 3d 22 74 65 78 74 2f 68 74 6d 6c 3b 20 63 68 61 72 73 65 74 3d 49 53 4f 2d 38 38 35 39 2d 31 35 22 3e 3c 70 3e 33 20 bd 75 66 73 3c 2f 70 3e",
+      "declared": null,
+      "text": "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=ISO-8859-15\"><p>3 œufs</p>"
+    },
+    {
+      "name": "sans declaration : UTF-8 valide",
+      "hex": "3c 70 3e 63 72 c3 a8 6d 65 20 62 72 c3 bb 6c c3 a9 65 3c 2f 70 3e",
+      "declared": null,
+      "text": "<p>crème brûlée</p>"
+    },
+    {
+      "name": "sans declaration : Latin-1 ancien",
+      "hex": "3c 70 3e 70 e2 74 65 20 62 72 69 73 e9 65 3c 2f 70 3e",
+      "declared": null,
+      "text": "<p>pâte brisée</p>"
+    },
+    {
+      "name": "sans declaration : windows-1252 (apostrophe typographique)",
+      "hex": "3c 70 3e 6c 92 68 75 69 6c 65 20 64 92 6f 6c 69 76 65 3c 2f 70 3e",
+      "declared": null,
+      "text": "<p>l’huile d’olive</p>"
+    },
+    {
+      "name": "UTF-8 declare, un octet isole : seul cet octet est remplace",
+      "hex": "3c 70 3e 63 72 c3 a8 6d 65 20 62 72 c3 bb 6c c3 a9 65 20 e9 3c 2f 70 3e",
+      "declared": "utf-8",
+      "text": "<p>crème brûlée \ufffd</p>"
+    },
+    {
+      "name": "sans declaration : UTF-8 avec un octet isole reste de l'UTF-8",
+      "hex": "3c 70 3e 63 72 c3 a8 6d 65 20 62 72 c3 bb 6c c3 a9 65 20 e9 3c 2f 70 3e",
+      "declared": null,
+      "text": "<p>crème brûlée \ufffd</p>"
+    },
+    {
+      "name": "l'en-tete passe avant la balise meta",
+      "hex": "3c 6d 65 74 61 20 63 68 61 72 73 65 74 3d 22 77 69 6e 64 6f 77 73 2d 31 32 35 32 22 3e 3c 70 3e 63 72 c3 a8 6d 65 20 62 72 c3 bb 6c c3 a9 65 3c 2f 70 3e",
+      "declared": "utf-8",
+      "text": "<meta charset=\"windows-1252\"><p>crème brûlée</p>"
+    },
+    {
+      "name": "BOM UTF-8 retire",
+      "hex": "ef bb bf 3c 70 3e 63 72 c3 a8 6d 65 3c 2f 70 3e",
+      "declared": null,
+      "text": "<p>crème</p>"
+    },
+    {
+      "name": "BOM UTF-16",
+      "hex": "ff fe 3c 00 70 00 3e 00 63 00 72 00 e8 00 6d 00 65 00 3c 00 2f 00 70 00 3e 00",
+      "declared": "utf-8",
+      "text": "<p>crème</p>"
+    },
+    {
+      "name": "charset inconnu ignore",
+      "hex": "3c 70 3e 63 72 c3 a8 6d 65 20 62 72 c3 bb 6c c3 a9 65 3c 2f 70 3e",
+      "declared": "x-inconnu",
+      "text": "<p>crème brûlée</p>"
+    }
+  ]
+}

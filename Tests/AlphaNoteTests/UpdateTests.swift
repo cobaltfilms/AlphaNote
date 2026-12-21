@@ -29,6 +29,26 @@ final class UpdateTests: XCTestCase {
         XCTAssertFalse(VersionComparator.isNewer("1.0.0b1", than: "1.0.0b2"))
     }
 
+    /// Le numéro de pré-release compte comme un nombre, pas comme du texte
+    /// (« b10 » est après « b9 », pas avant).
+    func testPrereleaseNumbersCompareAsNumbers() {
+        XCTAssertTrue(VersionComparator.isNewer("1.0.0b10", than: "1.0.0b9"))
+        XCTAssertFalse(VersionComparator.isNewer("1.0.0b9", than: "1.0.0b10"))
+        XCTAssertTrue(VersionComparator.isNewer("1.0.0-beta10", than: "1.0.0-beta2"))
+        XCTAssertFalse(VersionComparator.isNewer("1.0.0-beta2", than: "1.0.0-beta10"))
+        XCTAssertFalse(VersionComparator.isNewer("1.0.0b10", than: "1.0.0b10"))
+        XCTAssertTrue(VersionComparator.isNewer("1.0.0rc1", than: "1.0.0b10"), "le texte du suffixe garde son ordre")
+    }
+
+    /// La garde contre le retour en arrière suit la même comparaison : une b9
+    /// ne remplace pas la b10 en cours.
+    func testTheDowngradeGateComparesPrereleaseNumbersAsNumbers() {
+        XCTAssertNoThrow(try UpdateVersionGate.check(bundleVersion: "1.0.0b10", runningVersion: "1.0.0b9"))
+        XCTAssertThrowsError(try UpdateVersionGate.check(bundleVersion: "1.0.0b9", runningVersion: "1.0.0b10")) {
+            XCTAssertEqual($0 as? UpdateVersionGate.Failure, .notNewer(found: "1.0.0b9", running: "1.0.0b10"))
+        }
+    }
+
     func testLeadingVIsIgnored() {
         XCTAssertTrue(VersionComparator.isNewer("v1.2.0", than: "1.1.0"))
     }
@@ -216,6 +236,74 @@ final class UpdateTests: XCTestCase {
         XCTAssertNil(UpdateVersionGate.version(ofBundleAt: bundle))
     }
 
+    // MARK: - Décompression et vérification : hors de l'acteur principal
+
+    /// Un zip contenant un AlphaNote.app signé ad hoc (donc jamais accepté).
+    private func zippedBundle() throws -> URL {
+        let bundle = try makeBundle(identifier: "be.cobaltfilms.alphanote")
+        try codesignAdHoc(bundle)
+        let zip = try temporaryDirectory().appendingPathComponent("AlphaNote-update.zip")
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", "--keepParent", bundle.path, zip.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        XCTAssertEqual(ditto.terminationStatus, 0)
+        return zip
+    }
+
+    private func updateFolders() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
+        return Set(names.filter { $0.hasPrefix("AlphaNoteUpdate-") })
+    }
+
+    /// ditto et le contrôle de la signature (SecStaticCodeCheckValidity, profond)
+    /// s'appellent depuis une tâche détachée : la mise à jour n'occupe plus le
+    /// fil principal (« Installation… » gelait l'app et les notes).
+    func testUnzipAndVerifyCanRunOffTheMainThread() async throws {
+        let zip = try zippedBundle()
+        let identity = alphaNote
+        let before = updateFolders()
+
+        let (offMain, unzipped) = await Task.detached { () -> (Bool, URL?) in
+            let app = try? UpdateManager.unzipApp(at: zip, expectedName: "AlphaNote.app", runningIdentifier: "be.cobaltfilms.alphanote")
+            return (pthread_main_np() == 0, app)
+        }.value
+        XCTAssertTrue(offMain)
+        let app = try XCTUnwrap(unzipped)
+        XCTAssertEqual(app.lastPathComponent, "AlphaNote.app")
+        try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
+
+        let failure = await Task.detached { () -> Error? in
+            do {
+                _ = try UpdateManager.verifiedUpdate(fromZip: zip, expectedName: "AlphaNote.app",
+                                                     runningIdentifier: "be.cobaltfilms.alphanote",
+                                                     identity: identity, runningVersion: "0.6.2")
+                return nil
+            } catch { return error }
+        }.value
+        guard case .rejected = failure as? UpdateSignature.Failure else { return XCTFail("\(String(describing: failure))") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.path), "le zip est supprimé")
+        XCTAssertEqual(updateFolders(), before, "rien ne reste d'un paquet refusé")
+    }
+
+    func testAZipWithoutTheExpectedAppIsRefusedAndCleanedUp() async throws {
+        let zip = try zippedBundle()
+        let identity = alphaNote
+        let before = updateFolders()
+        let failure = await Task.detached { () -> Error? in
+            do {
+                _ = try UpdateManager.verifiedUpdate(fromZip: zip, expectedName: "Autre.app", runningIdentifier: "be.cobaltfilms.alphanote",
+                                                     identity: identity, runningVersion: "0.6.2")
+                return nil
+            } catch { return error }
+        }.value
+        XCTAssertNotNil(failure)
+        XCTAssertNil(failure as? UpdateSignature.Failure, "refusé avant même la signature")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: zip.path))
+        for leftover in updateFolders().subtracting(before) { try? FileManager.default.removeItem(atPath: FileManager.default.temporaryDirectory.appendingPathComponent(leftover).path) }
+    }
+
     func testHelperScriptIsValidBashAndTakesEverythingAsArguments() throws {
         let script = UpdateManager.helperScript
         XCTAssertFalse(script.contains("xattr"), "la quarantaine n'est plus retirée")
@@ -229,6 +317,40 @@ final class UpdateTests: XCTestCase {
         try check.run()
         check.waitUntilExit()
         XCTAssertEqual(check.terminationStatus, 0)
+    }
+
+    /// L'app n'a pas quitté et a déposé la marque d'abandon (w5-s6) : le
+    /// script s'arrête sans tuer l'app, sans toucher l'app installée, et
+    /// retire la mise à jour préparée.
+    func testHelperGivesUpWithoutKillingWhenTheAppCancels() throws {
+        let work = try temporaryDirectory()
+        let script = work.appendingPathComponent("helper.sh")
+        try UpdateManager.helperScript.write(to: script, atomically: true, encoding: .utf8)
+        let installed = work.appendingPathComponent("installed/AlphaNote.app", isDirectory: true)
+        let update = work.appendingPathComponent("update/AlphaNote.app", isDirectory: true)
+        for folder in [installed, update] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try "installée".write(to: installed.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(FileManager.default.createFile(atPath: UpdateManager.cancelMarker(for: update).path, contents: nil))
+
+        let app = Process() // l'app qui n'a pas quitté
+        app.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        app.arguments = ["30"]
+        try app.run()
+        defer { if app.isRunning { app.terminate() } }
+
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+        helper.arguments = [script.path, String(app.processIdentifier), installed.path, update.path,
+                            work.appendingPathComponent("helper.log").path, #"identifier "be.cobaltfilms.alphanote""#, "/usr/bin/false"]
+        let started = Date()
+        try helper.run()
+        helper.waitUntilExit()
+        XCTAssertEqual(helper.terminationStatus, 0)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "pas d'attente jusqu'au kill -9")
+        XCTAssertTrue(app.isRunning, "l'app n'est pas tuée")
+        XCTAssertEqual(try String(contentsOf: installed.appendingPathComponent("marker"), encoding: .utf8), "installée")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: update.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: UpdateManager.cancelMarker(for: update).path))
     }
 
     // MARK: - UpdateInstallLocation : l'app peut-elle se remplacer là où elle est ?

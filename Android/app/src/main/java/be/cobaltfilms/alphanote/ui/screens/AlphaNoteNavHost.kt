@@ -3,6 +3,7 @@ package be.cobaltfilms.alphanote.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -14,6 +15,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import be.cobaltfilms.alphanote.ui.components.findActivity
 
 /** Événement de partage texte injecté depuis l'Activity. */
 data class SharedTextEvent(val id: Long, val text: String)
@@ -29,10 +31,13 @@ fun AlphaNoteNavHost(
     // Retour au premier plan : synchro de rattrapage (le système coupe le
     // réseau des apps en arrière-plan, la synchro périodique n'y tourne pas).
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(lifecycleOwner, activity) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) noteViewModel.onAppForeground()
-            if (event == Lifecycle.Event.ON_STOP) noteViewModel.onAppBackground()
+            // Rotation, mode sombre : l'activité est recréée, l'app reste au
+            // premier plan (on écrit, le coffre ne se referme pas).
+            if (event == Lifecycle.Event.ON_STOP) noteViewModel.onAppBackground(recreating = activity?.isChangingConfigurations == true)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

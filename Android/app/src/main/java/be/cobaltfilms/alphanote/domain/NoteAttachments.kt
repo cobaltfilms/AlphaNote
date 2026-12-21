@@ -3,6 +3,8 @@ package be.cobaltfilms.alphanote.domain
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
@@ -25,6 +27,12 @@ import kotlin.math.roundToInt
  * L'UUID de la note et le nom du fichier viennent parfois d'un autre appareil
  * (synchro) : aucun chemin n'est construit sans [directory] / [fileIn], qui
  * refusent (null) tout ce qui sortirait du dossier `attachments`.
+ *
+ * Une pièce jointe de la note, c'est une ligne faite d'une seule référence
+ * ([isImageLine]) : l'éditeur la cache, la galerie la montre, [withImages] la
+ * remet en fin de note, [removingReference] la retire. Une référence écrite au
+ * milieu d'une ligne de texte n'est que du texte ; seul [names] la compte encore,
+ * pour les fichiers (synchro, copie, suppression). Même règle que sur Apple.
  */
 object NoteAttachments {
     // Un nom ne commence jamais par un point : « . », « .. » et les fichiers
@@ -38,8 +46,22 @@ object NoteAttachments {
      */
     val revision = MutableStateFlow(0)
 
-    /** Noms des pièces jointes référencées par le texte, dans l'ordre d'apparition. */
+    /**
+     * Tous les fichiers que le texte cite, même au milieu d'une ligne, dans l'ordre
+     * d'apparition : pour les fichiers (synchro, copie, suppression), pas pour l'affichage.
+     */
     fun names(content: String): List<String> = reference.findAll(content).map { it.groupValues[1] }.toList()
+
+    /**
+     * Le fichier d'une ligne faite d'une seule référence ; null pour toute autre ligne.
+     * Bords ignorés : espaces, tabulations et le « \r » d'une fin de ligne Windows (comme sur Apple).
+     */
+    private fun lineReference(line: String): String? =
+        reference.matchEntire(line.trim { it == '\t' || it == '\r' || Character.getType(it) == Character.SPACE_SEPARATOR.toInt() })
+            ?.groupValues?.get(1)
+
+    /** Pièces jointes de la note (lignes de référence), dans l'ordre, sans doublon. */
+    fun attachmentNames(content: String): List<String> = content.split("\n").mapNotNull(::lineReference).distinct()
 
     /** Extensions des enregistrements (m4a sur Apple et Android, wav en repli). */
     val audioExtensions: Set<String> = setOf("m4a", "wav")
@@ -47,10 +69,10 @@ object NoteAttachments {
     fun isAudio(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in audioExtensions
 
     /** Images seulement, dans l'ordre d'apparition (galeries). */
-    fun imageNames(content: String): List<String> = names(content).filterNot(::isAudio)
+    fun imageNames(content: String): List<String> = attachmentNames(content).filterNot(::isAudio)
 
     /** Notes vocales seulement, dans l'ordre d'apparition. */
-    fun audioNames(content: String): List<String> = names(content).filter(::isAudio)
+    fun audioNames(content: String): List<String> = attachmentNames(content).filter(::isAudio)
 
     fun markdown(name: String): String = if (isAudio(name)) "![audio](att:$name)" else "![image](att:$name)"
 
@@ -58,10 +80,10 @@ object NoteAttachments {
     fun newAudioName(): String = "${UUID.randomUUID().toString().lowercase()}.m4a"
 
     /** Ligne faite d'une seule pièce jointe (image ou note vocale). */
-    fun isImageLine(line: String): Boolean = reference.matches(NoteThemes.trimSpaces(line))
+    fun isImageLine(line: String): Boolean = lineReference(line) != null
 
     /** Ligne faite d'une seule référence vers une note vocale. */
-    fun isAudioLine(line: String): Boolean = isImageLine(line) && names(line).firstOrNull()?.let(::isAudio) == true
+    fun isAudioLine(line: String): Boolean = lineReference(line)?.let(::isAudio) == true
 
     /**
      * Ajoute une note vocale : la transcription rejoint le texte (paragraphe à
@@ -74,14 +96,18 @@ object NoteAttachments {
         var body = lines.filterNot(::isImageLine).joinToString("\n").trimEnd('\n', ' ')
         val spoken = transcript.trim()
         if (spoken.isNotEmpty()) body += if (body.isEmpty()) spoken else "\n\n$spoken"
-        body = NoteThemes.settingTheme(theme, body)
-        val tail = (names(content) + audioName).joinToString("\n") { markdown(it) }
+        // Le thème a déjà été retiré : rien d'autre ne part (une ligne « theme: … » du texte reste).
+        body = NoteThemes.appendingThemeLine(theme, body)
+        val tail = (attachmentNames(content) + audioName).joinToString("\n") { markdown(it) }
         return if (body.isEmpty()) tail else body + "\n" + tail
     }
 
-    /** Retire la référence d'une pièce jointe (la ligne entière). */
+    /**
+     * Retire la référence d'une pièce jointe (la ligne entière). Une ligne de texte
+     * qui la cite au passage reste : c'est du texte.
+     */
     fun removingReference(name: String, content: String): String =
-        content.split("\n").filterNot { it.contains("(att:$name)") && isImageLine(it) }.joinToString("\n")
+        content.split("\n").filterNot { lineReference(it) == name }.joinToString("\n")
 
     /**
      * Texte montré dans l'éditeur : la note sans ses lignes de pièces jointes
@@ -89,18 +115,22 @@ object NoteAttachments {
      * images sont en fin de note, ce que [withImages] garantit.
      */
     fun visibleText(content: String): String =
-        content.split("\n").filterNot { reference.matches(it.trim()) }.joinToString("\n")
+        content.split("\n").filterNot(::isImageLine).joinToString("\n")
 
-    /** Contenu stocké : le texte de l'éditeur, puis les références (images et audio) de [content]. */
+    /**
+     * Contenu stocké : le texte de l'éditeur, puis les pièces jointes (images et audio) de [content],
+     * chacune une fois. Une référence citée dans une ligne de texte reste dans ce texte : elle n'est
+     * pas ajoutée une fois de plus à chaque frappe.
+     */
     fun withImages(visible: String, content: String): String {
-        val refs = names(content)
+        val refs = attachmentNames(content)
         if (refs.isEmpty()) return visible
         return visible + "\n" + refs.joinToString("\n") { markdown(it) }
     }
 
     /** Texte sans les lignes d'images (pour le partage et l'aperçu). */
     fun textWithoutImages(content: String): String =
-        content.lines().filterNot { reference.matches(it.trim()) }.joinToString("\n").trim()
+        content.lines().filterNot(::isImageLine).joinToString("\n").trim()
 
     fun root(context: Context): File = File(context.filesDir, "attachments")
 
@@ -142,12 +172,32 @@ object NoteAttachments {
         val name = "${UUID.randomUUID().toString().lowercase()}.jpg"
         val target = file(context, noteUuid, name) ?: run { bitmap.recycle(); return null }
         target.parentFile?.mkdirs()
+        // Le JPEG n'a pas de transparence : une image avec alpha (logo,
+        // autocollant, capture PNG) aplatie telle quelle donnerait du noir. Elle
+        // est d'abord posée sur du blanc, dans son propre espace de couleurs
+        // (une photo P3 ne passe pas en sRGB) ; les autres sont encodées telles
+        // que décodées, sans copie.
+        val opaque = if (bitmap.hasAlpha()) onWhite(bitmap) else bitmap
+        if (opaque !== bitmap) bitmap.recycle()
+        // compress() rend false (sans exception) quand l'encodage échoue : un
+        // fichier vide ne doit pas rester référencé par la note.
         val written = runCatching {
-            target.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        }.isSuccess
-        bitmap.recycle()
+            target.outputStream().use { opaque.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        }.getOrDefault(false)
+        opaque.recycle()
         if (!written) { target.delete(); return null }
         return name
+    }
+
+    /** L'image posée sur du blanc, même taille et même espace de couleurs. */
+    private fun onWhite(bitmap: Bitmap): Bitmap {
+        val config = if (bitmap.config == Bitmap.Config.RGBA_F16) Bitmap.Config.RGBA_F16 else Bitmap.Config.ARGB_8888
+        // Un espace que cette configuration refuse (étendu, non RGB) : sRGB.
+        val opaque = bitmap.colorSpace?.let { space ->
+            runCatching { Bitmap.createBitmap(bitmap.width, bitmap.height, config, true, space) }.getOrNull()
+        } ?: Bitmap.createBitmap(bitmap.width, bitmap.height, config)
+        Canvas(opaque).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
+        return opaque
     }
 
     fun remove(context: Context, noteUuid: String, name: String): Boolean = removeIn(root(context), noteUuid, name)
@@ -162,6 +212,30 @@ object NoteAttachments {
         return true
     }
 
+    /**
+     * Copie d'une note : les fichiers que [content] référence passent du dossier
+     * de [fromUuid] à celui de [toUuid] (la copie a son propre UUID, donc son
+     * propre dossier ; sans cela ses références ne mènent nulle part, et la
+     * synchro n'envoie rien : absent des deux côtés). Rend le contenu que la
+     * copie peut garder : sans les lignes de référence dont le fichier n'a pas
+     * pu être copié (absent ici, jamais téléchargé, erreur disque). Une même
+     * image citée deux fois n'est copiée qu'une fois.
+     */
+    fun copyingAttachments(content: String, fromUuid: String, toUuid: String, root: File): String {
+        val lost = names(content).distinct().filterNot { copy(root, fromUuid, toUuid, it) }
+        return lost.fold(content) { text, name -> removingReference(name, text) }
+    }
+
+    private fun copy(root: File, fromUuid: String, toUuid: String, name: String): Boolean {
+        val source = fileIn(root, fromUuid, name)?.takeIf { it.isFile } ?: return false
+        val target = fileIn(root, toUuid, name) ?: return false
+        return runCatching {
+            target.parentFile?.mkdirs()
+            if (!target.exists()) source.copyTo(target)
+            true
+        }.getOrDefault(false)
+    }
+
     /** Supprime tous les fichiers joints d'une note. */
     fun removeAll(context: Context, noteUuid: String): Boolean = removeAllIn(root(context), noteUuid)
 
@@ -170,6 +244,77 @@ object NoteAttachments {
         val folder = directory(root, noteUuid) ?: return false
         folder.deleteRecursively()
         return true
+    }
+
+    /**
+     * Notes vocales en cours d'enregistrement, par note. Une suppression reçue
+     * par une synchro pendant l'enregistrement n'efface pas le dossier de la
+     * note (le fichier audio s'y écrit) : elle est reportée à la fin de
+     * l'enregistrement, et faite alors si la note est toujours supprimée.
+     * Même règle que macOS (NoteAttachments.Recordings).
+     */
+    object Recordings {
+        private val counts = mutableMapOf<String, Int>()
+        /** Dossier racine de chaque suppression reportée. */
+        private val deferred = mutableMapOf<String, File>()
+
+        /** Un enregistrement commence dans cette note. */
+        @Synchronized
+        fun begin(noteUuid: String) {
+            counts[noteUuid] = (counts[noteUuid] ?: 0) + 1
+        }
+
+        /**
+         * Un enregistrement de cette note est fini (ajouté ou abandonné). Rend
+         * le dossier racine d'une suppression reçue entre-temps, quand plus
+         * rien ne s'enregistre dans la note : à faire maintenant si la note est
+         * toujours supprimée.
+         */
+        @Synchronized
+        fun end(noteUuid: String): File? {
+            val count = counts[noteUuid] ?: return null
+            if (count > 1) {
+                counts[noteUuid] = count - 1
+                return null
+            }
+            counts.remove(noteUuid)
+            return deferred.remove(noteUuid)
+        }
+
+        @Synchronized
+        fun isRecording(noteUuid: String): Boolean = counts.containsKey(noteUuid)
+
+        /** Garde la suppression pour la fin de l'enregistrement ; faux s'il n'y en a pas. */
+        @Synchronized
+        private fun deferIfRecording(noteUuid: String, root: File): Boolean {
+            if (!counts.containsKey(noteUuid)) return false
+            deferred[noteUuid] = root
+            return true
+        }
+
+        /**
+         * Suppression reçue par une synchro : les pièces jointes partent, sauf
+         * pendant un enregistrement dans cette note (reportée à sa fin). Vrai
+         * si elles sont parties maintenant.
+         */
+        fun removeAfterSyncDeletion(root: File, noteUuid: String): Boolean {
+            if (deferIfRecording(noteUuid, root)) return false
+            return removeAllIn(root, noteUuid)
+        }
+
+        fun removeAfterSyncDeletion(context: Context, noteUuid: String): Boolean =
+            removeAfterSyncDeletion(root(context), noteUuid)
+
+        /**
+         * Fin d'un enregistrement ([end]) : la suppression reçue entre-temps est
+         * faite si la note est toujours supprimée ([isStillDeleted] : aussi
+         * quand sa ligne a disparu). Vrai si le dossier est parti.
+         */
+        suspend fun finish(noteUuid: String, isStillDeleted: suspend () -> Boolean): Boolean {
+            val root = end(noteUuid) ?: return false
+            if (!isStillDeleted()) return false
+            return removeAllIn(root, noteUuid)
+        }
     }
 
     private fun decode(context: Context, source: Uri): Bitmap? {

@@ -58,7 +58,7 @@ struct NoteEditorView: NSViewRepresentable {
 
         textView.string = text
         context.coordinator.textView = textView
-        context.coordinator.applyMode(animated: false)
+        context.coordinator.applyMode(animated: false, received: true) // ouverture de la note
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -86,12 +86,14 @@ struct NoteEditorView: NSViewRepresentable {
             let clamped = min(selection.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: clamped, length: 0))
             coordinator.isProgrammaticChange = false
-            coordinator.applyMode(animated: false)
+            coordinator.applyMode(animated: false, received: true) // version reçue (synchro, autre vue)
             return
         }
 
         if coordinator.appliedMode != mode || coordinator.appliedFontSize != fontSize || coordinator.appliedTrigger != checkTrigger {
-            coordinator.applyMode(animated: true)
+            // Police ou raccourci changés, mode identique : ce n'est pas une
+            // modification de la note, aucun résultat n'est réécrit.
+            coordinator.applyMode(animated: true, received: coordinator.appliedMode == mode)
         }
     }
 
@@ -101,11 +103,15 @@ struct NoteEditorView: NSViewRepresentable {
         var parent: NoteEditorView
         weak var textView: NoteTextView?
         var isProgrammaticChange = false
+        /// Le dernier changement de l'utilisateur ajoutait du texte (frappe, collage) ;
+        /// lu par `textDidChange` pour placer le curseur après un résultat inséré.
+        private var lastChangeInserted = false
         var appliedMode: NoteMode?
         var appliedFontSize: Double?
         var appliedTrigger: String?
 
         private let documentEvaluator = MathDocumentEvaluator()
+        private var mathHighlighter = MathHighlighter()
         private var ratesObserver: NSObjectProtocol?
 
         init(parent: NoteEditorView) {
@@ -126,10 +132,17 @@ struct NoteEditorView: NSViewRepresentable {
 
         // MARK: Délégué
 
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            if !isProgrammaticChange { lastChangeInserted = !(replacementString ?? "").isEmpty }
+            return true
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let textView, !isProgrammaticChange else { return }
+            let typed = lastChangeInserted
+            lastChangeInserted = false
             if parent.mode == .math || Self.detectMode(in: textView.string) == .math {
-                applyMathResults(respectCaret: true)
+                applyMathResults(respectCaret: true, typed: typed)
             }
             publish()
             decorate()
@@ -144,7 +157,9 @@ struct NoteEditorView: NSViewRepresentable {
 
         // MARK: Mode
 
-        func applyMode(animated: Bool) {
+        /// `received` : le texte vient d'ailleurs (ouverture, synchro, ⌘K) ; il est montré
+        /// tel qu'il est arrivé, aucun résultat n'est réécrit (MathInlineApplier).
+        func applyMode(animated: Bool, received: Bool = false) {
             guard let textView else { return }
             appliedMode = parent.mode
             appliedFontSize = parent.fontSize
@@ -158,7 +173,7 @@ struct NoteEditorView: NSViewRepresentable {
             textView.textContainerInset = NSSize(width: parent.mode == .list ? 40 : 18, height: 14)
 
             if parent.mode == .math {
-                applyMathResults(respectCaret: false) // chargement : on rafraîchit tout
+                applyMathResults(respectCaret: false, received: received) // chargement : on rafraîchit tout
             }
             decorate()
             textView.needsDisplay = true
@@ -191,6 +206,7 @@ struct NoteEditorView: NSViewRepresentable {
             ], range: fullRange)
 
             var itemLines: [NoteTextView.ItemLine] = []
+            var mathLines: [NSRange] = []
             let variableNames = mode == .math ? documentEvaluator.variableNames(in: text) : []
             let trigger = parent.checkTrigger.isEmpty ? "/x" : parent.checkTrigger
 
@@ -213,6 +229,14 @@ struct NoteEditorView: NSViewRepresentable {
                     ], range: lineRange)
                     continue
                 }
+                // Pièce jointe (cachée d'ordinaire, comme sur iPhone) : discrète, jamais une case.
+                if NoteAttachments.isImageLine(line) {
+                    storage.addAttributes([
+                        .foregroundColor: Palette.secondary,
+                        .font: NSFont.systemFont(ofSize: max(10, size - 3))
+                    ], range: lineRange)
+                    continue
+                }
 
                 switch mode {
                 case .plain:
@@ -229,7 +253,8 @@ struct NoteEditorView: NSViewRepresentable {
                         ], range: lineRange)
                     } else if ListModeFormatter.isComment(trimmed) {
                         storage.addAttributes([.foregroundColor: Palette.secondary], range: lineRange)
-                    } else {
+                    } else if EditorTextRules.isListItem(line, isFirstLine: index == 0, trigger: trigger) {
+                        // Rappel et thème n'ont pas de case : les cocher les rendait illisibles.
                         let checked = Self.isChecked(trimmed, trigger: trigger)
                         if checked {
                             storage.addAttributes([
@@ -253,23 +278,27 @@ struct NoteEditorView: NSViewRepresentable {
                         itemLines.append(NoteTextView.ItemLine(range: lineRange, checked: checked))
                     }
                 case .math:
-                    decorateMathLine(line, lineRange: lineRange, in: storage, variableNames: variableNames, size: size)
+                    if decorateMathLine(line, lineRange: lineRange, in: storage, size: size) {
+                        mathLines.append(lineRange)
+                    }
                 }
             }
 
+            if mode == .math {
+                // Nombres, unités puis variables, en une passe sur tout le texte (w5-p1).
+                let found = mathHighlighter.highlights(in: text, lines: mathLines, variableNames: variableNames)
+                for range in found.numbers { storage.addAttributes([.foregroundColor: Palette.code], range: range) }
+                for range in found.units { storage.addAttributes([.foregroundColor: Palette.list], range: range) }
+                for range in found.variables { storage.addAttributes([.foregroundColor: Palette.math], range: range) }
+            }
+
             if mode == .plain {
-                for url in URLDetector.extractURLs(from: text) {
-                    var searchRange = fullRange
-                    while let found = Self.range(of: url, in: nsText, searchRange: searchRange) {
-                        storage.addAttributes([
-                            .link: url,
-                            .foregroundColor: Palette.accent2,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue
-                        ], range: found)
-                        let next = found.location + found.length
-                        searchRange = NSRange(location: next, length: max(0, nsText.length - next))
-                        if searchRange.length == 0 { break }
-                    }
+                for link in URLDetector.linkRanges(in: text) {
+                    storage.addAttributes([
+                        .link: link.url,
+                        .foregroundColor: Palette.accent2,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: link.range)
                 }
             }
 
@@ -278,26 +307,19 @@ struct NoteEditorView: NSViewRepresentable {
             textView.setNeedsDisplay(textView.bounds)
         }
 
-        private static func range(of url: URL, in text: NSString, searchRange: NSRange) -> NSRange? {
-            let candidates = [url.absoluteString, url.absoluteString.replacingOccurrences(of: "https://", with: "")]
-            for candidate in candidates {
-                let range = text.range(of: candidate, options: [.caseInsensitive], range: searchRange)
-                if range.location != NSNotFound { return range }
-            }
-            return nil
-        }
-
-        private func decorateMathLine(_ line: String, lineRange: NSRange, in storage: NSTextStorage, variableNames: Set<String>, size: CGFloat) {
+        /// Vrai si la ligne reçoit ensuite les couleurs des nombres, unités et variables.
+        private func decorateMathLine(_ line: String, lineRange: NSRange, in storage: NSTextStorage, size: CGFloat) -> Bool {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("//") {
                 storage.addAttributes([.foregroundColor: Palette.secondary], range: lineRange)
-                return
+                return false
             }
 
+            // Positions en unités UTF-16, celles du texte stocké (un emoji en compte deux), comme sur iOS.
             if let assignment = MathDocumentEvaluator.parseVariableAssignment(from: line),
                let colon = line.firstIndex(of: ":") {
                 _ = assignment
-                let length = line.distance(from: line.startIndex, to: colon)
+                let length = NSRange(line.startIndex..<colon, in: line).length
                 storage.addAttributes([
                     .foregroundColor: Palette.math,
                     .font: NSFont.monospacedSystemFont(ofSize: size, weight: .semibold)
@@ -305,7 +327,7 @@ struct NoteEditorView: NSViewRepresentable {
             }
 
             if let equal = line.firstIndex(of: "=") {
-                let offset = line.distance(from: line.startIndex, to: equal)
+                let offset = NSRange(line.startIndex..<equal, in: line).length
                 storage.addAttributes([.foregroundColor: Palette.secondary],
                                       range: NSRange(location: lineRange.location + offset, length: 1))
                 let resultOffset = offset + 1
@@ -318,18 +340,7 @@ struct NoteEditorView: NSViewRepresentable {
                 }
             }
 
-            Self.highlight(EditorTextRules.numberRegex, color: Palette.code, in: lineRange, storage: storage)
-            Self.highlight(EditorTextRules.unitRegex, color: Palette.list, in: lineRange, storage: storage)
-            for name in variableNames {
-                guard let regex = EditorTextRules.variableRegex(name) else { continue }
-                Self.highlight(regex, color: Palette.math, in: lineRange, storage: storage)
-            }
-        }
-
-        private static func highlight(_ regex: NSRegularExpression, color: NSColor, in range: NSRange, storage: NSTextStorage) {
-            for match in regex.matches(in: storage.string, options: [], range: range) {
-                storage.addAttributes([.foregroundColor: color], range: match.range)
-            }
+            return true
         }
 
         static func isModeHeader(_ trimmed: String) -> Bool {
@@ -342,32 +353,33 @@ struct NoteEditorView: NSViewRepresentable {
 
         // MARK: Résultats math (remplacement ciblé, jamais du texte entier)
 
-        func applyMathResults(respectCaret: Bool = true) {
+        /// `typed` : l'appel suit une frappe (pas une suppression ni un annuler) ; un résultat
+        /// inséré pile au curseur le pousse alors après lui (voir `MathInlineApplier.adjustedCaret`).
+        func applyMathResults(respectCaret: Bool = true, received: Bool = false, typed: Bool = false) {
             guard let textView, let storage = textView.textStorage, !textView.hasMarkedText() else { return }
             let selection = textView.selectedRange()
             let edits = MathInlineApplier.edits(
                 for: textView.string,
                 caret: respectCaret ? selection.location : nil,
-                evaluator: documentEvaluator
-            ).map { (range: $0.range, replacement: $0.replacement) }
+                evaluator: documentEvaluator,
+                received: received
+            )
             guard !edits.isEmpty else { return }
 
             // Enregistrement undo avant toute modification (plages encore valides).
             let allowed = edits.filter { textView.shouldChangeText(in: $0.range, replacementString: $0.replacement) }
+            lastChangeInserted = false // ces appels au délégué viennent du calcul, pas de l'utilisateur
             guard !allowed.isEmpty else { return }
 
-            var newSelection = selection
+            let newLocation = MathInlineApplier.adjustedCaret(selection.location, after: allowed, typed: typed)
             isProgrammaticChange = true
             storage.beginEditing()
             for edit in allowed { // déjà dans l'ordre inverse
                 storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                if edit.range.location < newSelection.location {
-                    newSelection.location += (edit.replacement as NSString).length - edit.range.length
-                }
             }
             storage.endEditing()
             textView.didChangeText()
-            textView.setSelectedRange(NSRange(location: max(0, min(newSelection.location, (textView.string as NSString).length)), length: 0))
+            textView.setSelectedRange(NSRange(location: max(0, min(newLocation, (textView.string as NSString).length)), length: 0))
             isProgrammaticChange = false
             publish()
         }
@@ -418,6 +430,22 @@ final class NoteTextView: NSTextView {
         onEscape()
     }
 
+    /// Texte remplacé d'un bloc (version reçue par la synchro, mode changé,
+    /// demande ⌘K, rappel ajouté) : l'historique d'annulation décrit l'ancien
+    /// texte. Rejoué sur le nouveau, il effaçait d'autres caractères ou levait
+    /// une exception ; il repart de zéro. La frappe, les cases et les résultats
+    /// math passent par `shouldChangeText` et restent annulables.
+    override var string: String {
+        get { super.string }
+        set {
+            super.string = newValue
+            guard let undoManager else { return }
+            // AppKit inscrit la frappe auprès du stockage du texte.
+            if let textStorage { undoManager.removeAllActions(withTarget: textStorage) }
+            undoManager.removeAllActions(withTarget: self)
+        }
+    }
+
     // MARK: Marge à cases
     //
     // Le dessin se fait dans une sous-vue dédiée : sur macOS 14, ce qu'un
@@ -463,13 +491,18 @@ final class NoteTextView: NSTextView {
         )
     }
 
-    /// Élément dont la ligne contient le point (coordonnées du text view).
-    fileprivate func itemLine(at point: NSPoint) -> ItemLine? {
-        guard let layoutManager, let textContainer else { return nil }
+    /// Élément dont la ligne contient le point (coordonnées du text view). Sous
+    /// la dernière ligne, ou sur la ligne vide qui suit un dernier retour à la
+    /// ligne, aucun : `glyphIndex(for:)` rend le glyphe le plus proche, et un clic
+    /// dans le vide cochait la dernière ligne (souvent un rappel).
+    func itemLine(at point: NSPoint) -> ItemLine? {
+        guard let layoutManager, let textContainer, layoutManager.numberOfGlyphs > 0 else { return nil }
         let containerPoint = NSPoint(x: max(0, point.x - textContainerInset.width), y: point.y - textContainerInset.height)
         let glyphIndex = layoutManager.glyphIndex(for: containerPoint, in: textContainer)
+        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        guard containerPoint.y >= fragment.minY, containerPoint.y < fragment.maxY else { return nil }
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
-        return itemLines.first { charIndex >= $0.range.location && charIndex <= NSMaxRange($0.range) }
+        return itemLines.first { charIndex >= $0.range.location && charIndex < NSMaxRange($0.range) }
     }
 
     override func mouseDown(with event: NSEvent) {

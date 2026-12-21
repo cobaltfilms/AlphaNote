@@ -144,9 +144,14 @@
 
         <receiver android:name=".timer.TimerAlarmReceiver" android:exported="false" />
         <receiver android:name=".reminders.ReminderReceiver" android:exported="false" />
+        <!-- Redémarrage, mise à jour de l'app : rappels et minuteurs reprogrammés.
+             Fuseau horaire ou heure changés : rappels recalés sur l'heure locale. -->
         <receiver android:name=".reminders.ReminderBootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
 

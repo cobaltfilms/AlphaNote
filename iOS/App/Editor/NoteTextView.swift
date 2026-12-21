@@ -31,7 +31,7 @@ struct NoteTextView: UIViewRepresentable {
             coordinator?.toggleListItem(in: range)
         }
         context.coordinator.textView = textView
-        context.coordinator.refresh(recomputeMath: true)
+        context.coordinator.refresh(recomputeMath: true, received: true) // ouverture de la note
         return textView
     }
 
@@ -43,12 +43,17 @@ struct NoteTextView: UIViewRepresentable {
             // Changement venu de l'extérieur (synchro, IA, mode, image) : on garde
             // le curseur au même endroit si possible.
             let selection = textView.selectedRange
-            textView.text = text
+            textView.replaceText(text)
             let length = (text as NSString).length
             textView.selectedRange = NSRange(location: min(selection.location, length), length: 0)
             needsRefresh = true
         }
-        if needsRefresh { coordinator.refresh(recomputeMath: true) }
+        // Une version reçue est montrée telle qu'elle est arrivée, et une police ou un
+        // raccourci changés ne modifient pas la note : aucun résultat n'est réécrit (sinon
+        // deux appareils qui calculent un peu autrement se réécriraient l'un l'autre).
+        // La frappe et l'arrivée des taux recalculent ; ⌘K et le passage en math
+        // écrivent leurs résultats eux-mêmes.
+        if needsRefresh { coordinator.refresh(recomputeMath: true, received: true) }
         if isFocused, !textView.isFirstResponder {
             DispatchQueue.main.async { textView.becomeFirstResponder() }
         }
@@ -59,8 +64,14 @@ struct NoteTextView: UIViewRepresentable {
         weak var textView: ChecklistTextView?
         var appliedFontSize: Double?
         var appliedTrigger: String?
+        /// Le dernier changement de l'utilisateur ajoutait du texte (frappe, collage) ;
+        /// lu par `textViewDidChange` pour placer le curseur après un résultat inséré.
+        private var lastChangeInserted = false
+        /// `decorate()` a été demandée pendant une composition (texte marqué) : refaite à sa validation.
+        private var decorationDeferred = false
 
         private let documentEvaluator = MathDocumentEvaluator()
+        private var mathHighlighter = MathHighlighter()
         private var ratesObserver: NSObjectProtocol?
 
         init(parent: NoteTextView) {
@@ -82,10 +93,20 @@ struct NoteTextView: UIViewRepresentable {
         // MARK: Délégué
 
         func textViewDidChange(_ textView: UITextView) {
+            let typed = lastChangeInserted
+            lastChangeInserted = false
             if EditorTextRules.detectMode(in: textView.text) == .math {
-                applyMathResults(respectCaret: true)
+                applyMathResults(respectCaret: true, typed: typed)
             }
             publish()
+            decorate()
+        }
+
+        /// Fin d'une composition (le texte marqué est validé) sans que le texte ait
+        /// changé : la décoration qu'elle a fait remettre se fait maintenant.
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard decorationDeferred, textView.markedTextRange == nil,
+                  !((textView as? ChecklistTextView)?.isEditingProgrammatically ?? false) else { return }
             decorate()
         }
 
@@ -99,6 +120,7 @@ struct NoteTextView: UIViewRepresentable {
 
         /// Entrée en mode liste : continue la puce, ou retire une puce vide.
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
+            lastChangeInserted = !replacement.isEmpty
             guard replacement == "\n", range.length == 0,
                   EditorTextRules.detectMode(in: textView.text) == .list else { return true }
             let nsText = textView.text as NSString
@@ -128,12 +150,14 @@ struct NoteTextView: UIViewRepresentable {
 
         // MARK: Rafraîchissement
 
-        func refresh(recomputeMath: Bool) {
+        /// `received` : le texte vient d'ailleurs (ouverture, synchro, ⌘K) ; il est montré
+        /// tel qu'il est arrivé, aucun résultat n'est réécrit (MathInlineApplier).
+        func refresh(recomputeMath: Bool, received: Bool = false) {
             guard let textView else { return }
             appliedFontSize = parent.fontSize
             appliedTrigger = parent.checkTrigger
             if recomputeMath, EditorTextRules.detectMode(in: textView.text) == .math {
-                applyMathResults(respectCaret: false)
+                applyMathResults(respectCaret: false, received: received)
             }
             decorate()
         }
@@ -152,6 +176,15 @@ struct NoteTextView: UIViewRepresentable {
 
         func decorate() {
             guard let textView else { return }
+            // Composition en cours (japonais, chinois, accent par appui long) : refaire
+            // les attributs de tout le texte et réaffecter la sélection validerait ou
+            // casserait le texte marqué. La décoration attend la validation
+            // (textViewDidChange, ou textViewDidChangeSelection si le texte ne change pas).
+            guard textView.markedTextRange == nil else {
+                decorationDeferred = true
+                return
+            }
+            decorationDeferred = false
             let storage = textView.textStorage
             let text = textView.text ?? ""
             let nsText = text as NSString
@@ -175,6 +208,7 @@ struct NoteTextView: UIViewRepresentable {
             ], range: fullRange)
 
             var itemLines: [ChecklistTextView.ItemLine] = []
+            var mathLines: [NSRange] = []
             let variableNames = mode == .math ? documentEvaluator.variableNames(in: text) : []
             let trigger = parent.checkTrigger.isEmpty ? "/x" : parent.checkTrigger
 
@@ -208,7 +242,8 @@ struct NoteTextView: UIViewRepresentable {
                         storage.addAttributes([.font: UIFont.systemFont(ofSize: size + 2, weight: .bold)], range: lineRange)
                     } else if ListModeFormatter.isComment(trimmed) {
                         storage.addAttributes([.foregroundColor: Palette.secondary], range: lineRange)
-                    } else {
+                    } else if EditorTextRules.isListItem(line, isFirstLine: index == 0, trigger: trigger) {
+                        // Rappel et thème n'ont pas de case : les cocher les rendait illisibles.
                         let checked = EditorTextRules.isChecked(trimmed, trigger: trigger)
                         if checked {
                             storage.addAttributes([
@@ -229,24 +264,28 @@ struct NoteTextView: UIViewRepresentable {
                         itemLines.append(.init(range: lineRange, checked: checked))
                     }
                 case .math:
-                    decorateMathLine(line, lineRange: lineRange, in: storage, variableNames: variableNames, size: size)
+                    if decorateMathLine(line, lineRange: lineRange, in: storage, size: size) {
+                        mathLines.append(lineRange)
+                    }
                 }
             }
 
+            if mode == .math {
+                // Nombres, unités puis variables, en une passe sur tout le texte (w5-p1).
+                let found = mathHighlighter.highlights(in: text, lines: mathLines, variableNames: variableNames)
+                for range in found.numbers { storage.addAttributes([.foregroundColor: Palette.code], range: range) }
+                for range in found.units { storage.addAttributes([.foregroundColor: Palette.list], range: range) }
+                for range in found.variables { storage.addAttributes([.foregroundColor: Palette.math], range: range) }
+            }
+
             if mode == .plain {
-                for url in URLDetector.extractURLs(from: text) {
-                    var searchRange = fullRange
-                    while searchRange.length > 0 {
-                        let found = nsText.range(of: url.absoluteString, options: [.caseInsensitive], range: searchRange)
-                        guard found.location != NSNotFound else { break }
-                        storage.addAttributes([
-                            .link: url,
-                            .foregroundColor: Palette.accent2,
-                            .underlineStyle: NSUnderlineStyle.single.rawValue
-                        ], range: found)
-                        let next = NSMaxRange(found)
-                        searchRange = NSRange(location: next, length: nsText.length - next)
-                    }
+                // Mêmes adresses que sur Mac, « www.… » compris (écrite sans « https:// »).
+                for link in URLDetector.linkRanges(in: text) {
+                    storage.addAttributes([
+                        .link: link.url,
+                        .foregroundColor: Palette.accent2,
+                        .underlineStyle: NSUnderlineStyle.single.rawValue
+                    ], range: link.range)
                 }
             }
             storage.endEditing()
@@ -256,13 +295,32 @@ struct NoteTextView: UIViewRepresentable {
             textView.typingAttributes = [.font: baseFont, .foregroundColor: Palette.text, .paragraphStyle: paragraph]
             textView.listMode = mode == .list
             textView.itemLines = itemLines
+            applyKeyboard(for: mode, to: textView)
         }
 
-        private func decorateMathLine(_ line: String, lineRange: NSRange, in storage: NSTextStorage, variableNames: Set<String>, size: CGFloat) {
+        /// Clavier selon le mode, même table qu'Android (`EditorTextRules`) : pas de
+        /// correction automatique en math, en code ni au coffre (« sqrt » devenait
+        /// « sort »), pas de majuscule automatique en math et en code.
+        private func applyKeyboard(for mode: NoteMode, to textView: UITextView) {
+            let corrects = EditorTextRules.usesAutocorrection(mode)
+            let correction: UITextAutocorrectionType = corrects ? .default : .no
+            let spelling: UITextSpellCheckingType = corrects ? .default : .no
+            let capitalization: UITextAutocapitalizationType = EditorTextRules.usesAutoCapitalization(mode) ? .sentences : .none
+            guard textView.autocorrectionType != correction || textView.spellCheckingType != spelling
+                    || textView.autocapitalizationType != capitalization else { return }
+            textView.autocorrectionType = correction
+            textView.spellCheckingType = spelling
+            textView.autocapitalizationType = capitalization
+            // Clavier déjà affiché (le mode change en tapant la première ligne) : il prend les nouveaux réglages.
+            if textView.isFirstResponder { textView.reloadInputViews() }
+        }
+
+        /// Vrai si la ligne reçoit ensuite les couleurs des nombres, unités et variables.
+        private func decorateMathLine(_ line: String, lineRange: NSRange, in storage: NSTextStorage, size: CGFloat) -> Bool {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("//") {
                 storage.addAttributes([.foregroundColor: Palette.secondary], range: lineRange)
-                return
+                return false
             }
             if MathDocumentEvaluator.parseVariableAssignment(from: line) != nil, let colon = line.firstIndex(of: ":") {
                 let length = NSRange(line.startIndex..<colon, in: line).length
@@ -283,29 +341,20 @@ struct NoteTextView: UIViewRepresentable {
                     ], range: NSRange(location: lineRange.location + offset + 1, length: resultLength))
                 }
             }
-            highlight(EditorTextRules.numberRegex, color: Palette.code, in: lineRange, storage: storage)
-            highlight(EditorTextRules.unitRegex, color: Palette.list, in: lineRange, storage: storage)
-            for name in variableNames {
-                guard let regex = EditorTextRules.variableRegex(name) else { continue }
-                highlight(regex, color: Palette.math, in: lineRange, storage: storage)
-            }
-        }
-
-        private func highlight(_ regex: NSRegularExpression, color: UIColor, in range: NSRange, storage: NSTextStorage) {
-            for match in regex.matches(in: storage.string, range: range) {
-                storage.addAttributes([.foregroundColor: color], range: match.range)
-            }
+            return true
         }
 
         // MARK: Résultats math
 
-        func applyMathResults(respectCaret: Bool) {
+        /// `typed` : l'appel suit une frappe (pas une suppression ni un annuler) ; un résultat
+        /// inséré pile au curseur le pousse alors après lui (voir `MathInlineApplier.adjustedCaret`).
+        func applyMathResults(respectCaret: Bool, received: Bool = false, typed: Bool = false) {
             guard let textView, textView.markedTextRange == nil else { return }
             let selection = textView.selectedRange
             let edits = MathInlineApplier.edits(for: textView.text, caret: respectCaret ? selection.location : nil,
-                                                evaluator: documentEvaluator)
+                                                evaluator: documentEvaluator, received: received)
             guard !edits.isEmpty else { return }
-            let caret = MathInlineApplier.adjustedCaret(selection.location, after: edits)
+            let caret = MathInlineApplier.adjustedCaret(selection.location, after: edits, typed: typed)
             textView.isEditingProgrammatically = true
             let storage = textView.textStorage
             storage.beginEditing()
@@ -313,6 +362,9 @@ struct NoteTextView: UIViewRepresentable {
             storage.endEditing()
             textView.selectedRange = NSRange(location: min(caret, (textView.text as NSString).length), length: 0)
             textView.isEditingProgrammatically = false
+            // Ces résultats ne passent pas par la frappe : l'historique d'annulation
+            // décrit un texte qui a changé sous lui, et l'annuler écrirait aux mauvais endroits.
+            textView.discardUndoHistory()
             publish()
         }
 
@@ -345,6 +397,27 @@ final class ChecklistTextView: UITextView {
 
     var isEditingProgrammatically = false
     var onToggleItem: (NSRange) -> Void = { _ in }
+
+    /// Texte remplacé d'un bloc (autre note, version reçue par la synchro, IA, mode,
+    /// image) : l'historique d'annulation décrit l'ancien texte. Rejoué sur le
+    /// nouveau, il y écrirait d'anciennes frappes, parfois celles d'une autre note.
+    /// Il repart de zéro, comme sur le Mac.
+    func replaceText(_ newText: String) {
+        text = newText
+        discardUndoHistory()
+    }
+
+    /// Vide l'historique d'annulation. Pendant une frappe, un annuler ou un refaire
+    /// (groupe ouvert), le gestionnaire ne se vide pas en pleine opération : c'est
+    /// fait juste après.
+    func discardUndoHistory() {
+        guard let undoManager else { return }
+        if undoManager.groupingLevel > 0 || undoManager.isUndoing || undoManager.isRedoing {
+            DispatchQueue.main.async { [weak self] in self?.undoManager?.removeAllActions() }
+        } else {
+            undoManager.removeAllActions()
+        }
+    }
 
     var listMode = false {
         didSet {

@@ -54,6 +54,23 @@ class ColorThemeTest {
         }
     }
 
+    /**
+     * Fond de la fenêtre avant la première image de l'app (thème XML) : celui de
+     * la liste des notes dans le thème par défaut (Système, « Encre & or »), de
+     * jour comme de nuit. Avant : toujours brun foncé, même en mode clair.
+     */
+    @Test
+    fun windowBeforeTheFirstFrameMatchesTheDefaultTheme() {
+        for ((folder, swatch) in listOf("values" to ColorTheme.OR.day, "values-night" to ColorTheme.OR.night)) {
+            val file = File("src/main/res/$folder/themes.xml")
+            assertTrue("$file absent", file.isFile)
+            val xml = file.readText()
+            fun color(name: String) = Regex("""<item name="android:$name">#FF([0-9A-Fa-f]{6})</item>""").find(xml)?.groupValues?.get(1)?.toInt(16)
+            assertEquals("$folder : fond de la fenêtre", swatch.sidebar, color("windowBackground"))
+            assertEquals("$folder : barre d'état", swatch.window, color("statusBarColor"))
+        }
+    }
+
     private fun luminance(rgb: Int): Double {
         fun lin(v: Double) = if (v <= 0.03928) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
         val r = lin(((rgb shr 16) and 0xFF) / 255.0)

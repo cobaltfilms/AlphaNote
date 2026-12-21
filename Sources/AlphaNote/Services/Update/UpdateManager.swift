@@ -113,27 +113,65 @@ final class UpdateManager: ObservableObject {
 
     private func openReleasePage(for url: URL, reason: String) {
         let page = UpdateSource.releasePage(for: url)
-        NSWorkspace.shared.open(page)
+        actions.openPage(page)
         phase = .manualInstall(page, reason: reason)
     }
 
-    private init() {
+    /// Ce que le gestionnaire fait hors de l'app : réseau, navigateur, script
+    /// d'installation, sortie. Les tests les remplacent ; `.live` est l'usage réel.
+    struct Actions {
+        var fetch: (URLRequest) async throws -> (Data, URLResponse)
+        var openPage: (URL) -> Void
+        /// Lance le script détaché qui remplacera l'app (nouvelle app vérifiée, exigence de signature).
+        var startHelper: (URL, String) throws -> Void
+        var terminate: @MainActor () -> Void
+
+        static let live = Actions(
+            fetch: { try await URLSession.shared.data(for: $0) },
+            openPage: { NSWorkspace.shared.open($0) },
+            startHelper: { try UpdateManager.launchHelper(replacingWith: $0, requirement: $1) },
+            // Jamais exit() : NSApp.terminate passe par applicationShouldTerminate
+            // (une note vocale en cours est terminée et ajoutée) puis par
+            // applicationWillTerminate (les frappes en attente sont écrites).
+            terminate: { NSApp.terminate(nil) }
+        )
+    }
+
+    private let defaults: UserDefaults
+    private let actions: Actions
+
+    init(defaults: UserDefaults = .standard, actions: Actions = .live) {
+        self.defaults = defaults
+        self.actions = actions
         refreshFeedConfiguration()
+        // Le champ Appcast des Réglages écrit dans les réglages : l'avertissement
+        // « aucun canal » apparaît dès qu'il est vidé et disparaît dès qu'une
+        // adresse est saisie (il ne se recalculait qu'au lancement et à la vérification).
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshFeedConfiguration() }
+        }
+    }
+
+    private var defaultsObserver: NSObjectProtocol?
+
+    deinit {
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
     }
 
     var currentVersion: String { AppVersion.current }
 
     private var appcastURLString: String {
-        (UserDefaults.standard.string(forKey: AISettingsKeys.updateAppcastURL) ?? "")
+        (defaults.string(forKey: AISettingsKeys.updateAppcastURL) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func refreshFeedConfiguration() {
-        if appcastURLString.isEmpty {
-            feedConfigurationError = "Aucun canal de mise à jour configuré. Renseignez une Appcast URL."
-        } else {
-            feedConfigurationError = nil
-        }
+        let error: String? = appcastURLString.isEmpty
+            ? "Aucun canal de mise à jour configuré. Renseignez une Appcast URL."
+            : nil
+        if feedConfigurationError != error { feedConfigurationError = error }
     }
 
     // MARK: Check
@@ -147,7 +185,21 @@ final class UpdateManager: ObservableObject {
         check(userInitiated: false)
     }
 
+    /// Une vérification, un téléchargement ou une installation est en cours.
+    var isBusy: Bool {
+        switch phase {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
+
     func check(userInitiated: Bool) {
+        // Ni la phase ni le téléchargement en cours ne sont écrasés : la
+        // fenêtre « Mises à jour » se montre, c'est tout.
+        guard !isBusy else {
+            if userInitiated { showingSheet = true }
+            return
+        }
         refreshFeedConfiguration()
         guard !appcastURLString.isEmpty, let url = URL(string: appcastURLString) else {
             if userInitiated {
@@ -164,7 +216,7 @@ final class UpdateManager: ObservableObject {
             do {
                 var request = URLRequest(url: url)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await actions.fetch(request)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     phase = .failed("Vérification impossible : le canal répond HTTP \(http.statusCode).")
                     return
@@ -200,6 +252,7 @@ final class UpdateManager: ObservableObject {
     /// et notarisé, est installé (UpdateSignature), s'il est plus récent que
     /// l'app en cours (UpdateVersionGate).
     func downloadAndInstall(_ info: UpdateInfo) {
+        guard !isBusy else { return }
         guard let url = URL(string: info.url), UpdateSource.isAllowedDownload(url) else {
             phase = .failed("Adresse de mise à jour refusée : AlphaNote ne s'installe que depuis les versions publiées sur github.com/cobaltfilms/AlphaNote.")
             return
@@ -210,23 +263,21 @@ final class UpdateManager: ObservableObject {
         }
         guard let identity = runningIdentity else { return }  // couvert par manualInstallReason
         phase = .downloading(0)
+        let expectedName = Bundle.main.bundleURL.lastPathComponent
+        let runningIdentifier = Bundle.main.bundleIdentifier
+        let runningVersion = currentVersion
 
         Task {
             do {
                 let zipURL = try await download(from: url)
                 phase = .installing
-                let unzipped = Result { try unzipApp(at: zipURL) }
-                try? FileManager.default.removeItem(at: zipURL)
-                let appURL = try unzipped.get()
-                do {
-                    try UpdateSignature.verify(bundleAt: appURL, expected: identity)
-                    // Signé par nous ne suffit pas : pas de retour à une version antérieure.
-                    try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: appURL),
-                                                runningVersion: currentVersion)
-                } catch {
-                    try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
-                    throw error
-                }
+                // ditto et le contrôle profond de la signature n'occupent pas
+                // l'acteur principal : la fenêtre et les notes restent vivantes.
+                let appURL = try await Task.detached(priority: .userInitiated) {
+                    try Self.verifiedUpdate(fromZip: zipURL, expectedName: expectedName,
+                                            runningIdentifier: runningIdentifier,
+                                            identity: identity, runningVersion: runningVersion)
+                }.value
                 // Dernier contrôle avant de quitter : si l'app ne peut plus être
                 // remplacée là où elle est, on ne quitte pas.
                 if let problem = UpdateInstallLocation.problem(bundlePath: Bundle.main.bundlePath) {
@@ -269,7 +320,28 @@ final class UpdateManager: ObservableObject {
         return dest
     }
 
-    private func unzipApp(at zipURL: URL) throws -> URL {
+    /// Décompresse le zip (supprimé ensuite), puis exige la signature attendue et
+    /// une version plus récente que celle en cours ; rien ne reste sur le
+    /// disque si l'un des contrôles échoue. Ni état ni acteur : appelé hors du
+    /// thread principal.
+    nonisolated static func verifiedUpdate(fromZip zipURL: URL, expectedName: String, runningIdentifier: String?,
+                                           identity: UpdateSigningIdentity, runningVersion: String) throws -> URL {
+        let unzipped = Result { try unzipApp(at: zipURL, expectedName: expectedName, runningIdentifier: runningIdentifier) }
+        try? FileManager.default.removeItem(at: zipURL)
+        let appURL = try unzipped.get()
+        do {
+            try UpdateSignature.verify(bundleAt: appURL, expected: identity)
+            // Signé par nous ne suffit pas : pas de retour à une version antérieure.
+            try UpdateVersionGate.check(bundleVersion: UpdateVersionGate.version(ofBundleAt: appURL),
+                                        runningVersion: runningVersion)
+        } catch {
+            try? FileManager.default.removeItem(at: appURL.deletingLastPathComponent())
+            throw error
+        }
+        return appURL
+    }
+
+    nonisolated static func unzipApp(at zipURL: URL, expectedName: String, runningIdentifier: String?) throws -> URL {
         let outDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AlphaNoteUpdate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -298,11 +370,10 @@ final class UpdateManager: ObservableObject {
                 bundleIdentifier: Bundle(url: $0)?.bundleIdentifier
             )
         }
-        let expectedName = Bundle.main.bundleURL.lastPathComponent
 
         switch UpdateBundleSelector.select(from: candidates,
                                            expectedName: expectedName,
-                                           runningIdentifier: Bundle.main.bundleIdentifier) {
+                                           runningIdentifier: runningIdentifier) {
         case .success(let index):
             return urls[index]
         case .failure(.noBundleFound):
@@ -335,11 +406,22 @@ final class UpdateManager: ObservableObject {
     case "$pid" in ''|*[!0-9]*) relaunch_installed "invalid pid" ;; esac
     echo "$(date): update helper started, waiting for PID $pid"
     waited=0
+    # L'app n'a pas quitté (fermeture annulée) et l'a dit : rien n'est remplacé ni tué.
+    give_up_if_cancelled() {
+        if [ -e "$new.cancel" ]; then
+            echo "$(date): the app did not quit; update abandoned"
+            rm -rf -- "$new" "$new.cancel"
+            rm -f -- "$0"
+            exit 0
+        fi
+    }
     while kill -0 "$pid" 2>/dev/null; do
+        give_up_if_cancelled
         sleep 0.5
         waited=$((waited + 1))
-        if [ "$waited" -ge 60 ]; then kill -9 "$pid" 2>/dev/null; sleep 1; break; fi
+        if [ "$waited" -ge 60 ]; then give_up_if_cancelled; kill -9 "$pid" 2>/dev/null; sleep 1; break; fi
     done
+    give_up_if_cancelled
     sleep 1
     old="$dest.old"
     rm -rf -- "$old"
@@ -358,8 +440,57 @@ final class UpdateManager: ObservableObject {
     rm -f -- "$0"
     """#
 
-    /// Remplace le bundle en cours par `newApp` (déjà vérifié) et relance.
-    private func relaunch(replacingWith newApp: URL, requirement: String) throws {
+    /// Remplace le bundle en cours par `newApp` (déjà vérifié) et relance : le
+    /// script d'installation attend la fin de ce processus (30 s au plus, puis
+    /// il le tue), l'app quitte par le chemin normal, sans bloquer l'acteur
+    /// principal, et sa dernière écriture se fait avant de partir.
+    ///
+    /// Si la fermeture n'a pas lieu (annulée, ou ignorée), l'app ne reste pas
+    /// en « Installation… » : après `terminationTimeout` sans
+    /// `willTerminateNotification`, la phase dit que rien n'a été installé, et
+    /// le script est prié d'abandonner (`cancelMarker`) au lieu de tuer l'app
+    /// au bout de 30 s (kill -9 passerait outre applicationWillTerminate).
+    func relaunch(replacingWith newApp: URL, requirement: String) throws {
+        try actions.startHelper(newApp, requirement)
+        watchForAQuitThatDoesNotHappen(newApp: newApp)
+        actions.terminate()
+    }
+
+    /// Délai après lequel une fermeture qui n'a pas eu lieu est constatée
+    /// (bien moins que les 30 s du script ; la fin d'une note vocale en prend 5 au plus).
+    var terminationTimeout: TimeInterval = 10
+
+    private final class QuitSeen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen = false
+        func mark() { lock.withLock { seen = true } }
+        var value: Bool { lock.withLock { seen } }
+    }
+
+    private func watchForAQuitThatDoesNotHappen(newApp: URL) {
+        let quitting = QuitSeen()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { _ in quitting.mark() }
+        let timeout = terminationTimeout
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+            NotificationCenter.default.removeObserver(observer)
+            guard !quitting.value, let self, self.phase == .installing else { return }
+            FileManager.default.createFile(atPath: Self.cancelMarker(for: newApp).path, contents: nil)
+            self.phase = .failed(Self.quitDidNotHappenMessage)
+        }
+    }
+
+    static let quitDidNotHappenMessage = "La mise à jour n'a pas été installée : AlphaNote n'a pas quitté (fermeture annulée). Rien n'a changé ; relancez la mise à jour quand vous voulez."
+
+    /// Marque déposée à côté de la mise à jour préparée : le script d'installation abandonne.
+    nonisolated static func cancelMarker(for newApp: URL) -> URL {
+        URL(fileURLWithPath: newApp.path + ".cancel")
+    }
+
+    /// Prépare le journal et le script d'installation, puis les lance détachés.
+    nonisolated static func launchHelper(replacingWith newApp: URL, requirement: String) throws {
         let dest = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
         // Dossier temporaire de l'utilisateur ($TMPDIR, 0700), noms aléatoires.
@@ -369,7 +500,7 @@ final class UpdateManager: ObservableObject {
         let scriptURL = temporary.appendingPathComponent("alphanote-update-\(token).sh")
 
         guard FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]),
-              FileManager.default.createFile(atPath: scriptURL.path, contents: Data(Self.helperScript.utf8),
+              FileManager.default.createFile(atPath: scriptURL.path, contents: Data(helperScript.utf8),
                                              attributes: [.posixPermissions: 0o700]) else {
             throw UpdateError.message("Impossible de préparer l'installation.")
         }
@@ -382,9 +513,6 @@ final class UpdateManager: ObservableObject {
             scriptURL.path, String(pid), dest.path, newApp.path, log.path, requirement, "/usr/bin/open"
         ]
         try launcher.run()
-
-        Thread.sleep(forTimeInterval: 0.5)
-        exit(0)
     }
 
     enum UpdateError: LocalizedError {

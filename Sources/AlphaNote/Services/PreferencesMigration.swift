@@ -38,8 +38,14 @@ enum PreferencesMigration {
         "be.cobaltfilms.alphanote"
     ]
 
-    static func migrateLegacyDefaultsIfNeeded() {
-        let defaults = UserDefaults.standard
+    /// `defaults`, `currentDomain` et `legacyDomains` ne changent que pour les
+    /// tests (domaines temporaires, jamais ceux de l'app).
+    static func migrateLegacyDefaultsIfNeeded(
+        defaults: UserDefaults = .standard,
+        // Sans paquet (`swift run`), le domaine de l'app porte le nom du programme.
+        currentDomain: String = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+        legacyDomains: [String] = legacyDomainCandidates
+    ) {
         if defaults.bool(forKey: migrationFlagKey) {
             return
         }
@@ -47,32 +53,26 @@ enum PreferencesMigration {
             defaults.set(true, forKey: migrationFlagKey)
         }
 
-        guard let source = bestLegacyDomain(defaults) else {
+        guard let source = bestLegacyDomain(defaults, currentDomain: currentDomain, candidates: legacyDomains) else {
             return
         }
-        let currentScore = currentPreferencesScore(defaults)
+        // Ce qui est vraiment enregistré dans le domaine de l'app : les valeurs
+        // par défaut (`register(defaults:)`, fait avant) ne sont pas des
+        // réglages, et `object(forKey:)` les rend aussi.
+        let stored = defaults.persistentDomain(forName: currentDomain) ?? [:]
+        let currentScore = trackedKeys.filter { stored[$0] != nil }.count
         guard source.score > currentScore else { return }
 
-        for (key, value) in source.values {
-            if defaults.object(forKey: key) == nil {
-                defaults.set(value, forKey: key)
-            }
+        for (key, value) in source.values where stored[key] == nil {
+            defaults.set(value, forKey: key)
         }
     }
 
-    private static func currentPreferencesScore(_ defaults: UserDefaults) -> Int {
-        trackedKeys.reduce(into: 0) { partial, key in
-            if defaults.object(forKey: key) != nil {
-                partial += 1
-            }
-        }
-    }
-
-    private static func bestLegacyDomain(_ defaults: UserDefaults) -> (name: String, values: [String: Any], score: Int)? {
-        let currentDomain = Bundle.main.bundleIdentifier ?? ""
+    private static func bestLegacyDomain(_ defaults: UserDefaults, currentDomain: String,
+                                         candidates: [String]) -> (name: String, values: [String: Any], score: Int)? {
         var best: (name: String, values: [String: Any], score: Int)?
 
-        for domain in legacyDomainCandidates where domain != currentDomain {
+        for domain in candidates where domain != currentDomain {
             guard let values = defaults.persistentDomain(forName: domain), !values.isEmpty else {
                 continue
             }

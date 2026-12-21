@@ -55,9 +55,14 @@ enum AlarmSound: String, CaseIterable, Identifiable {
 }
 
 /// Joue une sonnerie en boucle (minuteur) ou une fois (essai dans Réglages).
+/// Sur iOS, la session audio est rendue à l'arrêt ou à la fin de la sonnerie
+/// (la musique des autres apps reprend), et une sonnerie pendant une note
+/// vocale ne change pas la session de l'enregistrement (`AudioUse`).
 @MainActor
-final class AlarmPlayer {
+final class AlarmPlayer: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
+    /// Rendu à l'arrêt, ou à la disparition du lecteur (`AudioHold`).
+    private var audioHold: AudioHold?
     #if os(macOS)
     private var systemSound: NSSound?
 
@@ -70,13 +75,13 @@ final class AlarmPlayer {
         stop()
         #if os(iOS)
         // Catégorie lecture : la sonnerie passe même avec le bouton silence.
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        audioHold = AudioHold(.playback)
         // Pas de son système en boucle sur iOS : on retombe sur « Minuterie ».
         let sound = sound.url == nil ? .minuterie : sound
         #endif
         if let url = sound.url, let player = try? AVAudioPlayer(contentsOf: url) {
             player.numberOfLoops = loop ? -1 : 0
+            player.delegate = self
             player.prepareToPlay()
             player.play()
             self.player = player
@@ -99,5 +104,13 @@ final class AlarmPlayer {
         systemSound?.stop()
         systemSound = nil
         #endif
+        audioHold?.release()
+        audioHold = nil
+    }
+
+    /// Sonnerie jouée une fois (essai) : finie, elle rend la session.
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finished = ObjectIdentifier(player)
+        Task { @MainActor in if self.player.map({ ObjectIdentifier($0) }) == finished { self.stop() } }
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 /// Gère les versions stables ("1.2.3") et les pré-releases ("1.2.3b1",
 /// "1.2.3-beta2"). Une release stable est toujours plus récente qu'une
 /// pré-release de la même base ; deux pré-releases se comparent par leur
-/// suffixe. Logique pure, testable sans réseau.
+/// suffixe, ses nombres étant comparés comme des nombres. Logique pure, testable sans réseau.
 enum VersionComparator {
     struct Parsed: Equatable {
         let base: [Int]
@@ -52,7 +52,9 @@ enum VersionComparator {
         case (nil, .some): return true      // stable > pré-release
         case (.some, nil): return false     // pré-release < stable
         case (nil, nil): return false       // identique
-        case let (x?, y?): return x > y     // pré-releases par suffixe
+        // Pré-releases par suffixe : le texte à l'ordre alphabétique, les
+        // nombres comme des nombres (« b10 » après « b9 »).
+        case let (x?, y?): return x.compare(y, options: .numeric) == .orderedDescending
         }
     }
 }

@@ -7,13 +7,53 @@ import SwiftUI
 /// (JEV ou mots-clés) — c'est ce que l'écran affiche.
 @MainActor
 final class AIStore {
+    /// Ce qu'une demande ⌘K a donné.
+    enum RouteResult: Equatable {
+        /// Une note a été écrite (ou créée).
+        case applied
+        /// Rien n'est écrit : le message dit pourquoi, la demande peut rester dans le champ.
+        case unchanged
+        /// Demande annulée (Échap, ✕) ou remplacée par une autre : rien n'est écrit.
+        case cancelled
+    }
+
+    /// Ce que l'application d'un mode a fait : le détail affiché, et si une note a changé.
+    struct Outcome: Equatable {
+        let detail: String
+        let wroteNote: Bool
+
+        static func wrote(_ detail: String) -> Outcome { Outcome(detail: detail, wroteNote: true) }
+        static func unchanged(_ detail: String) -> Outcome { Outcome(detail: detail, wroteNote: false) }
+    }
+
+    /// Arrêt avant d'écrire : demande annulée (`outcome == nil`) ou note devenue inaccessible.
+    private struct Stop: Error {
+        let outcome: Outcome?
+    }
+
     private unowned let noteStore: NoteStore
     private let routing = ModeRoutingFeature()
     private let mathEvaluator = MathEvaluator()
-    private let converter = Converter()
+    private let converter: Converter
+    private let formulas: FormulaDraftFeature
+    /// Transport vers JEV : le vrai réseau, remplacé dans les tests (jamais de serveur réel).
+    private let transport: JEVTransport
+    private let now: () -> Date
+    /// Numéro de la dernière demande : une demande annulée ou remplacée n'écrit plus rien.
+    private var generation = 0
 
-    init(noteStore: NoteStore) {
+    init(
+        noteStore: NoteStore,
+        converter: Converter = Converter(),
+        formulas: FormulaDraftFeature = FormulaDraftFeature(),
+        transport: JEVTransport = URLSessionJEVTransport(),
+        now: @escaping () -> Date = Date.init
+    ) {
         self.noteStore = noteStore
+        self.converter = converter
+        self.formulas = formulas
+        self.transport = transport
+        self.now = now
     }
 
     private var notes: [Note] {
@@ -32,89 +72,172 @@ final class AIStore {
 
     // MARK: - Routage de mode
 
-    func routeQuestion(_ question: String) async {
+    @discardableResult
+    func routeQuestion(_ question: String) async -> RouteResult {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard let note = currentNote else {
+        guard !trimmed.isEmpty else { return .unchanged }
+        guard let note = currentNote, let noteID = note.id else {
             noteStore.aiStatusMessage = "Aucune note courante sélectionnée."
-            return
+            return .unchanged
         }
         // Une note sécurisée ne sort jamais de l'appareil, même la demande.
         guard !note.isVault else {
             noteStore.aiStatusMessage = "Note sécurisée : la barre de commande et l'IA n'y ont pas accès."
-            return
+            return .unchanged
         }
 
+        generation += 1
+        let request = generation
         noteStore.isAIProcessing = true
-        defer { noteStore.isAIProcessing = false }
+        defer { if request == generation { noteStore.isAIProcessing = false } }
 
-        let decision = await routing.route(question: trimmed, noteKeyword: note.keyword)
+        // Configuration lue une seule fois pour toute la demande (classement
+        // puis formule) : le secret vient du trousseau, une invite au plus.
+        // Un refus n'est pas gardé : la demande suivante relit.
+        let server = Self.currentServer()
+        let decision = await routing.route(question: trimmed, noteKeyword: note.keyword,
+                                           config: server, transport: transport)
+        guard isCurrent(request) else { return .cancelled }
         noteStore.lastRoute = decision
-        noteStore.aiStatusMessage = await apply(decision: decision, question: trimmed, to: note)
+        guard let outcome = await apply(decision: decision, question: trimmed, noteID: noteID, request: request,
+                                        server: server) else {
+            return .cancelled
+        }
+        noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
+        return outcome.wroteNote ? .applied : .unchanged
     }
 
-    private func apply(decision: ModeDecision, question: String, to note: Note) async -> String {
-        let via = "Mode \(decision.mode.label) via \(decision.source.label)"
-        let detail: String
-        switch decision.mode {
-        case .math:
-            detail = await applyMath(question: question, to: note)
-        case .list:
-            detail = await applyList(question: question, to: note)
-        case .timer:
-            detail = applyTimer(question: question)
-        case .code:
-            detail = applyCode(to: note)
-        case .plain, .vault:
-            detail = "Aucun mode appliqué."
-        }
+    /// Échap ou ✕ pendant l'attente : la demande en cours n'écrira rien,
+    /// même si sa réponse arrive plus tard.
+    func cancelPendingRoute() {
+        generation += 1
+        noteStore.isAIProcessing = false
+    }
 
-        var message = "\(via) — \(detail)"
-        if decision.source == .motsCles, let echec = decision.echec {
+    /// « Mode X via source — détail », et la raison de l'échec du serveur
+    /// quelle que soit la source qui a répondu à sa place.
+    nonisolated static func message(for decision: ModeDecision, detail: String) -> String {
+        var message = "Mode \(decision.mode.label) via \(decision.source.label) — \(detail)"
+        if let echec = decision.echec {
             message += " (JEV : \(echec))"
         }
         return message
     }
 
+    /// Fin de la dictée dans la barre : envoyer ce qui a été dit, sauf si la
+    /// dictée a été abandonnée (✕, Échap) ou qu'une demande est déjà en cours.
+    nonisolated static func shouldSubmitDictation(isListening: Bool, draft: String, isRouting: Bool, cancelled: Bool) -> Bool {
+        !isListening && !cancelled && !isRouting && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func isCurrent(_ request: Int) -> Bool {
+        request == generation && !Task.isCancelled
+    }
+
+    /// La note telle qu'elle est au moment d'écrire, relue par son id : le
+    /// texte tapé pendant l'attente est gardé, et une demande faite depuis une
+    /// note n'écrit jamais dans celle qu'on a ouverte depuis.
+    private func liveNote(_ id: Int64, request: Int) throws -> Note {
+        guard isCurrent(request) else { throw Stop(outcome: nil) }
+        noteStore.flushPendingSaves()
+        guard let note = (notes + archivedNotes).first(where: { $0.id == id }) else {
+            throw Stop(outcome: .unchanged("La note a été supprimée pendant la demande : rien n'est écrit."))
+        }
+        guard !note.isVault else {
+            throw Stop(outcome: .unchanged("La note est passée au coffre pendant la demande : rien n'est écrit."))
+        }
+        return note
+    }
+
+    /// Serveur JEV de la demande : nil si l'IA est coupée ou sans adresse.
+    nonisolated static func currentServer() -> JEVConfig? {
+        AIFeatureGate.isEnabled ? JEVClient.config() : nil
+    }
+
+    /// Nil : demande annulée, rien n'est écrit. `server` : la configuration
+    /// déjà lue pour cette demande (sinon elle est lue ici).
+    func apply(decision: ModeDecision, question: String, noteID: Int64, request: Int,
+               server: JEVConfig? = AIStore.currentServer()) async -> Outcome? {
+        do {
+            switch decision.mode {
+            case .math:
+                return try await applyMath(question: question, noteID: noteID, request: request, server: server)
+            case .list:
+                return try await applyList(question: question, noteID: noteID, request: request)
+            case .timer:
+                if let reminder = ReminderRequest.parse(question, now: now()) {
+                    return try applyReminder(reminder, noteID: noteID, request: request)
+                }
+                return try applyTimer(question: question, noteID: noteID, request: request)
+            case .code:
+                return try applyCode(question: question, noteID: noteID, request: request)
+            case .plain, .vault:
+                // « rappelle-moi … demain à 9h » classé texte : un rappel daté
+                // explicite reste un rappel, lu par le code local.
+                if let reminder = ReminderRequest.parse(question, now: now(), requireMarker: true) {
+                    return try applyReminder(reminder, noteID: noteID, request: request)
+                }
+                return .unchanged("Aucun mode appliqué : note inchangée. AlphaNote sait calculer, faire une liste, un minuteur, un rappel daté ou passer la note en code.")
+            }
+        } catch let stop as Stop {
+            return stop.outcome
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Calcul
+
     /// Ordre : expression déjà écrite → conversion → formule rédigée par
     /// l'IA (seule exception au contrat JEV) → dernier recours déterministe.
-    private func applyMath(question: String, to note: Note) async -> String {
+    private func applyMath(question: String, noteID: Int64, request: Int, server: JEVConfig?) async throws -> Outcome {
         if let expression = strictExpression(from: question) {
-            writeMathBlock("\(expression) =", to: note)
-            return "Expression notée, résultat calculé par la note."
+            return try writeMathBlock("\(expression) =", noteID: noteID, request: request,
+                                      done: "Expression notée, résultat calculé par la note.")
         }
 
         if converter.convert(question) != nil {
-            let expression = conversionExpressionCandidate(from: question)
-            writeMathBlock(expression, to: note)
-            return "Conversion notée."
+            return try writeMathBlock(Self.conversionExpressionCandidate(from: question), noteID: noteID, request: request,
+                                      done: "Conversion notée.")
+        }
+
+        // Devise sans taux en cache : la note affiche le résultat dès que les
+        // taux arrivent. Aucune IA ne connaît un taux du jour.
+        if Self.looksLikeCurrencyConversion(question) {
+            let line = question.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "= "))
+            return try writeMathBlock("\(line) =", noteID: noteID, request: request,
+                                      done: "Conversion notée — le résultat s'affiche dès que les taux sont chargés.")
         }
 
         var draftFailure: String?
-        if FormulaDraftFeature.isEnabled, FormulaDraftFeature.hasDrafter {
-            switch await FormulaDraftFeature().draft(question: question) {
+        if FormulaDraftFeature.isEnabled, formulas.hasDrafter(server: server) {
+            switch await formulas.draft(question: question, server: server, engine: FormulaDraftFeature.preferredEngine,
+                                        transport: transport) {
             case let .ok(draft):
                 let origin = draft.model.map { "IA (\($0))" } ?? "IA"
                 let header = "// \(String(question.prefix(80))) — formule proposée par l'\(origin), à vérifier"
-                writeMathBlock(([header] + draft.lines).joined(separator: "\n"), to: note)
-                return "Formule rédigée par l'\(origin) et calculée par la note — vérifie-la."
+                return try writeMathBlock(([header] + draft.lines).joined(separator: "\n"), noteID: noteID, request: request,
+                                          done: "Formule rédigée par l'\(origin) et calculée par la note — vérifie-la.")
             case let .erreur(message):
+                guard isCurrent(request) else { throw Stop(outcome: nil) }
                 draftFailure = message
             }
         }
 
         if let expression = numericFragment(from: question) {
-            writeMathBlock("\(expression) =", to: note)
-            return "Expression notée, résultat calculé par la note." + (draftFailure.map { " (\($0))" } ?? "")
+            return try writeMathBlock("\(expression) =", noteID: noteID, request: request,
+                                      done: "Expression notée, résultat calculé par la note." + (draftFailure.map { " (\($0))" } ?? ""))
         }
 
-        return "Aucune expression évaluable trouvée — note inchangée." + (draftFailure.map { " (\($0))" } ?? "")
+        // L'échec de la rédaction (donnée manquante, formule rejetée…) est la raison utile.
+        return .unchanged(draftFailure.map { "\($0) Note inchangée." } ?? "Aucune expression évaluable trouvée — note inchangée.")
     }
 
-    private func writeMathBlock(_ block: String, to note: Note) {
-        var updated = note
+    private func writeMathBlock(_ block: String, noteID: Int64, request: Int, done: String) throws -> Outcome {
         let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return .unchanged("Rien à calculer — note inchangée.") }
+        var updated = try liveNote(noteID, request: request)
 
         if updated.keyword == "math" {
             updated.content += "\n\(trimmed)"
@@ -123,74 +246,120 @@ final class AIStore {
         } else {
             updated.content = "math: Calcul\n\(trimmed)\n\n\(updated.content)"
         }
+        // Écriture faite ici : les résultats sont calculés tout de suite.
+        // L'éditeur montre ensuite la note telle quelle, comme une version reçue.
+        updated.content = MathInlineApplier.withResults(updated.content, evaluator: MathDocumentEvaluator(converter: converter))
         updated.detectKeyword()
         noteStore.updateNote(updated)
+        return .wrote(done)
     }
 
-    private func applyList(question: String, to note: Note) async -> String {
+    // MARK: - Listes
+
+    /// Ce qu'une demande de liste fait à la note. Jamais d'écrasement : une
+    /// note de texte garde son texte, les éléments vont dans une nouvelle note.
+    enum ListEdit: Equatable {
+        /// Nouveau texte de la note : liste complétée, ou note vide devenue liste.
+        case update(String)
+        /// La note n'est pas une liste : la liste va dans une nouvelle note.
+        case newNote(String)
+        /// La note entière passe en liste, chaque ligne gardée (comme « Mode › Liste »).
+        case convert
+        /// Rien à écrire, et pourquoi.
+        case nothing(String)
+    }
+
+    nonisolated static func listEdit(question: String, content: String, keyword: String) -> ListEdit {
+        let isList = keyword == "list"
+        let isEmpty = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isListConversionRequest(question) {
+            if isList { return .nothing("La note est déjà une liste.") }
+            return isEmpty ? .update("list") : .convert
+        }
+        let items = listItems(from: question)
+        guard !items.isEmpty else {
+            return .nothing("Aucun élément reconnu dans la demande — note inchangée. Exemple : « courses : pain, lait ».")
+        }
+        let body = items.map { "* \($0)" }.joined(separator: "\n")
+        if isList {
+            return .update(ListModeFormatter.normalizeForListMode(content: listWithHeader(content) + "\n" + body, forceListHeader: true))
+        }
+        let list = ListModeFormatter.normalizeForListMode(content: "list: \(listTitle(from: question))\n\(body)", forceListHeader: true)
+        return isEmpty ? .update(list) : .newNote(list)
+    }
+
+    /// Recette lue sur une page : ajoutée sous son titre à une liste en
+    /// cours, écrite dans une note vide, sinon dans une nouvelle note.
+    nonisolated static func recipeEdit(title: String, ingredients: [String], url: URL, content: String, keyword: String) -> ListEdit {
+        let body = ingredients.map { "* \($0)" }.joined(separator: "\n")
+        // Source en fin de liste : l'aperçu de la note montre les ingrédients.
+        let source = "// \(url.absoluteString)"
+        if keyword == "list", !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .update(ListModeFormatter.normalizeForListMode(
+                content: "\(listWithHeader(content))\n# \(title)\n\(body)\n\(source)", forceListHeader: true))
+        }
+        let block = ListModeFormatter.normalizeForListMode(content: "list: \(title)\n\(body)\n\(source)", forceListHeader: true)
+        return content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .update(block) : .newNote(block)
+    }
+
+    private func applyList(question: String, noteID: Int64, request: Int) async throws -> Outcome {
         if let url = URLDetector.extractURLs(from: question).first {
-            return await applyRecipe(url: url, to: note)
+            return try await applyRecipe(url: url, noteID: noteID, request: request)
         }
-
-        let items = Self.listItems(from: question)
-        var updated = note
-
-        if !items.isEmpty {
-            let body = items.map { "* \($0)" }.joined(separator: "\n")
-            if updated.keyword == "list", !Self.existingListBody(note).isEmpty {
-                updated.content = Self.ensureListHeader(note) + "\n" + body
-            } else {
-                updated.content = "list: \(Self.listTitle(from: question))\n\(body)"
-            }
-            updated.content = ListModeFormatter.normalizeForListMode(content: updated.content, forceListHeader: true)
-            updated.detectKeyword()
-            noteStore.updateNote(updated)
-            return "Liste écrite dans la note."
-        }
-
-        if updated.keyword == "list" {
-            return "La note est déjà en liste."
-        }
-
-        let normalized = ListModeFormatter.normalizeForListMode(content: updated.content, forceListHeader: true)
-        guard normalized != updated.content else {
-            return "Rien à mettre en liste — note inchangée."
-        }
-        updated.content = normalized
-        updated.detectKeyword()
-        noteStore.updateNote(updated)
-        return "Note convertie en liste."
+        let note = try liveNote(noteID, request: request)
+        let wasEmpty = note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return write(Self.listEdit(question: question, content: note.content, keyword: note.keyword), to: note,
+                     updated: wasEmpty ? "Liste écrite dans la note." : "Éléments ajoutés à la liste.",
+                     created: "Liste écrite dans une nouvelle note — la note ouverte reste intacte.")
     }
 
     /// Ingrédients lus dans les données structurées de la page (schema.org),
     /// sans IA. Une page sans recette structurée laisse la note intacte.
-    private func applyRecipe(url: URL, to note: Note) async -> String {
+    private func applyRecipe(url original: URL, noteID: Int64, request: Int) async throws -> Outcome {
+        let url = URLDetector.fetchable(original)
         let host = url.host?.replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression) ?? url.absoluteString
-        switch await RecipeIngredientExtractor.fetch(url) {
+        let fetched = await RecipeIngredientExtractor.fetch(url)
+        let note = try liveNote(noteID, request: request)
+        switch fetched {
         case let .success(recipe):
-            let body = recipe.ingredients.map { "* \($0)" }.joined(separator: "\n")
-            var updated = note
-            let title = recipe.title ?? "Recette"
-            // Source en fin de liste : l'aperçu de la note montre les ingrédients.
-            let block = "list: \(title)\n\(body)\n// \(url.absoluteString)"
-            if updated.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || updated.keyword == "list" {
-                updated.content = block
-            } else {
-                updated.content = "\(block)\n\n\(updated.content)"
-            }
-            updated.content = ListModeFormatter.normalizeForListMode(content: updated.content, forceListHeader: true)
-            updated.detectKeyword()
-            noteStore.updateNote(updated)
-            return "\(recipe.ingredients.count) ingrédient(s) lus sur \(host)."
+            let read = "\(recipe.ingredients.count) ingrédient(s) lus sur \(host)"
+            let edit = Self.recipeEdit(title: recipe.title ?? "Recette", ingredients: recipe.ingredients, url: url,
+                                       content: note.content, keyword: note.keyword)
+            return write(edit, to: note, updated: "\(read).", created: "\(read), dans une nouvelle note.")
         case let .failure(failure):
-            return "Recette illisible sur \(host) : \(failure.message) — note inchangée."
+            return .unchanged("Recette illisible sur \(host) : \(failure.message) — note inchangée.")
         }
     }
 
-    private func applyTimer(question: String) -> String {
-        guard let (timerType, totalSeconds) = KeywordIntentRouter.parseTimerRequest(question) else {
-            return "Durée non reconnue — note inchangée."
+    private func write(_ edit: ListEdit, to note: Note, updated: String, created: String) -> Outcome {
+        switch edit {
+        case let .update(content):
+            var changed = note
+            changed.content = content
+            changed.detectKeyword()
+            noteStore.updateNote(changed)
+            return .wrote(updated)
+        case let .newNote(content):
+            guard noteStore.createNote(keyword: "list", content: content) else {
+                return .unchanged("Création de la note impossible — rien n'est écrit.")
+            }
+            return .wrote(created)
+        case .convert:
+            noteStore.setMode(.list, for: note)
+            return .wrote("Note convertie en liste, chaque ligne gardée.")
+        case let .nothing(reason):
+            return .unchanged(reason)
         }
+    }
+
+    // MARK: - Minuteur et rappels
+
+    private func applyTimer(question: String, noteID: Int64, request: Int) throws -> Outcome {
+        guard let (timerType, totalSeconds) = KeywordIntentRouter.parseTimerRequest(question) else {
+            return .unchanged(KeywordIntentRouter.unreadableTimerMessage(question))
+        }
+        // Une alarme sans heure dans la demande est créée à 7h sans être armée.
+        let arms = timerType == .alarm && KeywordIntentRouter.armsAlarm(question)
 
         let content: String
         let label: String
@@ -199,7 +368,7 @@ final class AIStore {
             let min = totalSeconds / 60
             let sec = totalSeconds % 60
             content = "timer\ncountdown \(min):\(String(format: "%02d", sec))"
-            label = sec == 0 ? "Minuteur \(min) min" : "Minuteur \(min) min \(sec) sec"
+            label = sec == 0 ? "Minuteur \(min) min" : min == 0 ? "Minuteur \(sec) sec" : "Minuteur \(min) min \(sec) sec"
         case .stopwatch:
             content = "timer\nstopwatch"
             label = "Chronomètre"
@@ -211,75 +380,170 @@ final class AIStore {
 
         // Note vide (ouverte pour la demande) : elle devient le minuteur, au
         // lieu d'en créer une autre et de laisser une note vide derrière.
-        if let current = currentNote, current.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var updated = current
+        let note = try liveNote(noteID, request: request)
+        if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var updated = note
             updated.content = content
             noteStore.updateNote(updated)
-            armIfAlarm(timerType, totalSeconds, noteUUID: updated.uuid)
-            return timerConfirmation(timerType, label: label)
+            if arms { armAlarm(totalSeconds, noteUUID: updated.uuid) }
+            return .wrote(timerConfirmation(timerType, label: label, armed: arms))
         }
         guard noteStore.createNote(keyword: "timer", content: content) else {
-            return "Création impossible."
+            return .unchanged("Création impossible.")
         }
-        if let created = currentNote { armIfAlarm(timerType, totalSeconds, noteUUID: created.uuid) }
-        return timerConfirmation(timerType, label: label)
+        if arms, let created = currentNote { armAlarm(totalSeconds, noteUUID: created.uuid) }
+        return .wrote(timerConfirmation(timerType, label: label, armed: arms))
+    }
+
+    /// Rappel daté : une ligne de rappel ordinaire (`Reminders`), sous le
+    /// texte de la tâche, programmée comme celles de « Rappel… ». Une note
+    /// vide le reçoit ; sinon il va dans une nouvelle note.
+    private func applyReminder(_ reminder: ReminderRequest, noteID: Int64, request: Int) throws -> Outcome {
+        switch reminder {
+        case let .unreadable(reason):
+            return .unchanged("\(reason) Rien n'est programmé.")
+        case let .reminder(at, text):
+            let content = "\(text.isEmpty ? "Rappel" : text)\n\(Reminders.line(at: at, kinds: ReminderRequest.defaultKinds))"
+            let note = try liveNote(noteID, request: request)
+            if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                var updated = note
+                updated.content = content
+                noteStore.updateNote(updated) // programme aussi le rappel
+            } else {
+                guard noteStore.createNote(keyword: "", content: content) else {
+                    return .unchanged("Création de la note impossible — rien n'est programmé.")
+                }
+                if let created = currentNote { ReminderScheduler.shared.sync(note: created) }
+            }
+            let what = text.isEmpty ? "" : " : \(text)"
+            // Notifications refusées : le rappel est écrit, mais ne s'affichera pas.
+            let refused = ReminderScheduler.shared.notificationsAllowed == false
+                ? " Mais les notifications d'AlphaNote sont refusées : autorise-les dans les réglages du système, sinon il ne s'affichera pas."
+                : ""
+            return .wrote("Rappel programmé \(ReminderRequest.describe(at))\(what).\(refused)")
+        }
     }
 
     /// Une alarme demandée est armée tout de suite : on n'attend pas qu'on
     /// appuie sur « Armer » pour qu'elle sonne.
-    private func armIfAlarm(_ type: KeywordIntentRouter.TimerType, _ alarmTime: Int, noteUUID: String) {
-        guard type == .alarm else { return }
+    private func armAlarm(_ alarmTime: Int, noteUUID: String) {
         TimerRegistry.shared
             .session(for: noteUUID, defaultMode: .alarm, defaultSeconds: alarmTime)
             .arm(alarmTime: alarmTime)
     }
 
-    private func timerConfirmation(_ type: KeywordIntentRouter.TimerType, label: String) -> String {
-        type == .alarm ? "\(label) armée." : "\(label) créé."
+    private func timerConfirmation(_ type: KeywordIntentRouter.TimerType, label: String, armed: Bool) -> String {
+        guard type == .alarm else { return "\(label) créé." }
+        return armed ? "\(label) armée." : "\(label) créée, pas armée : la demande ne donne pas d'heure. Règle-la, puis Armer."
     }
 
-    private func applyCode(to note: Note) -> String {
-        var updated = note
+    // MARK: - Code
+
+    /// AlphaNote n'écrit pas de code : le mode code n'affiche que la note
+    /// elle-même comme du code, quand la demande en parle ou qu'elle est vide.
+    private func applyCode(question: String, noteID: Int64, request: Int) throws -> Outcome {
+        var updated = try liveNote(noteID, request: request)
         guard updated.keyword != "code" else {
-            return "La note est déjà en code."
+            return .unchanged("La note est déjà en code.")
         }
-        if updated.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            updated.content = "code"
-        } else {
-            updated.content = "code\n\(updated.content)"
+        let isEmpty = updated.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard isEmpty || Self.asksToShowNoteAsCode(question) else {
+            return .unchanged("AlphaNote n'écrit pas de code : note inchangée. Pour afficher cette note comme du code : « passe cette note en code ».")
         }
+        updated.content = isEmpty ? "code" : "code\n\(updated.content)"
         updated.detectKeyword()
         noteStore.updateNote(updated)
-        return "Note convertie en code."
+        return .wrote(isEmpty ? "Note passée en code — AlphaNote n'écrit pas le code lui-même." : "Note convertie en code.")
+    }
+
+    nonisolated static func asksToShowNoteAsCode(_ question: String) -> Bool {
+        refersToNote(question) || folded(question).range(of: #"(?<![\p{L}])(?:en|mode)\s+code(?![\p{L}])"#, options: .regularExpression) != nil
     }
 
     // MARK: - Recherche sémantique
 
-    func semanticSearch(query: String) async {
+    /// `includeArchived` : vrai seulement là où les archives sont affichées
+    /// avec les résultats (iOS) ; ailleurs, une note archivée prendrait une
+    /// place parmi les résultats sans jamais être montrée.
+    func semanticSearch(query: String, includeArchived: Bool) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             noteStore.semanticSearchResults = []
             return
         }
-        let allNotes = notes + archivedNotes
-        noteStore.semanticSearchResults = await SemanticSearchFeature().search(query: trimmed, notes: allNotes, topK: 6)
+        let candidates = includeArchived ? notes + archivedNotes : notes
+        noteStore.semanticSearchResults = await SemanticSearchFeature().search(query: trimmed, notes: candidates, topK: 6)
     }
 
     // MARK: - Helpers déterministes
 
+    /// Minuscules, sans accents, apostrophe droite.
+    nonisolated static func folded(_ text: String) -> String {
+        text.replacingOccurrences(of: "’", with: "'")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "fr_FR"))
+            .lowercased()
+    }
+
+    /// La demande parle de la note elle-même : « cette note », « ce texte », « ça ».
+    nonisolated static func refersToNote(_ question: String) -> Bool {
+        folded(question).range(
+            of: #"(?<![\p{L}])(?:(?:cette|cet|ce|la|ma|mon|le)\s+(?:note|texte|contenu)|ca|cela|ceci)(?![\p{L}])"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    /// « transforme cette note en liste », « mets ça en liste », « en liste » :
+    /// la note entière, pas des éléments à ajouter.
+    nonisolated static func isListConversionRequest(_ question: String) -> Bool {
+        let text = folded(question).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.range(of: #"(?<![\p{L}])(?:liste|checklist|check-list|todo|to-do)(?![\p{L}])"#, options: .regularExpression) != nil,
+              !text.contains(":"), !text.contains(",") else { return false }
+        if refersToNote(text) { return true }
+        return text.range(
+            of: #"^(?:(?:passe|passer|mets|met|mettre|transforme|transformer|convertis|convertir|change|changer|bascule|formate)\s+)?(?:en\s+|mode\s+|sous\s+forme\s+de\s+)?(?:une\s+)?(?:liste|checklist|check-list|todo|to-do)(?:\s+(?:stp|svp|a\s+puces))?[\s.!]*$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
+    nonisolated private static let leadVerb = #"^\s*(?:fais|fait|faire|cr[ée]e|cr[ée]er|cree|creer|donne|g[ée]n[èe]re|genere|ajoute|ajouter|rajoute|mets|met|mettre|note|noter|[ée]cris|ecris|[ée]crire|pr[ée]pare|prepare|pr[ée]parer|ach[èe]te|achete|acheter)(?:[- ]?moi)?\s+"#
+    nonisolated private static let leadList = #"^\s*(?:(?:une?|la|ma|mes|les|des|nos|notre|cette)\s+)?(?:liste|checklist|check-list|todo|to-do|courses|t[âa]ches)(?:\s+(?:de|des|du|pour)\s+(?:courses|t[âa]ches|choses\s+[àa]\s+faire|ingr[ée]dients))?(?![\p{L}])"#
+    nonisolated private static let leadDestination = #"^\s*(?:à|a|dans|sur)\s+(?:ma|mes|la|le|les|notre|nos|une?)\s+(?:liste|checklist|todo|to-do|courses)(?![\p{L}])"#
+
+    /// Éléments d'une demande de liste. Après « : », « avec » ou
+    /// « contenant », la suite seulement ; sinon la phrase d'appel (verbe,
+    /// « -moi », « une liste de courses »…) est retirée en entier. S'il ne
+    /// reste rien d'énumérable (« une checklist pour le tournage »), aucun.
     nonisolated static func listItems(from text: String) -> [String] {
-        let raw = text
+        var raw = text.replacingOccurrences(of: "’", with: "'")
+        if let colon = raw.firstIndex(of: ":") {
+            raw = String(raw[raw.index(after: colon)...])
+        } else if let range = raw.range(of: #"(?i)(?<![\p{L}])(?:avec|contenant)(?![\p{L}])"#, options: .regularExpression) {
+            raw = String(raw[range.upperBound...])
+        } else {
+            raw = raw.replacingOccurrences(of: leadVerb, with: "", options: [.regularExpression, .caseInsensitive])
+            let withoutList = raw.replacingOccurrences(of: leadList, with: "", options: [.regularExpression, .caseInsensitive])
+            if withoutList != raw {
+                raw = withoutList.trimmingCharacters(in: .whitespacesAndNewlines)
+                let enumerates = raw.range(of: #"(?i)[,;|]|\s+et\s+"#, options: .regularExpression) != nil
+                let qualifier = #"(?i)^(?:(?:de|du|des|pour|à|a|sur)(?![\p{L}])|d')"#
+                if raw.range(of: qualifier, options: .regularExpression) != nil {
+                    // « liste de pain, lait » : des éléments ; « liste des tâches de demain » : un titre.
+                    guard enumerates else { return [] }
+                    raw = raw.replacingOccurrences(of: #"(?i)^(?:(?:de|du|des)(?![\p{L}])|d')\s*"#, with: "", options: .regularExpression)
+                }
+            }
+            raw = raw.replacingOccurrences(of: leadDestination, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+
+        let cleaned = raw
             // « … à mes courses », « … dans la liste » : la destination, pas un élément.
             .replacingOccurrences(of: #"(?i)\s+(à|a|dans|sur|pour)\s+(ma|mes|la|le|les|notre|nos|une?)\s+(liste|checklist|todo|to-do|courses)\b.*$"#,
                                   with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[;|]+"#, with: ",", options: .regularExpression)
             .replacingOccurrences(of: #"\s+et\s+"#, with: ", ", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"\b(fais|cree|crée|donne|genere|génère|ajoute)\b"#, with: "", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"\b(liste|checklist|todo|to-do|courses)\b"#, with: "", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: ":", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let parts = raw
+        let parts = cleaned
             .components(separatedBy: ",")
             .map {
                 $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -306,19 +570,42 @@ final class AIStore {
         return "Liste"
     }
 
-    nonisolated static func existingListBody(_ note: Note) -> String {
-        note.content.components(separatedBy: .newlines).dropFirst()
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// La note entière (en-tête compris) : les nouveaux éléments s'ajoutent à
     /// la suite, ils ne remplacent pas la liste existante.
     nonisolated static func ensureListHeader(_ note: Note) -> String {
-        let content = note.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        let first = content.components(separatedBy: .newlines).first ?? ""
-        return ListModeFormatter.isListHeader(first) ? content : "list\n\(content)"
+        listWithHeader(note.content)
     }
+
+    nonisolated static func listWithHeader(_ content: String) -> String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = trimmed.components(separatedBy: .newlines).first ?? ""
+        return ListModeFormatter.isListHeader(first) ? trimmed : "list\n\(trimmed)"
+    }
+
+    /// « 100 USD to EUR », « $100 en eur », « 50 € to usd » : une conversion de devises,
+    /// même sans taux en cache (comme Android, `Converter.looksLikeCurrencyConversion`).
+    /// Un mot de trois lettres qui n'est pas une devise (« abc ») n'en est pas une.
+    nonisolated static func looksLikeCurrencyConversion(_ question: String) -> Bool {
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = currencyQuestion.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
+        else { return false }
+        func group(_ index: Int) -> String {
+            let range = match.range(at: index)
+            return range.location == NSNotFound ? "" : (text as NSString).substring(with: range)
+        }
+        func isCurrency(_ token: String) -> Bool {
+            token.count == 1 || CurrencyRateService.knownCodes.contains(token.uppercased())
+        }
+        let target = group(3)
+        guard isCurrency(target) else { return false }
+        let leading = group(1), trailing = group(2)
+        return !leading.isEmpty || (!trailing.isEmpty && isCurrency(trailing))
+    }
+
+    nonisolated private static let currencyQuestion = try! NSRegularExpression(
+        pattern: #"^([$€£¥]?)\s*[-+]?[0-9]+(?:[.,][0-9]+)?\s*([A-Za-z]{3}|[$€£¥])?\s+(?:to|in|en)\s+([A-Za-z]{3}|[$€£¥])\s*=?$"#,
+        options: [.caseInsensitive]
+    )
 
     /// La demande, débarrassée des mots d'appel, est déjà une expression
     /// complète : aucun mot inconnu (l'évaluateur les ignorerait en silence,
@@ -331,7 +618,10 @@ final class AIStore {
         guard !stripped.isEmpty,
               stripped.rangeOfCharacter(from: .decimalDigits) != nil,
               mathEvaluator.evaluate(stripped) != nil else { return nil }
+        // « 3 x 12 » : x entre deux nombres est le signe de multiplication,
+        // comme pour l'évaluateur — ce n'est pas un mot.
         let words = stripped
+            .replacingOccurrences(of: Self.timesSign, with: " * ", options: .regularExpression)
             .components(separatedBy: CharacterSet.letters.union(.decimalDigits).union(CharacterSet(charactersIn: "_")).inverted)
             .filter { $0.first?.isLetter == true || $0.first == "_" }
         // « of » fait partie de la syntaxe de l'évaluateur (« 50% of 200 »).
@@ -339,19 +629,23 @@ final class AIStore {
         return stripped
     }
 
+    nonisolated private static let timesSign = #"(?<=[\d\)%])\s*[xX]\s*(?=[\d\(])"#
+
     /// Dernier recours sans IA : le premier fragment purement numérique qui
-    /// contient un opérateur (« 12*8 stp » → « 12*8 »).
+    /// contient un opérateur (« 12*8 stp » → « 12*8 », « 3 x 12 »).
     private func numericFragment(from question: String) -> String? {
-        guard let range = question.range(of: #"[0-9\(][0-9\(\)\+\-\*\/\^\.\,\s]*[0-9\)]"#, options: .regularExpression) else {
+        guard let range = question.range(of: #"[0-9\(][0-9\(\)\+\-\*\/\^\.\,\sxX×÷]*[0-9\)]"#, options: .regularExpression) else {
             return nil
         }
         let expression = String(question[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard expression.rangeOfCharacter(from: CharacterSet(charactersIn: "+-*/^")) != nil,
+        guard expression.rangeOfCharacter(from: CharacterSet(charactersIn: "+-*/^xX×÷")) != nil,
               mathEvaluator.evaluate(expression) != nil else { return nil }
         return expression
     }
 
-    private func conversionExpressionCandidate(from question: String) -> String {
+    /// Ligne écrite dans la note pour une conversion que le convertisseur a lue : la demande
+    /// débarrassée des mots d'appel, terminée par « = » (sans quoi aucun résultat ne s'affiche).
+    nonisolated static func conversionExpressionCandidate(from question: String) -> String {
         let pattern = #"[-+]?\d+(?:[.,]\d+)?\s*[a-zA-Z°"'\u00B2\u00B3]+\s*(?:to|in|en)\s*[a-zA-Z°"'\u00B2\u00B3]+"#
         if let range = question.range(of: pattern, options: [.regularExpression, .caseInsensitive]) {
             let expression = String(question[range]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -359,6 +653,9 @@ final class AIStore {
                 return "\(expression) ="
             }
         }
-        return "// Conversion\n\(question)"
+        // « $100 to EUR », « 50 € en usd » : la demande est elle-même la conversion que le
+        // convertisseur vient de lire ; une ligne sans « = » n'afficherait aucun résultat.
+        let line = question.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "=?")))
+        return "\(line) ="
     }
 }

@@ -93,7 +93,7 @@ enum NoteOrganizer {
         return lines.filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             return !trimmed.isEmpty && !NoteThemes.isThemeLine(line) && !NoteAttachments.isImageLine(line)
-                && !trimmed.lowercased().hasPrefix("rappel ")
+                && !Reminders.isReminderLine(line)
         }
     }
 
@@ -105,6 +105,27 @@ enum NoteOrganizer {
 
     private static let shapes = PerNoteCache<NoteShape>()
     private static let duplicateKeys = PerNoteCache<String>()
+    private static let keepers = PerNoteCache<Keeper>()
+
+    /// Ce qui garde une note hors du tri, lu dans son texte une fois par version
+    /// de la note (et par fuseau), pas à chaque redessin de la liste (w5-p3).
+    private struct Keeper {
+        let timeZone: TimeZone
+        let hasAttachment: Bool
+        /// Le plus lointain de ses rappels (nil : aucun).
+        let lastReminder: Date?
+    }
+
+    /// Analyses du texte faites pour le tri (tests : rien n'est refait d'un redessin à l'autre).
+    static var keeperComputations: Int { keepers.computations }
+
+    private static func keeper(of note: Note, timeZone: TimeZone) -> Keeper {
+        keepers.value(for: note, isValid: { $0.timeZone == timeZone }) {
+            Keeper(timeZone: timeZone,
+                   hasAttachment: !NoteAttachments.names(in: note.content).isEmpty,
+                   lastReminder: Reminders.parse(note.content, timeZone: timeZone).map(\.at).max())
+        }
+    }
 
     private static func computeShape(of note: Note) -> NoteShape {
         if note.isVault { return .vault }
@@ -124,50 +145,93 @@ enum NoteOrganizer {
         return text.count > longTextLength ? .longText : .shortText
     }
 
-    /// Raison de trier la note, nil si elle n'en appelle aucune. Une note
-    /// épinglée ou sécurisée n'est jamais proposée au tri. `duplicates` : uuid
-    /// des doublons (voir `duplicateUUIDs`).
-    static func triageReason(for note: Note, duplicates: Set<String>) -> TriageReason? {
+    /// Raison de trier la note, nil si elle n'en appelle aucune. Jamais
+    /// proposée au tri : une note épinglée, sécurisée, portant une pièce jointe
+    /// ou un rappel à venir, ni l'original gardé d'un doublon. `duplicates` :
+    /// uuid des copies, `originals` : uuid des originaux (voir `duplicates(_:)`).
+    static func triageReason(
+        for note: Note, duplicates: Set<String>, originals: Set<String> = [],
+        now: Date = Date(), timeZone: TimeZone = .current
+    ) -> TriageReason? {
         if note.isPinned || note.isVault { return nil }
+        let keeper = keeper(of: note, timeZone: timeZone)
+        if keeper.hasAttachment { return nil }
+        if let last = keeper.lastReminder, last > now { return nil }
+        if originals.contains(note.uuid) { return nil }
         if duplicates.contains(note.uuid) { return .duplicate }
         switch shape(of: note) {
         case .timer: return .timer
-        case .link: return .link
-        case .oneLine: return NoteAttachments.names(in: note.content).isEmpty ? .oneLine : nil
+        case .link: return isLinkOnly(note) ? .link : nil
+        case .oneLine: return .oneLine
         default: return nil
         }
     }
 
-    /// Notes dont le début (120 caractères, casse, accents et espaces ignorés)
-    /// répète celui d'une note plus ancienne : la plus ancienne est gardée.
-    static func duplicateUUIDs(_ notes: [Note]) -> Set<String> {
+    /// Lien seul : hors liens, il reste moins de `linkOnlyTextLength` caractères.
+    static let linkOnlyTextLength = 40
+
+    private static func isLinkOnly(_ note: Note) -> Bool {
+        let text = meaningfulLines(note).joined(separator: " ")
+        let rest = url.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+        return rest.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ").count < linkOnlyTextLength
+    }
+
+    /// Copies proposées au tri et originaux gardés (la plus ancienne note de chaque groupe).
+    struct Duplicates: Equatable {
+        var copies: Set<String> = []
+        var originals: Set<String> = []
+    }
+
+    /// Notes qui répètent une note plus ancienne : même mode, même titre et même
+    /// texte en entier, en-tête, thème et rappels compris (casse, accents et
+    /// espaces ignorés). La plus
+    /// ancienne est gardée. Une note sécurisée ou portant une pièce jointe n'est
+    /// jamais comparée.
+    static func duplicates(_ notes: [Note]) -> Duplicates {
         var firstByKey: [String: Note] = [:]
-        var duplicates: Set<String> = []
-        let ordered = notes.filter { !$0.isVault }.sorted {
+        var result = Duplicates()
+        let ordered = notes.filter { !$0.isVault && NoteAttachments.names(in: $0.content).isEmpty }.sorted {
             $0.createdAt != $1.createdAt ? $0.createdAt < $1.createdAt : $0.uuid < $1.uuid
         }
         for note in ordered {
             let key = duplicateKeys.value(for: note) { duplicateKey(of: note) }
             guard !key.isEmpty else { continue }
-            if firstByKey[key] == nil { firstByKey[key] = note } else { duplicates.insert(note.uuid) }
+            if let original = firstByKey[key] {
+                result.copies.insert(note.uuid)
+                result.originals.insert(original.uuid)
+            } else {
+                firstByKey[key] = note
+            }
         }
-        return duplicates
+        return result
     }
 
-    /// Début de la note ramené à l'essentiel ; vide si la note est trop courte pour être comparée.
+    /// uuid des copies (voir `duplicates(_:)`).
+    static func duplicateUUIDs(_ notes: [Note]) -> Set<String> {
+        duplicates(notes).copies
+    }
+
+    /// Mode, titre et tout le texte ramenés à l'essentiel ; vide si la note est
+    /// trop courte pour être comparée. Le texte comparé est le texte entier,
+    /// ligne d'en-tête (« list: Courses lundi »), thème et rappels compris :
+    /// deux notes qui ne diffèrent que par l'un d'eux ne sont pas des doublons.
+    /// Mêmes règles qu'Android : chaque ligne est pliée puis resserrée, les
+    /// lignes vides sautées, sans troncature.
     private static func duplicateKey(of note: Note) -> String {
-        let text = meaningfulLines(note).joined(separator: " ")
-        guard text.count > 20 else { return "" }
-        let folded = String(text.prefix(400))
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr_FR"))
+        guard meaningfulLines(note).joined(separator: " ").count > 20 else { return "" }
+        let lines = note.content.components(separatedBy: "\n").map(folded).filter { !$0.isEmpty }
+        return ([note.keyword, folded(note.title)] + lines).joined(separator: "\n")
+    }
+
+    private static func folded(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr_FR"))
             .lowercased()
             .split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
-        return String(folded.prefix(120))
     }
 
     /// Les notes en sections, dans l'ordre reçu à l'intérieur d'une section.
     /// `.recent` rend une seule section sans titre.
-    static func sections(_ notes: [Note], grouping: NoteGrouping, themes: [String: String], calendar: Calendar = .current) -> [Section] {
+    static func sections(_ notes: [Note], grouping: NoteGrouping, themes: [String: String], calendar: Calendar = .current, now: Date = Date()) -> [Section] {
         switch grouping {
         case .recent:
             return notes.isEmpty ? [] : [Section(title: "", noteUUIDs: notes.map(\.uuid))]
@@ -193,11 +257,12 @@ enum NoteOrganizer {
                 Section(title: monthTitle(year: key / 12, month: key % 12 + 1), noteUUIDs: (members[key] ?? []).map(\.uuid))
             }
         case .triage:
-            let duplicates = duplicateUUIDs(notes)
+            let found = duplicates(notes)
             var members: [TriageReason: [String]] = [:]
             var keep: [String] = []
             for note in notes {
-                if let reason = triageReason(for: note, duplicates: duplicates) {
+                if let reason = triageReason(for: note, duplicates: found.copies, originals: found.originals,
+                                             now: now, timeZone: calendar.timeZone) {
                     members[reason, default: []].append(note.uuid)
                 } else {
                     keep.append(note.uuid)
@@ -225,12 +290,15 @@ enum NoteOrganizer {
 final class PerNoteCache<Value>: @unchecked Sendable {
     private var entries: [String: (updatedAt: Date, content: Int, value: Value)] = [:]
     private let lock = NSLock()
+    /// Valeurs calculées (et non reprises du cache) depuis le lancement.
+    private(set) var computations = 0
 
-    func value(for note: Note, compute: () -> Value) -> Value {
+    /// `isValid` : une valeur gardée qui ne convient plus (autre fuseau…) est recalculée.
+    func value(for note: Note, isValid: (Value) -> Bool = { _ in true }, compute: () -> Value) -> Value {
         // La longueur du texte couvre une frappe pas encore datée.
         let signature = note.content.utf8.count &+ note.keyword.count
         lock.lock()
-        if let entry = entries[note.uuid], entry.updatedAt == note.updatedAt, entry.content == signature {
+        if let entry = entries[note.uuid], entry.updatedAt == note.updatedAt, entry.content == signature, isValid(entry.value) {
             lock.unlock()
             return entry.value
         }
@@ -238,6 +306,7 @@ final class PerNoteCache<Value>: @unchecked Sendable {
         let value = compute()
         lock.lock()
         entries[note.uuid] = (note.updatedAt, signature, value)
+        computations += 1
         lock.unlock()
         return value
     }

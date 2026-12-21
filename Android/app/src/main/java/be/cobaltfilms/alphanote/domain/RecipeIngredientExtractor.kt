@@ -7,6 +7,10 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,9 +24,31 @@ object RecipeIngredientExtractor {
     data class Recipe(val title: String?, val ingredients: List<String>)
 
     sealed class Failure(val message: String) {
-        class Http(status: Int) : Failure("la page répond HTTP $status")
+        class Http(status: Int) : Failure(httpMessage(status))
+        object Offline : Failure("pas de connexion à Internet")
+        object TimedOut : Failure("le site n'a pas répondu à temps, réessaie plus tard")
+        object Unreachable : Failure("site injoignable, vérifie le lien et la connexion")
         object Unreadable : Failure("page illisible")
         object NoStructuredRecipe : Failure("aucune liste d'ingrédients structurée sur la page")
+    }
+
+    private fun httpMessage(status: Int): String = when (status) {
+        401, 403, 451 -> "le site refuse de donner la page à l'app (HTTP $status)"
+        404, 410 -> "page introuvable, vérifie le lien (HTTP $status)"
+        in 500..599 -> "le site est en panne, réessaie plus tard (HTTP $status)"
+        else -> "la page répond HTTP $status"
+    }
+
+    /**
+     * L'erreur réseau dite en clair (mêmes messages que Swift). Hors ligne,
+     * Android échoue souvent dès la résolution du nom (UnknownHostException) :
+     * « site injoignable » dit alors de vérifier aussi la connexion.
+     */
+    fun failureOf(error: Throwable): Failure = when (error) {
+        is java.io.InterruptedIOException -> Failure.TimedOut
+        is java.net.NoRouteToHostException -> Failure.Offline
+        is java.net.UnknownHostException, is java.net.ConnectException -> Failure.Unreachable
+        else -> Failure.Unreadable
     }
 
     sealed class Outcome {
@@ -60,12 +86,72 @@ object RecipeIngredientExtractor {
         try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext Outcome.Ko(Failure.Http(response.code))
-                val html = response.body?.string() ?: return@withContext Outcome.Ko(Failure.Unreadable)
+                val bytes = response.body?.bytes() ?: return@withContext Outcome.Ko(Failure.Unreadable)
+                val html = decodeHtml(bytes, charsetOf(response.header("Content-Type")))
                 val recipe = extract(html) ?: return@withContext Outcome.Ko(Failure.NoStructuredRecipe)
                 Outcome.Ok(recipe)
             }
-        } catch (_: Exception) {
-            Outcome.Ko(Failure.Unreadable)
+        } catch (error: Exception) {
+            Outcome.Ko(failureOf(error))
+        }
+    }
+
+    private val CHARSET_PARAMETER = Regex("""(?i)\bcharset\s*=\s*["']?([^\s;"']+)""")
+
+    /** Le charset d'un en-tête `Content-Type` (« text/html; charset=ISO-8859-15 »), s'il en déclare un. */
+    fun charsetOf(contentType: String?): String? = contentType?.let { CHARSET_PARAMETER.find(it)?.groupValues?.get(1) }
+
+    private val WINDOWS_1252 = Charset.forName("windows-1252")
+    private val LATIN1_LABELS = setOf(
+        "iso-8859-1", "iso8859-1", "iso_8859-1", "latin1", "l1", "us-ascii", "ascii",
+        "windows-1252", "cp1252", "x-cp1252"
+    )
+    private val META_CHARSET = Regex("""(?i)<meta\b[^>]*?\bcharset\s*=\s*["']?\s*([A-Za-z0-9_.:\-]+)""")
+
+    /**
+     * Le texte d'une page, dans l'ordre des navigateurs : une marque d'ordre des
+     * octets (BOM), puis le charset de l'en-tête HTTP ([declaredCharset]), puis
+     * celui d'une balise `<meta>` des premiers octets, enfin, sans déclaration,
+     * UTF-8 si les octets le sont, sinon windows-1252 (ce que lisent les
+     * navigateurs pour une page ancienne). Un charset déclaré mais inconnu est
+     * ignoré. Même règle que Swift (docs/vectors/recipe-pages.json, `decoding`) ;
+     * OkHttp `body.string()` lisait l'en-tête seul, jamais la balise meta.
+     */
+    fun decodeHtml(bytes: ByteArray, declaredCharset: String? = null): String {
+        fun startsWith(vararg head: Int) = bytes.size >= head.size && head.indices.all { bytes[it] == head[it].toByte() }
+        if (startsWith(0xEF, 0xBB, 0xBF)) return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        if (startsWith(0xFF, 0xFE)) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        if (startsWith(0xFE, 0xFF)) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1)
+        for (label in listOf(declaredCharset, META_CHARSET.find(head)?.groupValues?.get(1))) {
+            decodeWith(bytes, label ?: continue)?.let { return it }
+        }
+        try {
+            return Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            // Pas du UTF-8 strict : une page UTF-8 avec un octet isolé garde ses
+            // accents si les séquences valides l'emportent sur les octets cassés.
+            val lenient = String(bytes, Charsets.UTF_8)
+            val broken = lenient.count { it == '\uFFFD' }
+            val multibyte = lenient.count { it > '\u007F' && it != '\uFFFD' }
+            return if (multibyte > broken) lenient else String(bytes, WINDOWS_1252)
+        }
+    }
+
+    /** Lit [bytes] avec le charset nommé, ou null si le nom est inconnu. Les noms Latin-1 se lisent en windows-1252, comme dans les navigateurs. */
+    private fun decodeWith(bytes: ByteArray, label: String): String? {
+        val name = label.trim().trim('"', '\'').lowercase()
+        return when {
+            name == "utf-8" || name == "utf8" -> String(bytes, Charsets.UTF_8)
+            name in LATIN1_LABELS -> String(bytes, WINDOWS_1252)
+            else -> try {
+                String(bytes, Charset.forName(name))
+            } catch (_: IllegalArgumentException) {
+                null
+            }
         }
     }
 
@@ -135,13 +221,71 @@ object RecipeIngredientExtractor {
     private fun extractFromJsonLd(html: String): Recipe? {
         for (match in JSON_LD.findAll(html)) {
             val parsed = try {
-                JSONTokener(match.groupValues[1].trim()).nextValue()
+                JSONTokener(lenientJson(match.groupValues[1])).nextValue()
             } catch (_: Exception) {
                 continue
             }
             findRecipe(parsed)?.let { return it }
         }
         return null
+    }
+
+    private val LEADING_WRAPPERS = listOf(
+        Regex("^<!--"), Regex("^<!\\[CDATA\\["), Regex("^/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), Regex("^//[^\\r\\n]*")
+    )
+    private val TRAILING_WRAPPERS = listOf(
+        Regex("-->$"), Regex("\\]\\]>$"), Regex("/\\*(?:(?!\\*/).)*\\*/$", RegexOption.DOT_MATCHES_ALL),
+        Regex("(?:\\r\\n|\\n|\\r)[ \\t]*//[^\\r\\n]*$")
+    )
+
+    /**
+     * Le JSON-LD tel que les sites l'écrivent n'est pas toujours du JSON strict :
+     * enveloppe CDATA ou commentaire en tête et en queue, retours à la ligne ou
+     * tabulations bruts dans une chaîne (fréquents dans `recipeInstructions`).
+     * Seuls les bords du bloc sont lus comme enveloppe : un commentaire écrit dans une
+     * chaîne reste du texte. Même nettoyage que Swift ; org.json de la JVM de
+     * test est plus strict que celui de l'appareil, les deux voient donc la même chose.
+     */
+    fun lenientJson(raw: String): String {
+        var text = raw.trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (pattern in LEADING_WRAPPERS + TRAILING_WRAPPERS) {
+                val found = pattern.find(text) ?: continue
+                text = text.removeRange(found.range).trim()
+                changed = true
+            }
+        }
+        return escapingRawControlCharacters(text)
+    }
+
+    /** Dans une chaîne JSON, un caractère de contrôle brut devient son échappement : le texte est gardé, le JSON valide. */
+    private fun escapingRawControlCharacters(text: String): String {
+        val out = StringBuilder(text.length + 16)
+        var inString = false
+        var escaped = false
+        for (c in text) {
+            when {
+                !inString -> { if (c == '"') inString = true; out.append(c) }
+                escaped -> { escaped = false; out.append(c) }
+                c == '\\' -> { escaped = true; out.append(c) }
+                c == '"' -> { inString = false; out.append(c) }
+                c == '\n' -> out.append("\\n")
+                c == '\r' -> out.append("\\r")
+                c == '\t' -> out.append("\\t")
+                c < ' ' -> out.append("\\u%04x".format(c.code))
+                else -> out.append(c)
+            }
+        }
+        return out.toString()
+    }
+
+    /** Une liste de textes, ou un seul texte : un ingrédient par ligne (jamais coupé aux virgules). */
+    private fun ingredientStrings(value: Any?): List<String> = when (value) {
+        is JSONArray -> (0 until value.length()).mapNotNull { value.opt(it) as? String }
+        is String -> value.split(Regex("[\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029]"))
+        else -> emptyList()
     }
 
     /** Parcourt le JSON-LD (objets, tableaux, `@graph`) jusqu'au premier `Recipe` qui porte des ingrédients. */
@@ -153,8 +297,7 @@ object RecipeIngredientExtractor {
             }
             is JSONObject -> {
                 if (isRecipeType(value.opt("@type"))) {
-                    val raw = (value.opt("recipeIngredient") ?: value.opt("ingredients")) as? JSONArray
-                    val items = clean((0 until (raw?.length() ?: 0)).mapNotNull { raw?.opt(it) as? String })
+                    val items = clean(ingredientStrings(value.opt("recipeIngredient") ?: value.opt("ingredients")))
                     if (items.isNotEmpty()) {
                         val title = (value.opt("name") as? String)?.let(::cleanText)?.takeIf { it.isNotEmpty() }
                         return Recipe(title, items)
@@ -173,18 +316,81 @@ object RecipeIngredientExtractor {
         else -> false
     }
 
-    private val MICRODATA_META = Regex(
-        """<meta[^>]*itemprop\s*=\s*["']recipeIngredient["'][^>]*content\s*=\s*["']([^"']*)["']""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-    )
-    private val MICRODATA_ELEMENT = Regex(
-        """<(\w+)[^>]*itemprop\s*=\s*["']recipeIngredient["'][^>]*>(.*?)</\1>""",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    // Les attributs d'une balise, lus comme un navigateur : un guillemet n'ouvre une valeur
+    // qu'après `=`, une valeur sans guillemets (`alt=Grand'mère`) court jusqu'à l'espace, et
+    // une apostrophe égarée ne mange pas la page. Quantificateurs possessifs : une balise très
+    // longue ne fait pas déborder la pile de la JVM.
+    private const val ATTRIBUTES = """(?:[^>"'=]++|=\s*+(?:"[^"]*+"|'[^']*+'|[^\s>]*+)|["'])*+"""
+    private val TAG = Regex("""<([A-Za-z][A-Za-z0-9]*+)(?=[\s/>])($ATTRIBUTES)>""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Hors contenu : scripts, styles et commentaires (un `i<n` ou une apostrophe de
+     * JavaScript n'y est pas une balise). Le JSON-LD est lu avant, sur la page entière.
+     */
+    private val NON_CONTENT = Regex("(?is)<!--.*?-->|<script\\b.*?</script\\s*>|<style\\b.*?</style\\s*>")
+    private val ITEMPROP = Regex("""\bitemprop\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", RegexOption.IGNORE_CASE)
+    private val CONTENT_ATTRIBUTE = Regex("""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+    /**
+     * Fin d'un ingrédient dont la balise n'est jamais fermée : le prochain
+     * ingrédient, ou la fermeture d'un conteneur (pas celle d'une balise en ligne).
+     */
+    private val UNCLOSED_END = Regex(
+        """</(?!(?:a|strong|em|b|i|u|span|small|sup|sub|mark)\b)\w|<[A-Za-z][A-Za-z0-9]*+[^>]*?\bitemprop\s*=\s*["']?(?:recipeIngredient|ingredients)\b""",
+        RegexOption.IGNORE_CASE
     )
 
+    private fun isIngredientProperty(attributes: String): Boolean {
+        val match = ITEMPROP.find(attributes) ?: return false
+        val value = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() } ?: return false
+        val tokens = value.lowercase().split(Regex("\\s+"))
+        return "recipeingredient" in tokens || "ingredients" in tokens
+    }
+
+    private fun attributeContent(attributes: String): String? =
+        CONTENT_ATTRIBUTE.find(attributes)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+
+    /**
+     * Texte entre la balise ouvrante qui finit avant [start] et sa fermeture, en
+     * comptant les balises de même nom imbriquées (`<span><span>200 g</span> de
+     * farine</span>`). Balise jamais fermée : jusqu'à [UNCLOSED_END].
+     */
+    private fun elementText(name: String, html: String, start: Int): String {
+        val tags = Regex("</?${Regex.escape(name)}(?=[\\s/>])$ATTRIBUTES>", RegexOption.IGNORE_CASE)
+        // Un ingrédient tient en quelques lignes : fenêtre bornée, pour qu'une page de
+        // milliers de <li> jamais fermés ne soit pas relue en entier à chaque ingrédient.
+        val window = html.substring(start, minOf(html.length, start + 20_000))
+        var depth = 1
+        for (tag in tags.findAll(window)) {
+            if (tag.value.startsWith("</")) {
+                depth--
+                if (depth == 0) return window.substring(0, tag.range.first)
+            } else if (!tag.value.endsWith("/>")) {
+                depth++
+            }
+        }
+        val limit = minOf(html.length, start + 600)
+        val end = UNCLOSED_END.find(html.substring(start, limit))?.let { start + it.range.first } ?: limit
+        return html.substring(start, end)
+    }
+
     private fun extractFromMicrodata(html: String): Recipe? {
-        val items = MICRODATA_META.findAll(html).map { it.groupValues[1] }.toList() +
-            MICRODATA_ELEMENT.findAll(html).map { it.groupValues[2] }.toList()
+        // <meta itemprop="recipeIngredient" content="…"> (dans un sens ou dans l'autre,
+        // guillemets doubles ou simples) ou <li itemprop="recipeIngredient">…</li>
+        // (balises internes possibles). `itemprop="ingredients"`, l'ancien nom, aussi.
+        if (!html.contains("itemprop", ignoreCase = true)) return null
+        val page = NON_CONTENT.replace(html, "")
+        val items = mutableListOf<String>()
+        for (match in TAG.findAll(page)) {
+            val attributes = match.groupValues[2]
+            if (!isIngredientProperty(attributes)) continue
+            val name = match.groupValues[1]
+            if (name.equals("meta", ignoreCase = true)) {
+                attributeContent(attributes)?.let { items += it }
+            } else if (!attributes.endsWith("/")) {
+                items += elementText(name, page, match.range.last + 1)
+            }
+        }
         val cleaned = clean(items)
         return if (cleaned.isEmpty()) null else Recipe(null, cleaned)
     }

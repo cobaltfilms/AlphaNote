@@ -12,6 +12,102 @@ struct VoiceNoteResult: Equatable {
     let duration: TimeInterval
 }
 
+/// Qui se sert du son : enregistrement d'une note vocale, lecture (note
+/// vocale, sonnerie), dictée. Un seul micro : la dictée attend la fin d'une
+/// note vocale (`isRecordingVoiceNote`). Sur iOS, la session audio est
+/// partagée : sa catégorie ne change pas pendant un enregistrement (une
+/// lecture ou une sonnerie ne le coupe plus), et elle n'est rendue, ce qui
+/// relance la musique des autres apps, que quand plus rien ne s'en sert.
+@MainActor
+enum AudioUse {
+    enum Kind: Hashable { case recording, playback, dictation }
+
+    /// Comptes par usage : la règle, sans matériel (testée telle quelle).
+    struct Ledger: Equatable {
+        private(set) var counts: [Kind: Int] = [:]
+
+        var isRecording: Bool { counts[.recording] != nil }
+        var isIdle: Bool { counts.isEmpty }
+
+        /// Réglage de session à poser pour `kind` ; nil : garder celui de
+        /// l'enregistrement en cours.
+        func setting(for kind: Kind) -> Kind? {
+            isRecording && kind != .recording ? nil : kind
+        }
+
+        mutating func begin(_ kind: Kind) { counts[kind, default: 0] += 1 }
+
+        /// Vrai : plus rien ne se sert du son, la session peut être rendue.
+        mutating func end(_ kind: Kind) -> Bool {
+            guard let count = counts[kind] else { return false }
+            counts[kind] = count > 1 ? count - 1 : nil
+            return counts.isEmpty
+        }
+    }
+
+    private(set) static var ledger = Ledger()
+
+    static var isRecordingVoiceNote: Bool { ledger.isRecording }
+
+    /// Prend le son pour `kind`. Faux : la session n'a pas pu être activée
+    /// (iOS) ; rien n'est pris, et une session que plus rien n'utilise est rendue.
+    @discardableResult
+    static func begin(_ kind: Kind) -> Bool {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        do {
+            switch ledger.setting(for: kind) {
+            case .recording?: try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            case .playback?: try session.setCategory(.playback, mode: .default)
+            case .dictation?: try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            case nil: break
+            }
+            try session.setActive(true)
+        } catch {
+            if ledger.isIdle { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+            return false
+        }
+        #endif
+        ledger.begin(kind)
+        return true
+    }
+
+    /// Rend le son pris pour `kind` (sans effet s'il ne l'était pas).
+    static func end(_ kind: Kind) {
+        guard ledger.end(kind) else { return }
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+}
+
+/// Le son pris par un propriétaire (enregistreur, lecteur, dictée) : rendu à
+/// `release()`, ou à sa disparition s'il disparaît sans s'arrêter (vue
+/// fermée pendant une dictée). Sinon le compte d'`AudioUse` restait pris :
+/// la session iOS n'était plus jamais rendue.
+final class AudioHold {
+    private let kind: AudioUse.Kind
+    private var held = true
+
+    /// Nil : le son n'a pas pu être pris (`AudioUse.begin`).
+    @MainActor init?(_ kind: AudioUse.Kind) {
+        guard AudioUse.begin(kind) else { return nil }
+        self.kind = kind
+    }
+
+    @MainActor func release() {
+        guard held else { return }
+        held = false
+        AudioUse.end(kind)
+    }
+
+    deinit {
+        guard held else { return }
+        let kind = self.kind
+        Task { @MainActor in AudioUse.end(kind) }
+    }
+}
+
 /// Note vocale : enregistre le micro dans un fichier m4a **et** transcrit en
 /// même temps (reconnaissance vocale du système, sur l'appareil quand la langue
 /// le permet).
@@ -24,12 +120,25 @@ struct VoiceNoteResult: Equatable {
 @MainActor
 final class VoiceNoteRecorder: ObservableObject {
     @Published private(set) var isRecording = false
+    /// Démarrage en cours (autorisations, micro) : un second appui l'attend.
+    @Published private(set) var isStarting = false
+    /// Arrêt en cours : le fichier est fermé, la fin de la transcription
+    /// attendue (2,5 s au plus). Un nouvel enregistrement attend qu'il finisse.
+    @Published private(set) var isStopping = false
     @Published private(set) var startedAt: Date?
     @Published private(set) var transcript = ""
     /// Pourquoi il n'y a pas (ou plus) de transcription. Nil : tout va bien.
     @Published private(set) var transcriptionIssue: String?
     /// Pourquoi l'enregistrement n'a pas démarré.
     @Published private(set) var error: String?
+
+    /// Le micro s'est arrêté seul (appel, micro branché ou débranché) : à
+    /// l'appelant de terminer l'enregistrement, qui garde ce qui a été capté.
+    var onInterrupted: (() -> Void)?
+
+    nonisolated static let notAuthorizedIssue = "Reconnaissance vocale non autorisée : l'audio est enregistré sans transcription."
+    nonisolated static let unavailableIssue = "Transcription indisponible pour cette langue : l'audio est enregistré sans texte."
+    nonisolated static let silenceIssue = "Transcription en pause, rien d'entendu : l'audio continue d'être enregistré."
 
     private let audioEngine = AVAudioEngine()
     private let sink = TapSink()
@@ -42,11 +151,28 @@ final class VoiceNoteRecorder: ObservableObject {
     private var noteUUID = ""
     private var audioName = ""
     private var segmentWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Le son pris pour l'enregistrement, rendu à son arrêt (ou à la disparition de l'enregistreur).
+    private var recordingHold: AudioHold?
+    private var interruptionObservers: [NSObjectProtocol] = []
+
+    /// Pourquoi un enregistrement ne peut pas démarrer maintenant ; nil : il peut.
+    nonisolated static func startRefusal(isRecording: Bool, isStarting: Bool, isStopping: Bool) -> String? {
+        if isStopping { return "L'enregistrement précédent se termine : réessaie dans un instant." }
+        if isRecording || isStarting { return "Un enregistrement est déjà en cours." }
+        return nil
+    }
 
     /// Démarre l'enregistrement pour la note. Faux : rien n'a démarré, voir `error`.
     @discardableResult
     func start(noteUUID: String) async -> Bool {
-        guard !isRecording else { return false }
+        // Pendant un arrêt, le fichier et la note de l'enregistrement
+        // précédent ne doivent pas être remplacés par ceux du suivant.
+        if let refusal = Self.startRefusal(isRecording: isRecording, isStarting: isStarting, isStopping: isStopping) {
+            error = refusal
+            return false
+        }
+        isStarting = true
+        defer { isStarting = false }
         error = nil
         transcriptionIssue = nil
         transcript = ""
@@ -59,16 +185,13 @@ final class VoiceNoteRecorder: ObservableObject {
             return false
         }
 
-        #if os(iOS)
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-        } catch {
-            self.error = "Impossible d'accéder au microphone."
+        guard let hold = AudioHold(.recording) else {
+            error = "Impossible d'accéder au microphone."
             return false
         }
-        #endif
+        // Toute sortie sans enregistrement rend le son (et, sur iOS, la session).
+        var started = false
+        defer { if !started { hold.release() } }
 
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -117,6 +240,13 @@ final class VoiceNoteRecorder: ObservableObject {
         audioName = name
         startedAt = Date()
         isRecording = true
+        started = true
+        recordingHold = hold
+        // Un nouveau numéro : une relance prévue pour l'enregistrement
+        // précédent ne vaut plus, même si la transcription ne démarre pas.
+        segmentID += 1
+        isStarting = false
+        observeInterruptions()
         await startTranscription()
         return true
     }
@@ -126,6 +256,12 @@ final class VoiceNoteRecorder: ObservableObject {
     func stop() async -> VoiceNoteResult? {
         guard isRecording else { return nil }
         isRecording = false
+        isStopping = true
+        defer { isStopping = false }
+        stopObservingInterruptions()
+        // La note et le fichier de cet enregistrement-ci, pris avant l'attente.
+        let noteUUID = self.noteUUID
+        let audioName = self.audioName
         let duration = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         startedAt = nil
 
@@ -142,7 +278,8 @@ final class VoiceNoteRecorder: ObservableObject {
         task = nil
         sink.request = nil
         commitCurrent()
-        releaseAudioSession()
+        recordingHold?.release()
+        recordingHold = nil
 
         guard duration >= 0.7 else {
             NoteAttachments.remove(noteUUID: noteUUID, name: audioName)
@@ -158,6 +295,7 @@ final class VoiceNoteRecorder: ObservableObject {
         guard isRecording else { return }
         isRecording = false
         startedAt = nil
+        stopObservingInterruptions()
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
         sink.request?.endAudio()
@@ -166,8 +304,53 @@ final class VoiceNoteRecorder: ObservableObject {
         task?.cancel()
         task = nil
         segmentID += 1
-        releaseAudioSession()
+        recordingHold?.release()
+        recordingHold = nil
         NoteAttachments.remove(noteUUID: noteUUID, name: audioName)
+    }
+
+    // MARK: - Interruptions
+
+    /// Le micro qui s'arrête seul arrête l'enregistrement : appel ou alarme
+    /// d'une autre app (iOS), micro branché ou débranché (le moteur s'arrête
+    /// au changement de périphérique). Le fichier garde ce qui a été capté ;
+    /// la bannière ne compte plus un silence qui n'est pas enregistré.
+    private func observeInterruptions() {
+        stopObservingInterruptions()
+        let center = NotificationCenter.default
+        interruptionObservers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] notification in
+            let name = notification.name
+            MainActor.assumeIsolated { self?.audioStopped(name, userInfo: nil) }
+        })
+        #if os(iOS)
+        interruptionObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
+            let name = notification.name
+            let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            MainActor.assumeIsolated { self?.audioStopped(name, userInfo: [AVAudioSessionInterruptionTypeKey: type as Any]) }
+        })
+        #endif
+    }
+
+    private func stopObservingInterruptions() {
+        for observer in interruptionObservers { NotificationCenter.default.removeObserver(observer) }
+        interruptionObservers = []
+    }
+
+    private func audioStopped(_ name: Notification.Name, userInfo: [AnyHashable: Any]?) {
+        guard isRecording, Self.stopsRecording(name, userInfo: userInfo, engineRunning: audioEngine.isRunning) else { return }
+        onInterrupted?()
+    }
+
+    /// La notification arrête-t-elle l'enregistrement ? Changement de
+    /// périphérique : si le moteur s'est arrêté. Interruption iOS : à son début.
+    nonisolated static func stopsRecording(_ name: Notification.Name, userInfo: [AnyHashable: Any]?, engineRunning: Bool) -> Bool {
+        if name == .AVAudioEngineConfigurationChange { return !engineRunning }
+        #if os(iOS)
+        if name == AVAudioSession.interruptionNotification {
+            return (userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
+        }
+        #endif
+        return false
     }
 
     // MARK: - Transcription
@@ -178,11 +361,11 @@ final class VoiceNoteRecorder: ObservableObject {
         }
         guard isRecording else { return }
         guard authorized else {
-            transcriptionIssue = "Reconnaissance vocale non autorisée : l'audio est enregistré sans transcription."
+            transcriptionIssue = Self.notAuthorizedIssue
             return
         }
         guard let recognizer = Self.makeRecognizer(), recognizer.isAvailable else {
-            transcriptionIssue = "Transcription indisponible pour cette langue : l'audio est enregistré sans texte."
+            transcriptionIssue = Self.unavailableIssue
             return
         }
         self.recognizer = recognizer
@@ -214,6 +397,10 @@ final class VoiceNoteRecorder: ObservableObject {
         if let text {
             current = text
             publishTranscript()
+            // La parole revient après une longue pause : la transcription aussi.
+            if transcriptionIssue == Self.silenceIssue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                transcriptionIssue = nil
+            }
         }
         guard finished else { return }
 
@@ -227,17 +414,38 @@ final class VoiceNoteRecorder: ObservableObject {
         waiters.forEach { $0.resume() }
 
         guard isRecording else { return }
-        if failuresInARow >= 8 {
-            // Huit segments vides d'affilée : la reconnaissance ne répond plus.
-            transcriptionIssue = "La transcription s'est interrompue : l'audio continue d'être enregistré."
-            return
+        if failuresInARow >= Self.emptySegmentsBeforeNotice {
+            // Longue pause, ou reconnaissance qui ne répond plus : on le dit,
+            // et on continue d'essayer, plus espacé, jusqu'à la fin.
+            transcriptionIssue = Self.silenceIssue
         }
-        // Un segment vide (silence) : courte pause avant de relancer.
-        let delay: UInt64 = wasEmpty ? 400_000_000 : 0
+        let delay = Self.segmentRestartDelay(afterEmptySegmentsInARow: failuresInARow)
+        let after = segmentID
         Task { @MainActor [weak self] in
-            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
-            self?.startSegment()
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            guard let self, Self.restartIsCurrent(scheduledAfter: after, currentSegment: self.segmentID, isRecording: self.isRecording) else { return }
+            self.startSegment()
         }
+    }
+
+    /// La relance différée vaut pour l'enregistrement et le segment après
+    /// lesquels elle a été prévue : arrêté, ou un autre lancé pendant le
+    /// délai (son premier segment a changé le numéro), elle ne fait rien.
+    nonisolated static func restartIsCurrent(scheduledAfter segment: Int, currentSegment: Int, isRecording: Bool) -> Bool {
+        isRecording && segment == currentSegment
+    }
+
+    nonisolated static let emptySegmentsBeforeNotice = 8
+
+    /// Pause avant de relancer la transcription après un segment fini : aucune
+    /// après de la parole ; 0,4 s après un segment vide (silence), puis de plus
+    /// en plus espacé, 5 s au plus, sans jamais abandonner tant que
+    /// l'enregistrement dure (une longue pause arrêtait la transcription pour
+    /// tout le reste).
+    nonisolated static func segmentRestartDelay(afterEmptySegmentsInARow failures: Int) -> TimeInterval {
+        guard failures > 0 else { return 0 }
+        guard failures >= emptySegmentsBeforeNotice else { return 0.4 }
+        return min(5, 0.4 * pow(2, Double(failures - emptySegmentsBeforeNotice + 1)))
     }
 
     private func commitCurrent() {
@@ -264,12 +472,6 @@ final class VoiceNoteRecorder: ObservableObject {
                 waiters.forEach { $0.resume() }
             }
         }
-    }
-
-    private func releaseAudioSession() {
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        #endif
     }
 
     /// Langue du système, sinon la même langue dans un autre pays (fr-BE →
@@ -319,11 +521,14 @@ private final class TapSink: @unchecked Sendable {
     }
 }
 
-/// Lecture des notes vocales : une seule à la fois.
+/// Lecture des notes vocales : une seule à la fois. Sur iOS, la session audio
+/// est rendue à la fin de la lecture (la musique des autres apps reprend), et
+/// une lecture pendant un enregistrement ne change pas la session (`AudioUse`).
 @MainActor
 final class VoiceNotePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var playingURL: URL?
     private var player: AVAudioPlayer?
+    private var audioHold: AudioHold?
 
     func toggle(_ url: URL) {
         if playingURL == url {
@@ -331,13 +536,10 @@ final class VoiceNotePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
             return
         }
         stop()
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-        guard let player = try? AVAudioPlayer(contentsOf: url) else { return }
+        audioHold = AudioHold(.playback)
+        guard let player = try? AVAudioPlayer(contentsOf: url) else { stop(); return }
         player.delegate = self
-        guard player.play() else { return }
+        guard player.play() else { stop(); return }
         self.player = player
         playingURL = url
     }
@@ -346,6 +548,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player?.stop()
         player = nil
         playingURL = nil
+        audioHold?.release()
+        audioHold = nil
     }
 
     /// Durée du fichier, nil s'il est absent ou illisible.
@@ -367,6 +571,8 @@ final class VoiceNotePlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.stop() }
+        let finished = ObjectIdentifier(player)
+        // Seulement si c'est encore la lecture en cours (pas celle d'après).
+        Task { @MainActor in if self.player.map({ ObjectIdentifier($0) }) == finished { self.stop() } }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -111,20 +112,32 @@ fun NoteListScreen(
     var confirmJev by remember { mutableStateOf(false) }
     var bulkDelete by remember { mutableStateOf<List<Note>>(emptyList()) }
 
-    LaunchedEffect(Unit) { viewModel.toast.collect { snackbarHostState.showSnackbar(it) } }
+    // Un long message (bilan du rangement par JEV, raison d'un refus) reste le temps d'être lu.
+    LaunchedEffect(Unit) {
+        viewModel.toast.collect {
+            snackbarHostState.showSnackbar(it, duration = if (it.length > 60) SnackbarDuration.Long else SnackbarDuration.Short)
+        }
+    }
     LaunchedEffect(query) { viewModel.semanticSearch(query) }
-    LaunchedEffect(Unit) { if (settings.autoCleanup) viewModel.deleteEmptyNotes() }
+    // Le réglage « Supprimer les notes vides » est lu par le ViewModel tel qu'enregistré.
+    LaunchedEffect(Unit) { viewModel.deleteEmptyNotes() }
 
-    val filtered = remember(activeNotes, query, semanticResults) {
+    val filtered = remember(activeNotes, query) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) activeNotes else {
             val lower = trimmed.lowercase()
-            val textMatches = activeNotes.filter {
+            activeNotes.filter {
                 // Note sécurisée : seul son titre est cherchable.
                 (if (it.isVault) it.effectiveTitle else it.content).lowercase().contains(lower) || it.title.lowercase().contains(lower)
             }
-            val textIDs = textMatches.map { it.uuid }.toSet()
-            textMatches + semanticResults.filter { !it.archived && it.uuid !in textIDs }
+        }
+    }
+    // Notes qui partagent un mot avec la recherche (pluriel, accents ignorés)
+    // sans contenir le texte tapé : à part, sous « Notes proches ».
+    val nearby = remember(filtered, query, semanticResults) {
+        if (query.trim().isEmpty()) emptyList() else {
+            val textIDs = filtered.map { it.uuid }.toSet()
+            semanticResults.filter { !it.archived && !it.isVault && it.uuid !in textIDs }
         }
     }
     val pinned = filtered.filter { it.isPinned }
@@ -141,7 +154,7 @@ fun NoteListScreen(
     val noteRow: @Composable (Note) -> Unit = { note ->
         NoteRow(note, archived = false, onOpen = { onNoteClick(note.id) },
             onPin = { viewModel.togglePin(note) }, onRename = { renaming = note }, onTheme = { theming = note }, onDuplicate = { viewModel.duplicate(note) },
-            onArchive = { viewModel.archive(note) }, onDelete = { if (settings.confirmDelete && note.content.isNotBlank()) pendingDelete = note else viewModel.delete(note) })
+            onArchive = { viewModel.archive(note) }, onDelete = { if (settings.confirmDelete && !viewModel.deletesWithoutConfirmation(note)) pendingDelete = note else viewModel.delete(note) })
     }
 
     Scaffold(
@@ -186,7 +199,12 @@ fun NoteListScreen(
                             text = { Text("Ranger avec JEV…") },
                             leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             enabled = classification == null,
-                            onClick = { groupingMenu = false; confirmJev = true }
+                            onClick = {
+                                groupingMenu = false
+                                // Sans serveur, le dire tout de suite plutôt qu'après « Envoyer et ranger ».
+                                if (viewModel.canClassifyWithJev) confirmJev = true
+                                else viewModel.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.")
+                            }
                         )
                     }
                 }
@@ -247,7 +265,11 @@ fun NoteListScreen(
                     if (pinned.isNotEmpty()) item { SectionHeader("Notes", pinned = false) }
                     items(others, key = { "n${it.id}" }) { note -> noteRow(note) }
                 }
-                if (filtered.isEmpty()) {
+                if (nearby.isNotEmpty()) {
+                    item { SectionHeader("Notes proches", pinned = false) }
+                    items(nearby, key = { "p${it.id}" }) { note -> noteRow(note) }
+                }
+                if (filtered.isEmpty() && nearby.isEmpty()) {
                     item {
                         Text(if (query.isEmpty()) "Aucune note. Appuie sur + pour écrire." else "Aucun résultat",
                             color = palette.secondary, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
@@ -285,7 +307,10 @@ fun NoteListScreen(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Supprimer cette note ?") },
-            text = { Text("« ${displayTitle(note)} » sera supprimée. Les notes vides se suppriment sans confirmation.") },
+            text = {
+                Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
+                     else "« ${displayTitle(note)} » sera supprimée. Les notes vides se suppriment sans confirmation.")
+            },
             confirmButton = { TextButton(onClick = { viewModel.delete(note); pendingDelete = null }) { Text("Supprimer", color = palette.timer) } },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Annuler") } }
         )

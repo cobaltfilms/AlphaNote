@@ -118,6 +118,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSMicrophoneUsageDescription</key> <string>AlphaNote utilise le microphone pour la dictée et les notes vocales.</string>
     <key>NSSpeechRecognitionUsageDescription</key> <string>AlphaNote transcrit votre voix : demandes dictées et notes vocales.</string>
     <key>NSAppleEventsUsageDescription</key> <string>AlphaNote lit vos notes Apple Notes pour les importer.</string>
+    <key>NSLocalNetworkUsageDescription</key> <string>AlphaNote annonce ce Mac sur le Wi-Fi pour que votre téléphone appairé y synchronise ses notes (chiffrées), et joint votre serveur JEV s'il est sur ce réseau.</string>
+    <key>NSBonjourServices</key>       <array><string>_alphanote._tcp</string></array>
     <key>LSUIElement</key>            <false/>
 </dict>
 </plist>

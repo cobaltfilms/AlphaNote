@@ -7,9 +7,15 @@ import UIKit
 /// du premier essai iOS (PlainNoteView).
 struct CommandBar: View {
     @EnvironmentObject private var store: NoteStore
+    /// Augmente quand une note vocale démarre : la dictée en cours est
+    /// abandonnée, ni affichée ni envoyée (comme sur le Mac).
+    var abandonDictation = 0
     @StateObject private var speech = SpeechRecognizer()
     @State private var query = ""
+    @State private var dictationCancelled = false
     @State private var showMicPermissionAlert = false
+    /// Demande en cours, annulable par ✕.
+    @State private var routeTask: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
@@ -38,6 +44,12 @@ struct CommandBar: View {
                     .disabled(store.isAIProcessing)
                 if store.isAIProcessing {
                     ProgressView()
+                    // Serveur lent ou injoignable : on n'attend pas la fin du délai.
+                    Button(action: cancel) {
+                        Image(systemName: "xmark.circle.fill").font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Annuler la demande")
                 } else if !query.isEmpty, !speech.isListening {
                     Button(action: submit) {
                         Image(systemName: "arrow.up.circle.fill").font(.title2)
@@ -54,24 +66,38 @@ struct CommandBar: View {
         .animation(.easeInOut(duration: 0.15), value: speech.isListening)
         // Texte partiel affiché pendant la dictée ; envoi quand elle s'arrête.
         .onChange(of: speech.transcript) { _, newValue in
-            if !newValue.isEmpty { query = newValue }
+            if !newValue.isEmpty, !dictationCancelled { query = newValue }
         }
         .onChange(of: speech.isListening) { wasListening, isListening in
-            if wasListening, !isListening, !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if wasListening, AIStore.shouldSubmitDictation(isListening: isListening, draft: query,
+                                                           isRouting: store.isAIProcessing, cancelled: dictationCancelled) {
                 submit()
             }
+        }
+        // Une note vocale démarre : le micro est à elle, la dictée est
+        // abandonnée sans rien envoyer.
+        .onChange(of: abandonDictation) { _, _ in
+            guard speech.isListening else { return }
+            dictationCancelled = true
+            query = ""
+            speech.cancelListening()
         }
         // startListening() ne lève pas : les échecs arrivent par `error`.
         .onChange(of: speech.error != nil) { _, hasError in
             if hasError { showMicPermissionAlert = true }
         }
         .alert("Reconnaissance vocale", isPresented: $showMicPermissionAlert) {
-            Button("Ouvrir les Réglages") {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
+            // Seul un refus d'accès se règle dans les Réglages.
+            if case .notAuthorized? = speech.error {
+                Button("Ouvrir les Réglages") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
                 }
+                Button("Annuler", role: .cancel) { }
+            } else {
+                Button("OK", role: .cancel) { }
             }
-            Button("Annuler", role: .cancel) { }
         } message: {
             Text(speech.error?.errorDescription
                  ?? "AlphaNote a besoin d'accéder au microphone et à la reconnaissance vocale. Active ces permissions dans les Réglages.")
@@ -85,7 +111,13 @@ struct CommandBar: View {
             } else {
                 fieldFocused = false
                 query = ""
-                Task { try? await speech.startListening() }
+                dictationCancelled = false
+                Task {
+                    try? await speech.startListening()
+                    // Le même refus deux fois de suite (micro pris par une
+                    // note vocale) ne change pas `error` : on le redit ici.
+                    if speech.error != nil { showMicPermissionAlert = true }
+                }
             }
         } label: {
             Image(systemName: speech.isListening ? "waveform.circle.fill" : "mic.fill")
@@ -99,14 +131,24 @@ struct CommandBar: View {
         .accessibilityLabel(speech.isListening ? "Arrêter l'écoute" : "Dictée vocale")
     }
 
+    /// Une demande appliquée vide le champ ; sinon elle y reste, pour la
+    /// corriger, et le message dit pourquoi rien n'a été écrit.
     private func submit() {
         let question = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !store.isAIProcessing else { return }
         fieldFocused = false
-        Task {
-            await store.routeQuestion(question)
-            query = ""
+        routeTask = Task {
+            let result = await store.routeQuestion(question)
+            guard !Task.isCancelled else { return }
+            routeTask = nil
+            if result == .applied { query = "" }
         }
+    }
+
+    private func cancel() {
+        routeTask?.cancel()
+        routeTask = nil
+        store.cancelRouting()
     }
 }
 

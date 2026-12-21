@@ -1,7 +1,10 @@
 package be.cobaltfilms.alphanote.ui.editor
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -16,10 +19,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -29,7 +36,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -45,6 +54,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import be.cobaltfilms.alphanote.ai.NoteMode
+import be.cobaltfilms.alphanote.domain.NoteAttachments
+import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.Reminders
 import be.cobaltfilms.alphanote.ui.theme.AlphaPalette
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 
@@ -78,6 +90,13 @@ fun NoteEditor(
     val transformation = remember(value.text, mode, checkTrigger, palette) {
         DecorationTransformation(mode, checkTrigger, palette)
     }
+    val uriHandler = LocalUriHandler.current
+    val currentText by rememberUpdatedState(value.text)
+    // En édition (champ actif et clavier affiché), un toucher place le curseur, même dans une adresse.
+    var focused by remember { mutableStateOf(false) }
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val keyboardShown = WindowInsets.isImeVisible
+    val editing by rememberUpdatedState(focused && keyboardShown)
 
     Row(modifier = modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         if (mode == NoteMode.LIST) {
@@ -93,7 +112,28 @@ fun NoteEditor(
             modifier = Modifier
                 .weight(1f)
                 .padding(start = if (mode == NoteMode.LIST) 0.dp else 18.dp, end = 18.dp, top = topPadding, bottom = bottomPadding)
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .onFocusChanged { focused = it.isFocused }
+                .then(
+                    if (mode != NoteMode.PLAIN) Modifier else Modifier.pointerInput(Unit) {
+                        // Hors édition, toucher une adresse soulignée l'ouvre, comme un clic sur Mac.
+                        // En édition (clavier affiché), le toucher place le curseur, adresse comprise ;
+                        // un appui long la sélectionne. L'état est lu au toucher, avant qu'il ne change.
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val editingAtDown = editing
+                            val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                waitForUpOrCancellation(PointerEventPass.Initial)
+                            } ?: return@awaitEachGesture
+                            if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+                            val result = layout ?: return@awaitEachGesture
+                            val url = EditorDecorations.linkToOpen(currentText, result.getOffsetForPosition(up.position), editingAtDown)
+                                ?: return@awaitEachGesture
+                            up.consume()
+                            runCatching { uriHandler.openUri(url) }
+                        }
+                    }
+                ),
             textStyle = TextStyle(
                 fontSize = fontSize.sp,
                 lineHeight = lineHeight.sp,
@@ -103,8 +143,8 @@ fun NoteEditor(
             cursorBrush = SolidColor(palette.accent),
             visualTransformation = transformation,
             keyboardOptions = KeyboardOptions(
-                autoCorrect = mode == NoteMode.PLAIN || mode == NoteMode.LIST,
-                capitalization = if (mode == NoteMode.MATH || mode == NoteMode.CODE) KeyboardCapitalization.None else KeyboardCapitalization.Sentences
+                autoCorrect = EditorDecorations.usesAutocorrection(mode),
+                capitalization = if (EditorDecorations.usesAutoCapitalization(mode)) KeyboardCapitalization.Sentences else KeyboardCapitalization.None
             ),
             onTextLayout = { layout = it }
         )
@@ -123,11 +163,10 @@ private fun ListGutter(
     Box(modifier = modifier.pointerInput(items, layout) {
         detectTapGestures { offset ->
             val result = layout ?: return@detectTapGestures
-            val y = offset.y - topPadding.toPx()
-            if (y < 0) return@detectTapGestures
-            val line = result.getLineForVerticalPosition(y)
-            val start = result.getLineStart(line)
-            items.firstOrNull { start >= it.start && start <= it.end }?.let(onToggle)
+            if (result.lineCount == 0) return@detectTapGestures
+            EditorDecorations.itemAt(items, offset.y - topPadding.toPx(), result.getLineBottom(result.lineCount - 1)) { y ->
+                result.getLineStart(result.getLineForVerticalPosition(y))
+            }?.let(onToggle)
         }
     }) {
         Canvas(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
@@ -192,21 +231,81 @@ object EditorDecorations {
     fun isHeading(trimmed: String) = trimmed.startsWith("#")
     fun isComment(trimmed: String) = trimmed.startsWith("//")
 
+    /**
+     * Ligne qui a une case en mode liste. Pas de case pour une ligne vide, l'en-tête de mode
+     * (première ligne), un titre « # », un commentaire « // », ni pour les lignes qui ont leur
+     * propre sens : rappel, thème, pièce jointe. Les cocher y ajoutait le déclencheur : le rappel
+     * était annulé sans un mot, le thème renommé, l'image sortie des pièces jointes. Seule
+     * exception : un rappel déjà coché (une ancienne version y a ajouté le déclencheur) garde sa
+     * case, cochée, pour qu'on puisse le décocher (w5-p4). Même règle que sur Apple
+     * (EditorTextRules.isListItem), cas partagés dans docs/vectors/list-items.json.
+     */
+    fun isListItem(line: String, isFirstLine: Boolean = false, trigger: String = "/x"): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || (isFirstLine && isModeHeader(trimmed))) return false
+        if (isHeading(trimmed) || isComment(trimmed)) return false
+        if (Reminders.isReminderLine(trimmed)) return isChecked(trimmed, trigger.ifEmpty { "/x" })
+        return !NoteThemes.isThemeLine(trimmed) && !NoteAttachments.isImageLine(trimmed)
+    }
+
+    /** Correction automatique du clavier : texte et listes seulement (jamais en math, en code ni au coffre). Même table que sur Apple. */
+    fun usesAutocorrection(mode: NoteMode): Boolean = mode == NoteMode.PLAIN || mode == NoteMode.LIST
+
+    /** Majuscule automatique en début de phrase, sauf en math et en code. Même table que sur Apple. */
+    fun usesAutoCapitalization(mode: NoteMode): Boolean = mode != NoteMode.MATH && mode != NoteMode.CODE
+
     /** Lignes « élément » du mode liste : positions dans le texte brut. */
     fun itemLines(text: String, trigger: String): List<ItemLine> {
         val items = mutableListOf<ItemLine>()
         var location = 0
         text.split("\n").forEachIndexed { index, line ->
-            val trimmed = line.trim()
             val end = location + line.length
-            val isHeader = index == 0 && isModeHeader(trimmed)
-            if (trimmed.isNotEmpty() && !isHeader && !isHeading(trimmed) && !isComment(trimmed)) {
-                items.add(ItemLine(location, end, isChecked(trimmed, trigger.ifEmpty { "/x" })))
+            if (isListItem(line, isFirstLine = index == 0, trigger = trigger)) {
+                items.add(ItemLine(location, end, isChecked(line.trim(), trigger.ifEmpty { "/x" })))
             }
             location = end + 1
         }
         return items
     }
+
+    /**
+     * Élément touché dans la marge, à la hauteur [y] comptée depuis le haut du texte. Sous la
+     * dernière ligne ([textBottom], dans la marge du bas), aucun : le toucher y cochait la
+     * dernière ligne, souvent un rappel (editor-5). [lineStartAt] : début de la ligne à cette hauteur.
+     */
+    fun itemAt(items: List<ItemLine>, y: Float, textBottom: Float, lineStartAt: (Float) -> Int): ItemLine? {
+        if (y < 0f || y > textBottom) return null
+        val start = lineStartAt(y)
+        return items.firstOrNull { start >= it.start && start <= it.end }
+    }
+
+    /**
+     * Adresses web du texte (mode texte) : la place soulignée et l'adresse à ouvrir (« www.… » en
+     * https). La ponctuation qui suit l'adresse n'en fait pas partie (« voir https://exemple.be. »),
+     * une parenthèse fermante seulement si elle ne ferme rien dans l'adresse.
+     */
+    fun links(text: String): List<Pair<IntRange, String>> = URL_REGEX.findAll(text).mapNotNull { match ->
+        var address = match.value
+        while (address.isNotEmpty()) {
+            val last = address.last()
+            val trailing = last in ".,;:!?]}" || (last == ')' && address.count { it == ')' } > address.count { it == '(' })
+            if (!trailing) break
+            address = address.dropLast(1)
+        }
+        if (address.isEmpty()) return@mapNotNull null
+        val url = if (address.startsWith("www.", ignoreCase = true)) "https://$address" else address
+        (match.range.first until match.range.first + address.length) to url
+    }.toList()
+
+    /** Adresse à ouvrir quand on touche la position [offset], null hors d'une adresse. */
+    fun urlAt(text: String, offset: Int): String? = links(text).firstOrNull { offset in it.first }?.second
+
+    /**
+     * Adresse qu'un toucher ouvre (w5-a2). En édition (champ actif, clavier
+     * affiché), toucher une adresse y place le curseur comme ailleurs dans le
+     * texte : null. En lecture (clavier fermé), il l'ouvre, comme un clic sur Mac.
+     */
+    fun linkToOpen(text: String, offset: Int, editing: Boolean): String? = if (editing) null else urlAt(text, offset)
 
     /** Coche / décoche une ligne en ajoutant ou retirant le déclencheur. */
     fun toggleItem(value: TextFieldValue, item: ItemLine, trigger: String): TextFieldValue {
@@ -238,7 +337,10 @@ object EditorDecorations {
         val lineStart = next.text.lastIndexOf('\n', cursor - 2).let { if (it < 0) 0 else it + 1 }
         val previousLine = next.text.substring(lineStart, cursor - 1)
         val marker = MARKER_REGEX.find(previousLine)?.value ?: return null
-        val rest = previousLine.substring(marker.length).trim()
+        // La ligne entière, comme sur Apple : Entrée entre la puce et le texte coupe la
+        // ligne ; seule une puce vraiment vide est retirée.
+        val lineEnd = next.text.indexOf('\n', cursor).let { if (it < 0) next.text.length else it }
+        val rest = (previousLine.substring(marker.length) + next.text.substring(cursor, lineEnd)).trim()
         return if (rest.isEmpty()) {
             // Puce vide : on la retire au lieu d'en ajouter une.
             val text = next.text.removeRange(lineStart, cursor)
@@ -270,7 +372,8 @@ object EditorDecorations {
                     when {
                         isHeading(trimmed) -> add(SpanStyle(fontWeight = FontWeight.Bold), start, end)
                         isComment(trimmed) -> add(secondary, start, end)
-                        else -> {
+                        // Rappel, thème, pièce jointe : pas un élément (ni case, ni barré).
+                        isListItem(line, isFirstLine = index == 0, trigger = trigger) -> {
                             val checked = isChecked(trimmed, trigger.ifEmpty { "/x" })
                             if (checked) add(SpanStyle(color = palette.secondary, textDecoration = TextDecoration.LineThrough), start, end)
                             MARKER_REGEX.find(line)?.let { add(SpanStyle(color = palette.line), start + it.range.first, start + it.range.last + 1) }
@@ -285,7 +388,7 @@ object EditorDecorations {
             }
         }
         if (mode == NoteMode.PLAIN) {
-            URL_REGEX.findAll(text).forEach { add(SpanStyle(color = palette.accent2, textDecoration = TextDecoration.Underline), it.range.first, it.range.last + 1) }
+            links(text).forEach { (range, _) -> add(SpanStyle(color = palette.accent2, textDecoration = TextDecoration.Underline), range.first, range.last + 1) }
         }
     }
 

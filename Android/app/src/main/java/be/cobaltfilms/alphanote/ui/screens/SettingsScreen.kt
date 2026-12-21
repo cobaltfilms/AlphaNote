@@ -72,10 +72,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import be.cobaltfilms.alphanote.ai.AISettingsRepository
 import be.cobaltfilms.alphanote.ai.FormulaDraftFeature
 import be.cobaltfilms.alphanote.ai.ModeRoutingFeature
+import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.sync.SyncRunState
+import be.cobaltfilms.alphanote.sync.NextcloudPasswordField
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 import be.cobaltfilms.alphanote.sync.LanPairingCode
@@ -104,6 +107,8 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
     var localServerUrl by remember { mutableStateOf(syncSettings.nextcloudServerUrl) }
     var localUsername by remember { mutableStateOf(syncSettings.nextcloudUsername) }
     var localPassword by remember { mutableStateOf("") }
+    /** Serveur et identifiant affichés quand le mot de passe a été tapé ; null : rien de tapé à garder. */
+    var passwordTypedFor by remember { mutableStateOf<NextcloudPasswordField.Account?>(null) }
     var passwordVisible by remember { mutableStateOf(false) }
     var intervalText by remember { mutableStateOf(syncSettings.syncIntervalMinutes.toString()) }
     var confirmRestore by remember { mutableStateOf(false) }
@@ -117,11 +122,29 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
     val lanPaired by viewModel.lanSync.pairedName.collectAsState()
     val lanState by viewModel.lanSync.state.collectAsState()
     val lanNeedsRepairing by viewModel.lanSync.needsRepairing.collectAsState()
+    val lanPairing by viewModel.lanSync.pairing.collectAsState()
     var lanCode by remember { mutableStateOf("") }
     var lanMessage by remember { mutableStateOf("") }
 
     LaunchedEffect(syncSettings.nextcloudServerUrl) { localServerUrl = syncSettings.nextcloudServerUrl }
     LaunchedEffect(syncSettings.nextcloudUsername) { localUsername = syncSettings.nextcloudUsername }
+
+    /**
+     * Le mot de passe tapé est gardé quand la synchro est activée ou la page
+     * quittée, comme sur Mac et iOS (sinon il était perdu sans « Enregistrer »).
+     * Avec le serveur et l'identifiant pour lesquels il a été tapé, jamais
+     * avec des champs encore en cours de saisie (w5-a6). Rend vrai s'il part.
+     */
+    fun saveTypedNextcloudPassword(enableSync: Boolean = false): Boolean {
+        val account = NextcloudPasswordField.accountForAutomaticSave(
+            passwordTypedFor, NextcloudPasswordField.Account(localServerUrl, localUsername)
+        )
+        if (localPassword.isEmpty() || account == null) return false
+        viewModel.saveNextcloudAccount(account, localPassword, enableSync)
+        localPassword = ""
+        passwordTypedFor = null
+        return true
+    }
 
     // Une rubrique à la fois : la page d'accueil liste les rubriques.
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
@@ -191,7 +214,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 if (lanEnabled) {
                     val paired = lanPaired
                     if (lanNeedsRepairing) {
-                        Text("La synchro Wi-Fi est maintenant chiffrée. L'ancien appairage, qui ne l'était pas, a été effacé : appairez de nouveau, avec AlphaNote à jour sur le Mac.", style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                        Text(LanSyncCoordinator.REPAIRING_NOTICE, style = MaterialTheme.typography.bodySmall, color = palette.timer)
                     }
                     if (paired != null) {
                         Text("Appairé avec $paired", style = MaterialTheme.typography.bodyMedium)
@@ -201,8 +224,15 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         }
                     } else {
                         Text("Sur le Mac, ouvrez Réglages › Synchronisation › Réseau local et appuyez sur « Appairer un téléphone ». Recopiez ici le code de 16 caractères : il sert une seule fois.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        // Un code incomplet ou mal recopié grise le bouton : on dit pourquoi.
+                        val codeIncomplete = lanCode.isNotBlank() && LanPairingCode.normalize(lanCode) == null
                         OutlinedTextField(
                             modifier = Modifier.fillMaxWidth(),
+                            // Pendant l'appairage, ni le code ni le bouton ne changent : un second envoi serait refusé par le Mac.
+                            enabled = !lanPairing,
+                            supportingText = if (codeIncomplete) {
+                                { Text("16 lettres et chiffres, tels qu'affichés sur le Mac (les tirets sont facultatifs).") }
+                            } else null,
                             value = lanCode,
                             // Lettres et chiffres seulement ; les tirets de l'affichage du Mac sont facultatifs.
                             onValueChange = { typed -> lanCode = typed.uppercase().filter { it.isLetterOrDigit() || it == '-' || it == ' ' }.take(LanPairingCode.LENGTH + 3) },
@@ -212,9 +242,11 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                             label = { Text("Code affiché sur le Mac") },
                             placeholder = { Text("XXXX-XXXX-XXXX-XXXX") }
                         )
-                        Button(modifier = Modifier.fillMaxWidth(), enabled = LanPairingCode.normalize(lanCode) != null, onClick = {
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = !lanPairing && LanPairingCode.normalize(lanCode) != null, onClick = {
+                            lanMessage = ""
                             viewModel.pairLan(lanCode) { message -> lanMessage = message; if (message.startsWith("Appairé")) lanCode = "" }
                         }) { Text("Appairer") }
+                        if (lanPairing) Text("Recherche du Mac sur le Wi-Fi…", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                     }
                     Text(lanStatusText(lanState, dateFormat), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                     if (lanMessage.isNotBlank()) Text(lanMessage, style = MaterialTheme.typography.bodySmall, color = palette.accent)
@@ -232,6 +264,9 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 }
             }
 
+            // Page quittée (retour, autre rubrique, écran fermé) : le mot de passe tapé est gardé.
+            if (page == "synchro") androidx.compose.runtime.DisposableEffect(Unit) { onDispose { saveTypedNextcloudPassword() } }
+
             if (page == "synchro") SettingsCard("Synchronisation Nextcloud") {
                 Text("Mêmes notes que sur le Mac : dossier AlphaNote/notes de ton Nextcloud, un JSON par note.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                 OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localServerUrl, onValueChange = { localServerUrl = it }, singleLine = true,
@@ -242,7 +277,8 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     } else null)
                 OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localUsername, onValueChange = { localUsername = it }, singleLine = true, label = { Text("Identifiant") })
                 OutlinedTextField(
-                    modifier = Modifier.fillMaxWidth(), value = localPassword, onValueChange = { localPassword = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), value = localPassword, singleLine = true,
+                    onValueChange = { localPassword = it; passwordTypedFor = NextcloudPasswordField.Account(localServerUrl, localUsername) },
                     label = { Text(if (syncSettings.hasPassword) "Nouveau mot de passe d'application" else "Mot de passe d'application") },
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = { TextButton(onClick = { passwordVisible = !passwordVisible }) { Text(if (passwordVisible) "Cacher" else "Voir") } },
@@ -250,11 +286,11 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(modifier = Modifier.weight(1f), onClick = {
-                        val normalized = if (localServerUrl.isNotBlank() && !localServerUrl.startsWith("http")) "https://$localServerUrl" else localServerUrl.trim().removeSuffix("/")
-                        viewModel.setNextcloudServerUrl(normalized)
+                        viewModel.setNextcloudServerUrl(NextcloudPasswordField.normalizedServer(localServerUrl))
                         viewModel.setNextcloudUsername(localUsername.trim())
                         if (localPassword.isNotEmpty()) viewModel.setNextcloudPassword(localPassword)
                         localPassword = ""
+                        passwordTypedFor = null
                     }) { Text("Enregistrer") }
                     OutlinedButton(modifier = Modifier.weight(1f), onClick = viewModel::testNextcloudConnection) { Text("Tester") }
                 }
@@ -263,7 +299,10 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     onValueChange = { v -> intervalText = v.filter { it.isDigit() }.take(4); intervalText.toIntOrNull()?.let(viewModel::setSyncIntervalMinutes) },
                     label = { Text("Intervalle (minutes)") }
                 )
-                SwitchSetting("Synchronisation automatique", "Au lancement, toutes les N minutes, et 30 s après une modification.", syncSettings.syncEnabled, viewModel::setSyncEnabled)
+                SwitchSetting("Synchronisation automatique", "Au lancement, toutes les N minutes, et 30 s après une modification.", syncSettings.syncEnabled) { enabled ->
+                    // Le mot de passe tapé d'abord : la synchro activée le trouve.
+                    if (!enabled || !saveTypedNextcloudPassword(enableSync = true)) viewModel.setSyncEnabled(enabled)
+                }
                 Text(syncStatusText(syncStatus, syncSettings.lastSyncAt, dateFormat), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                 if (syncMessage.isNotBlank()) Text(syncMessage, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -306,20 +345,11 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             }
 
             if (page == "ia") SettingsCard("Moteurs en service") {
-                EngineRow(
-                    "Classement des demandes", if (aiSettings.enabled) "Serveur JEV" else "Modèle local",
-                    if (aiSettings.enabled) "Le serveur classe la demande ; s'il ne répond pas, le modèle du téléphone prend le relais."
-                    else "Un petit modèle sur le téléphone classe la demande (calcul, liste, minuteur, code, texte), hors ligne."
-                )
-                EngineRow(
-                    "Rédaction des formules",
-                    when { !aiSettings.formulaDraftEnabled -> "Désactivée"; aiSettings.enabled -> "Serveur JEV"; else -> "Indisponible" },
-                    when {
-                        !aiSettings.formulaDraftEnabled -> "Les demandes en mots ne deviennent pas des formules."
-                        aiSettings.enabled -> "Une demande en mots (« aire d'un cercle de rayon 3 ») devient une formule, gardée seulement si la note sait la calculer."
-                        else -> "Il faut un serveur JEV : le téléphone n'a pas de modèle capable de rédiger."
-                    }
-                )
+                // Comme le routage le fait vraiment : sans URL, le modèle local classe.
+                val classifier = aiSettings.classificationEngine
+                EngineRow("Classement des demandes", classifier.first, classifier.second)
+                val drafter = aiSettings.formulaEngine
+                EngineRow("Rédaction des formules", drafter.first, drafter.second)
                 Text("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale du téléphone (Google, éventuellement en ligne).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
 
@@ -332,18 +362,27 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 if (aiSettings.enabled) {
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") },
                         placeholder = { Text("https://jev.exemple.com") },
-                        isError = cleartextRefused(localJevUrl, localOnly = true),
-                        supportingText = if (cleartextRefused(localJevUrl, localOnly = true)) {
-                            { Text(be.cobaltfilms.alphanote.services.CleartextPolicy.JEV_HTTP_REFUSED) }
-                        } else null)
+                        isError = be.cobaltfilms.alphanote.services.CleartextPolicy.jevRefusal(localJevUrl) != null,
+                        supportingText = be.cobaltfilms.alphanote.services.CleartextPolicy.jevRefusal(localJevUrl)?.let { refusal -> { Text(refusal) } })
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessId, onValueChange = { localAccessId = it }, singleLine = true,
                         label = { Text("Jeton d'accès — Client ID") }, supportingText = { Text("Cloudflare Access ; vide pour un serveur local ou Tailscale.") })
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localAccessSecret, onValueChange = { localAccessSecret = it }, singleLine = true,
                         label = { Text("Jeton d'accès — Client Secret") }, visualTransformation = PasswordVisualTransformation())
+                    // Le Keystore n'a pas donné le secret : dit ici, et relu à l'ouverture de la page.
+                    LaunchedEffect(Unit) { viewModel.retryAccessSecretRead() }
+                    if (aiSettings.accessSecretRefused) {
+                        Text(AISettingsRepository.ACCESS_SECRET_READ_REFUSED_SETTINGS, style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                    }
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localDelai, onValueChange = { localDelai = it.filter(Char::isDigit).take(3) }, singleLine = true, label = { Text("Délai (secondes)") })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(modifier = Modifier.weight(1f), onClick = { viewModel.setJevUrl(localJevUrl); viewModel.setJevAccessToken(localAccessId, localAccessSecret); localDelai.toIntOrNull()?.let { viewModel.setJevDelaiMs(it * 1000) } }) { Text("Enregistrer") }
-                        OutlinedButton(modifier = Modifier.weight(1f), onClick = viewModel::testJev) { Text("Tester") }
+                        // Les deux tests prennent ce qui est saisi, même pas encore enregistré.
+                        OutlinedButton(modifier = Modifier.weight(1f), onClick = { viewModel.testJev(localJevUrl, localAccessId, localAccessSecret, localDelai) }) { Text("Tester") }
+                    }
+                    if (aiSettings.formulaDraftEnabled) {
+                        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { viewModel.testJevFormula(localJevUrl, localAccessId, localAccessSecret, localDelai) }) {
+                            Text("Tester une formule (7 à 20 s)")
+                        }
                     }
                     if (aiTestResult.isNotBlank()) Text(aiTestResult, style = MaterialTheme.typography.bodySmall, color = palette.accent)
                     var details by remember { mutableStateOf(false) }
@@ -351,6 +390,8 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     if (details) {
                         Text("Classement : un champ « mode » (${ModeRoutingFeature.modeField.choices.joinToString(", ")}).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         Text(ModeRoutingFeature.modeField.description, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Text("Rangement par rayon, à la demande (« Ranger avec JEV ») : seul cas où le contenu de notes est envoyé — le titre et les ${ThemeClassificationFeature.EXCERPT_LENGTH} premiers caractères de chaque note sans thème. Jamais une note sécurisée.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Text(ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.rayonField.description, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = palette.secondary)
                         Text("Formules :", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         Text(FormulaDraftFeature.systemPrompt, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = palette.secondary)
                     }
@@ -373,7 +414,9 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     is UpdateManager.Phase.ReadyToInstall -> Button(onClick = { viewModel.installUpdate(phase.file) }) { Text("Installer ${phase.info.version}") }
                     is UpdateManager.Phase.Failed -> Text(phase.message, color = palette.timer, style = MaterialTheme.typography.bodySmall)
                 }
-                OutlinedButton(onClick = viewModel::checkForUpdates) { Text("Vérifier maintenant") }
+                Text("Vérifié une fois au lancement, puis à la demande : la vérification ne contacte que le canal ci-dessus, qui voit votre adresse IP.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                // Pas pendant une vérification ou un téléchargement ; une mise à jour prête reste prête, sauf si une plus récente existe.
+                OutlinedButton(onClick = viewModel::checkForUpdates, enabled = updatePhase.canCheck) { Text("Vérifier maintenant") }
             }
 
             if (page == "avance") SettingsCard("Avancé") {
@@ -466,7 +509,8 @@ private fun lanStatusText(state: LanSyncCoordinator.State, dateFormat: SimpleDat
     LanSyncCoordinator.State.Syncing -> "Synchronisation avec le Mac…"
     LanSyncCoordinator.State.NotFound -> "Mac introuvable sur ce Wi-Fi : est-il allumé, sur le même réseau ?"
     is LanSyncCoordinator.State.Done -> "Dernière synchro : ${dateFormat.format(Date(state.at))} — ${state.applied} reçue(s), ${state.pushed} envoyée(s)." +
-        if (state.refused > 0) " ${state.refused} note(s) trop lourde(s) ou refusée(s) par le Mac." else ""
+        (if (state.refused > 0) " ${state.refused} note(s) trop lourde(s) ou refusée(s) par le Mac." else "") +
+        (if (state.withheld > 0) " ${state.withheld} note(s) sécurisée(s) dont le texte n'était pas chiffré sont restées ici : ouvrez le coffre pour les chiffrer." else "")
     is LanSyncCoordinator.State.Failed -> state.message
 }
 

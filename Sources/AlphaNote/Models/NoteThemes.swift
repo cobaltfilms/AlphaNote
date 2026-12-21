@@ -28,12 +28,17 @@ enum NoteThemes {
     /// Thème écrit dans la note (dernière ligne « thème : … »), sinon nil.
     static func explicit(in content: String) -> String? {
         for raw in content.components(separatedBy: "\n").reversed() {
-            guard let match = line.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
-                  let range = Range(match.range(at: 1), in: raw) else { continue }
-            let name = normalized(String(raw[range]))
-            if !name.isEmpty { return name }
+            if let name = name(inLine: raw) { return name }
         }
         return nil
+    }
+
+    /// Nom porté par une ligne de thème, nil si la ligne n'en est pas une ou s'il est vide.
+    private static func name(inLine raw: String) -> String? {
+        guard let match = line.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let range = Range(match.range(at: 1), in: raw) else { return nil }
+        let name = normalized(String(raw[range]))
+        return name.isEmpty ? nil : name
     }
 
     /// Nom présentable : espaces resserrés, longueur bornée.
@@ -47,14 +52,28 @@ enum NoteThemes {
         normalized(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "fr_FR")).lowercased()
     }
 
+    /// Retire le thème lu (`explicit`) : sa ligne, et celles qui répètent ce
+    /// même thème. Les autres lignes qui ressemblent à un thème (« theme: dark »
+    /// d'un fichier de réglages, une phrase « Thème : … ») restent : c'est du
+    /// texte. Même règle qu'Android (docs/vectors/theme-lines.json).
     static func removingTheme(from content: String) -> String {
-        content.components(separatedBy: "\n").filter { !isThemeLine($0) }.joined(separator: "\n")
+        guard let current = explicit(in: content) else { return content }
+        let target = key(current)
+        return content.components(separatedBy: "\n").filter { raw in
+            name(inLine: raw).map { key($0) != target } ?? true
+        }.joined(separator: "\n")
     }
 
     /// Écrit (ou retire, si `theme` est nil ou vide) la ligne de thème. Elle se
     /// place en fin de texte, avant les pièces jointes qui ferment la note.
     static func settingTheme(_ theme: String?, in content: String) -> String {
-        var lines = removingTheme(from: content).components(separatedBy: "\n")
+        appendingThemeLine(theme, to: removingTheme(from: content))
+    }
+
+    /// Ajoute la ligne de thème en fin de texte (avant les pièces jointes), sans
+    /// rien retirer : elle est la dernière, donc celle qui est lue.
+    static func appendingThemeLine(_ theme: String?, to content: String) -> String {
+        var lines = content.components(separatedBy: "\n")
         let name = theme.map(normalized) ?? ""
         guard !name.isEmpty else { return lines.joined(separator: "\n") }
 
@@ -70,8 +89,7 @@ enum NoteThemes {
     /// Texte utile au classement : sans en-tête de mode, thème, rappels ni pièces jointes.
     static func classifiableText(title: String, content: String) -> (title: String, body: String) {
         var lines = content.components(separatedBy: "\n").filter {
-            !isThemeLine($0) && !NoteAttachments.isImageLine($0)
-                && !$0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("rappel ")
+            !isThemeLine($0) && !NoteAttachments.isImageLine($0) && !Reminders.isReminderLine($0)
         }
         if let first = lines.first, EditorTextRules.isModeHeader(first.trimmingCharacters(in: .whitespaces)) {
             let header = first.trimmingCharacters(in: .whitespaces)

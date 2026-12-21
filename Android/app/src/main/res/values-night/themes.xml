@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Appareil en mode sombre : les couleurs de nuit de la liste des notes
+         (thème par défaut, « Encre & or »). -->
+    <style name="Theme.AlphaNote" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF1D1812</item>
+        <item name="android:statusBarColor">#FF14110D</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

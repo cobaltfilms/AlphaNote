@@ -24,6 +24,17 @@ struct Note: Codable, Identifiable, Equatable {
     /// Note sécurisée (« vault » en première ligne) : corps chiffré au repos.
     var isVault: Bool { keyword == VaultEnvelope.keyword || VaultEnvelope.isSealed(content) }
 
+    /// Note vide, qu'on peut jeter sans rien perdre : ni texte (une pièce
+    /// jointe compte comme du texte), ni titre, ni épingle, pas archivée. Le
+    /// nettoyage des notes vides et la navigation ne suppriment qu'elles, et
+    /// seules elles se suppriment sans confirmation. Même règle qu'Android
+    /// (domain/EmptyNotes.kt).
+    var isDisposable: Bool {
+        content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isPinned && !archived
+    }
+
     init(
         id: Int64? = nil,
         uuid: String = UUID().uuidString.lowercased(),
@@ -164,11 +175,22 @@ extension Note {
         fetchAll(includeDeleted: false)
     }
 
+    /// Comme `fetchAll()`, mais nil quand la lecture échoue : qui retire ce
+    /// qui n'est plus dans la base (minuteurs, rappels) ne doit pas prendre
+    /// une erreur de lecture pour une base vide.
+    static func fetchAllIfReadable() -> [Note]? {
+        read(includeDeleted: false)
+    }
+
     static func fetchAllIncludingDeleted() -> [Note] {
         fetchAll(includeDeleted: true)
     }
 
     private static func fetchAll(includeDeleted: Bool) -> [Note] {
+        read(includeDeleted: includeDeleted) ?? []
+    }
+
+    private static func read(includeDeleted: Bool) -> [Note]? {
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             return try dbQueue.read { db in
@@ -181,7 +203,7 @@ extension Note {
             }
         } catch {
             print("[Note] fetchAll error: \(error)")
-            return []
+            return nil
         }
     }
 
@@ -250,6 +272,59 @@ extension Note {
         }
     }
 
+    /// Titre, épingle et archive seuls, quand ils ont changé : le texte n'est
+    /// pas touché (note sécurisée dont le texte attend le coffre).
+    static func updateMetadata(_ note: Note) {
+        guard let id = note.id else { return }
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            try dbQueue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE note
+                    SET title = ?, isPinned = ?, archived = ?, updatedAt = ?, lastModifiedByDeviceId = ?
+                    WHERE id = ? AND (title IS NOT ? OR isPinned IS NOT ? OR archived IS NOT ?)
+                    """,
+                    arguments: [note.title, note.isPinned, note.archived, Date(), DeviceIdentity.currentDeviceID,
+                                id, note.title, note.isPinned, note.archived]
+                )
+            }
+        } catch {
+            print("[Note] updateMetadata error: \(error)")
+        }
+    }
+
+    /// Enregistre une frappe : le texte seulement (contenu, mot-clé, date,
+    /// appareil). Titre, épingle, archive et état de synchro restent ceux de
+    /// la base : une copie en mémoire restée en retard sur une synchro ne les
+    /// ramène jamais en arrière. Une note supprimée ailleurs pendant la frappe
+    /// revit : la frappe est la version la plus récente.
+    static func updateText(_ note: Note) {
+        guard let id = note.id else { return }
+        var typed = note
+        typed.detectKeyword()
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            try dbQueue.write { db in
+                try db.execute(
+                    sql: """
+                    UPDATE note
+                    SET content = ?,
+                        keyword = ?,
+                        updatedAt = ?,
+                        lastModifiedByDeviceId = ?,
+                        isDeleted = 0,
+                        deletedAt = NULL
+                    WHERE id = ?
+                    """,
+                    arguments: [typed.content, typed.keyword, Date(), DeviceIdentity.currentDeviceID, id]
+                )
+            }
+        } catch {
+            print("[Note] updateText error: \(error)")
+        }
+    }
+
     static func delete(_ note: Note) {
         guard note.id != nil else { return }
         softDelete(note)
@@ -277,30 +352,10 @@ extension Note {
         }
     }
 
-    static func deleteEmpty() {
-        let dbQueue = DatabaseManager.shared.getDBQueue()
-        do {
-            try dbQueue.write { db in
-                try db.execute(
-                    sql: """
-                    UPDATE note
-                    SET isDeleted = 1,
-                        deletedAt = ?,
-                        updatedAt = ?,
-                        lastModifiedByDeviceId = ?
-                    WHERE trim(content) = '' AND isDeleted = 0
-                    """,
-                    arguments: [Date(), Date(), DeviceIdentity.currentDeviceID]
-                )
-            }
-        } catch {
-            print("[Note] deleteEmpty error: \(error)")
-        }
-    }
-
     /// Enregistre une note reçue d'une synchro (Wi-Fi ou Nextcloud). Une note
     /// dont l'UUID n'est pas valide est refusée : cet UUID deviendrait un nom
-    /// de dossier (`NoteIdentifier`).
+    /// de dossier (`NoteIdentifier`). Écrase la ligne sans comparer : les
+    /// synchros passent par `mergeFromSync`.
     @discardableResult
     static func saveFromSync(_ note: Note) -> Bool {
         guard NoteIdentifier.isValidUUID(note.uuid) else {
@@ -311,24 +366,7 @@ extension Note {
         do {
             try dbQueue.write { db in
                 if var existing = try Note.filter(Column("uuid") == note.uuid).fetchOne(db) {
-                    existing.content = note.content
-                    existing.keyword = note.keyword
-                    existing.title = note.title
-                    existing.position = note.position
-                    existing.isPinned = note.isPinned
-                    existing.archived = note.archived
-                    existing.isDeleted = note.isDeleted
-                    existing.deletedAt = note.deletedAt
-                    existing.lastSyncedAt = note.lastSyncedAt
-                    existing.lastModifiedByDeviceId = note.lastModifiedByDeviceId
-                    if !note.aiSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        existing.aiSummary = note.aiSummary
-                    }
-                    if note.aiLastProcessedAt != nil {
-                        existing.aiLastProcessedAt = note.aiLastProcessedAt
-                    }
-                    existing.createdAt = note.createdAt
-                    existing.updatedAt = note.updatedAt
+                    existing.takeSyncedFields(of: note)
                     try existing.update(db)
                 } else {
                     var inserted = note
@@ -341,6 +379,105 @@ extension Note {
             print("[Note] saveFromSync error: \(error)")
             return false
         }
+    }
+
+    /// Ce qu'a donné une note reçue d'une synchro.
+    struct SyncMergeResult: Equatable {
+        /// La note telle qu'elle est en base après coup : la version reçue si
+        /// elle l'a emporté, sinon la ligne d'ici, intacte.
+        let stored: CloudNoteDTO
+        /// La version reçue a été écrite.
+        let written: Bool
+        /// Elle a supprimé une note qui était vivante ici.
+        let deletedHere: Bool
+    }
+
+    /// Fusionne une note reçue (Nextcloud ou Wi-Fi) en une seule transaction :
+    /// la ligne est relue au moment d'écrire, et la version reçue n'est écrite
+    /// que si elle l'emporte sur elle (`SyncEngine.resolveConflict`). Une
+    /// modification enregistrée pendant la synchro n'est donc jamais remplacée
+    /// par une version plus ancienne. Nil : identifiant refusé, ou la base n'a
+    /// pas pu écrire.
+    static func mergeFromSync(_ incoming: CloudNoteDTO, lastSyncedAt: Date?) -> SyncMergeResult? {
+        guard NoteIdentifier.isValidUUID(incoming.uuid) else {
+            NSLog("AlphaNote — synchro : note refusée, identifiant invalide.")
+            return nil
+        }
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            return try dbQueue.write { db -> SyncMergeResult in
+                guard var existing = try Note.filter(Column("uuid") == incoming.uuid).fetchOne(db) else {
+                    var inserted = incoming.toNote(existingID: nil, lastSyncedAt: lastSyncedAt)
+                    try inserted.insert(db)
+                    return SyncMergeResult(stored: CloudNoteDTO(note: inserted), written: true, deletedHere: false)
+                }
+                let current = CloudNoteDTO(note: existing)
+                let winner = SyncEngine.resolveConflict(current, incoming)
+                guard winner != current else {
+                    return SyncMergeResult(stored: current, written: false, deletedHere: false)
+                }
+                existing.takeSyncedFields(of: winner.toNote(existingID: existing.id, lastSyncedAt: lastSyncedAt))
+                try existing.update(db)
+                return SyncMergeResult(stored: CloudNoteDTO(note: existing), written: true,
+                                       deletedHere: existing.isDeleted && !current.isDeleted)
+            }
+        } catch {
+            print("[Note] mergeFromSync error: \(error)")
+            return nil
+        }
+    }
+
+    /// Nettoyage automatique d'une note vide (réglage « auto-cleanup ») et
+    /// navigation : elle n'est supprimée que si elle est encore vide en base
+    /// (`isDisposable` : une synchro a pu la remplir, la renommer, l'épingler
+    /// ou l'archiver depuis) et si sa dernière version vient de cet appareil
+    /// (celle d'un autre appareil est laissée à son propre nettoyage). La
+    /// suppression est datée juste après cette version vide, pas maintenant :
+    /// un texte tapé ailleurs après elle l'emporte toujours, et la même version
+    /// vide, sur un autre appareil, perd et disparaît.
+    @discardableResult
+    static func deleteIfStillBlank(_ note: Note, now: Date = Date()) -> Bool {
+        guard let id = note.id else { return false }
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            return try dbQueue.write { db -> Bool in
+                guard var row = try Note.fetchOne(db, key: id), !row.isDeleted, row.isDisposable,
+                      row.lastModifiedByDeviceId.isEmpty || row.lastModifiedByDeviceId == DeviceIdentity.currentDeviceID
+                else { return false }
+                row.isDeleted = true
+                row.deletedAt = now
+                row.updatedAt = CloudNoteDTO.wholeMilliseconds(row.updatedAt).addingTimeInterval(0.001)
+                row.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
+                try row.update(db)
+                return true
+            }
+        } catch {
+            print("[Note] deleteIfStillBlank error: \(error)")
+            return false
+        }
+    }
+
+    /// Champs qu'une version reçue d'une synchro remplace (le résumé IA reste
+    /// s'il n'en apporte pas).
+    private mutating func takeSyncedFields(of note: Note) {
+        content = note.content
+        keyword = note.keyword
+        title = note.title
+        position = note.position
+        isPinned = note.isPinned
+        archived = note.archived
+        isDeleted = note.isDeleted
+        deletedAt = note.deletedAt
+        lastSyncedAt = note.lastSyncedAt
+        lastModifiedByDeviceId = note.lastModifiedByDeviceId
+        if !note.aiSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            aiSummary = note.aiSummary
+        }
+        if note.aiLastProcessedAt != nil {
+            aiLastProcessedAt = note.aiLastProcessedAt
+        }
+        createdAt = note.createdAt
+        updatedAt = note.updatedAt
     }
 
     static func markLastSynced(forUUID uuid: String, at date: Date) {
@@ -357,14 +494,18 @@ extension Note {
         }
     }
 
-    static func purgeDeleted(before cutoff: Date) {
+    /// Retire les suppressions plus anciennes que `cutoff`, sauf les notes de `keeping`.
+    static func purgeDeleted(before cutoff: Date, keeping kept: Set<String> = []) {
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             try dbQueue.write { db in
-                try db.execute(
-                    sql: "DELETE FROM note WHERE isDeleted = 1 AND deletedAt IS NOT NULL AND deletedAt < ?",
+                let uuids = try String.fetchAll(
+                    db, sql: "SELECT uuid FROM note WHERE isDeleted = 1 AND deletedAt IS NOT NULL AND deletedAt < ?",
                     arguments: [cutoff]
-                )
+                ).filter { !kept.contains($0) }
+                for uuid in uuids {
+                    try db.execute(sql: "DELETE FROM note WHERE uuid = ? AND isDeleted = 1", arguments: [uuid])
+                }
             }
         } catch {
             print("[Note] purgeDeleted error: \(error)")

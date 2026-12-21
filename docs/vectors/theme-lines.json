@@ -1,0 +1,56 @@
+{
+  "comment": "Écrire ou retirer le thème (NoteThemes.settingTheme, NoteAttachments.addingVoiceNote). Lu par ThemesAndVoiceTests.swift (Mac, iOS) et NoteThemesTest.kt (Android). La lecture ne change pas : le thème est la dernière ligne « thème : … » (explicit). L'écriture ne retire que ce thème-là : sa ligne et celles qui répètent le même thème ; une autre ligne qui ressemble à un thème (« theme: dark » d'un fichier de réglages, une phrase « Thème : … ») reste, c'est du texte. 'theme' null : retirer.",
+  "set": [
+    {
+      "name": "remplacer",
+      "content": "Réunion\nthème : Travail",
+      "theme": "Perso",
+      "expected": "Réunion\nthème : Perso"
+    },
+    {
+      "name": "retirer",
+      "content": "Réunion\nthème : Travail",
+      "theme": null,
+      "expected": "Réunion"
+    },
+    {
+      "name": "ajouter avant les pièces jointes",
+      "content": "Repérage\n![image](att:p.jpg)",
+      "theme": "Tournage",
+      "expected": "Repérage\nthème : Tournage\n![image](att:p.jpg)"
+    },
+    {
+      "name": "une ligne de réglages reste",
+      "content": "code\ntheme: dark\nfont: mono\nthème : Informatique",
+      "theme": "Outils",
+      "expected": "code\ntheme: dark\nfont: mono\nthème : Outils"
+    },
+    {
+      "name": "retirer laisse la ligne de réglages",
+      "content": "code\ntheme: dark\nthème : Informatique",
+      "theme": null,
+      "expected": "code\ntheme: dark"
+    },
+    {
+      "name": "une phrase qui commence par « Thème : » reste",
+      "content": "Thème : la liberté, dissertation à rendre lundi\nplan en trois parties\nthème : École",
+      "theme": "Travail",
+      "expected": "Thème : la liberté, dissertation à rendre lundi\nplan en trois parties\nthème : Travail"
+    },
+    {
+      "name": "le même thème répété (fusion) part en entier",
+      "content": "Idée\nthème : Travail\nsuite\nThème : travail",
+      "theme": "Perso",
+      "expected": "Idée\nsuite\nthème : Perso"
+    }
+  ],
+  "voice": [
+    {
+      "name": "note vocale : la ligne de réglages reste, le thème reste en dernier",
+      "content": "code\ntheme: dark\nthème : Travail",
+      "audio": "a.m4a",
+      "transcript": "Appeler le client",
+      "expected": "code\ntheme: dark\n\nAppeler le client\nthème : Travail\n![audio](att:a.m4a)"
+    }
+  ]
+}

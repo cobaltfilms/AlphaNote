@@ -15,6 +15,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 
@@ -49,8 +52,12 @@ class NoteOrganizerTest {
     }
 
     @Test fun meaningfulLinesDropHeaderThemeRemindersAndAttachments() {
-        val content = "list: courses\npain\n\nrappel demain 9h\nthème : Cuisine\n![audio](att:a.m4a)"
+        val content = "list: courses\npain\n\nrappel 2026-12-22 09:00 : notification\nthème : Cuisine\n![audio](att:a.m4a)"
         assertEquals(listOf("pain"), NoteOrganizer.meaningfulLines(note(content)))
+        // Seule une vraie ligne de rappel est retirée : un texte qui commence par « Rappel » reste.
+        val text = "Rappel des consignes de sécurité sur le plateau"
+        assertEquals(listOf(text), NoteOrganizer.meaningfulLines(note(text)))
+        assertEquals(text, NoteThemes.classifiableText("", text).body)
     }
 
     // ---- Tri à faire ----
@@ -78,6 +85,52 @@ class NoteOrganizerTest {
         val sections = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE, emptyMap())
         assertEquals(listOf("Minuteurs", "Liens seuls", NoteOrganizer.KEEP_TITLE), sections.map { it.title })
         assertEquals(listOf("k"), sections.last().noteUuids)
+    }
+
+    /**
+     * Cas partagés avec OrganizerTests.swift (docs/vectors/triage-notes.json) :
+     * jamais de pièce jointe, de rappel à venir ni de texte différent dans le
+     * tri, et l'original d'un doublon reste dans « Le reste ».
+     */
+    @Test fun triageVectors() {
+        val root = vectors("triage-notes.json")
+        val zone = ZoneId.of(root.getString("zone"))
+        val now = Instant.parse(root.getString("now"))
+        val cases = root.getJSONArray("cases")
+        assertTrue(cases.length() >= 10)
+        val failures = mutableListOf<String>()
+        for (index in 0 until cases.length()) {
+            val item = cases.getJSONObject(index)
+            val rawNotes = item.getJSONArray("notes")
+            val notes = (0 until rawNotes.length()).map { i ->
+                val raw = rawNotes.getJSONObject(i)
+                note(
+                    raw.getString("content"), uuid = raw.getString("uuid"), created = raw.getLong("created"),
+                    pinned = raw.optBoolean("pinned"), title = raw.optString("title")
+                )
+            }
+            val rawSections = item.getJSONArray("sections")
+            val expected = (0 until rawSections.length()).map { i ->
+                val section = rawSections.getJSONObject(i)
+                val uuids = section.getJSONArray("notes")
+                "${section.getString("title")}: ${(0 until uuids.length()).joinToString(",") { uuids.getString(it) }}"
+            }
+            val got = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE, emptyMap(), zone, now).map {
+                "${it.title}: ${it.noteUuids.joinToString(",")}"
+            }
+            if (got != expected) failures += "${item.getString("name")} : attendu $expected, obtenu $got"
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    private fun vectors(name: String): JSONObject {
+        var folder: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
+        while (folder != null) {
+            val file = File(folder, "docs/vectors/$name")
+            if (file.isFile) return JSONObject(file.readText())
+            folder = folder.parentFile
+        }
+        throw AssertionError("docs/vectors/$name introuvable depuis ${System.getProperty("user.dir")}")
     }
 
     // ---- Sections ----

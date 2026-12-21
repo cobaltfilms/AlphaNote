@@ -37,6 +37,37 @@ class NoteThemesTest {
         assertEquals("Réunion", NoteThemes.settingTheme("  ", "Réunion\nthème : Travail"))
     }
 
+    /**
+     * Écrire ou retirer le thème ne retire que le thème lu : les autres lignes
+     * qui ressemblent à un thème sont du texte (docs/vectors/theme-lines.json,
+     * mêmes cas sur Mac et iOS).
+     */
+    @Test fun themeWritingVectors() {
+        var folder: java.io.File? = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
+        var file: java.io.File? = null
+        while (folder != null && file == null) {
+            file = java.io.File(folder, "docs/vectors/theme-lines.json").takeIf { it.isFile }
+            folder = folder.parentFile
+        }
+        val root = org.json.JSONObject(requireNotNull(file) { "docs/vectors/theme-lines.json introuvable" }.readText())
+        val failures = mutableListOf<String>()
+        val set = root.getJSONArray("set")
+        for (i in 0 until set.length()) {
+            val item = set.getJSONObject(i)
+            val theme = if (item.isNull("theme")) null else item.getString("theme")
+            val got = NoteThemes.settingTheme(theme, item.getString("content"))
+            if (got != item.getString("expected")) failures += "${item.getString("name")} : obtenu ${org.json.JSONObject.quote(got)}"
+        }
+        val voice = root.getJSONArray("voice")
+        for (i in 0 until voice.length()) {
+            val item = voice.getJSONObject(i)
+            val got = NoteAttachments.addingVoiceNote(item.getString("content"), item.getString("audio"), item.getString("transcript"))
+            if (got != item.getString("expected")) failures += "${item.getString("name")} : obtenu ${org.json.JSONObject.quote(got)}"
+        }
+        assertTrue(set.length() + voice.length() >= 8)
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     @Test fun themeLineStaysBeforeTrailingAttachments() {
         val content = "Repérage\n![image](att:a.jpg)\n![audio](att:b.m4a)"
         assertEquals(

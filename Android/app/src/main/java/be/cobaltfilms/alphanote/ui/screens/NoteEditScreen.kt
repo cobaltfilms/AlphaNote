@@ -13,6 +13,8 @@ import androidx.core.content.FileProvider
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Notifications
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
+import android.provider.Settings
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -43,27 +45,34 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Mic
 import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.Reminders
 import be.cobaltfilms.alphanote.ui.components.ThemeDialog
 import be.cobaltfilms.alphanote.ui.components.VoiceNoteStrip
 import be.cobaltfilms.alphanote.ui.components.VoiceRecordingBanner
 import be.cobaltfilms.alphanote.ui.components.SecureWindow
 import be.cobaltfilms.alphanote.ui.components.VaultLockScreen
+import be.cobaltfilms.alphanote.ui.components.findActivity
 import be.cobaltfilms.alphanote.vault.VaultKeyring
+import be.cobaltfilms.alphanote.vault.VaultNotes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,15 +108,32 @@ import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, onOpenNote: (Long) -> Unit = {}) {
     val palette = LocalAlphaPalette.current
     val currentNote by viewModel.currentNote.collectAsState()
+    // La note de cette route seulement : la précédente reste dans le ViewModel le
+    // temps que celle-ci se charge, et l'éditeur l'aurait affichée (et réévaluée).
+    val note = currentNote?.takeIf { it.id == noteId }
     val vaultUnlocked by VaultKeyring.isUnlocked.collectAsState()
-    SecureWindow(enabled = currentNote?.isVault == true)
+    // Au coffre même si l'en-tête « vault » vient d'être effacé (ligne enregistrée scellée).
+    val storedIsVault by viewModel.currentIsVault.collectAsState()
+    val vaultNote = note != null && (note.isVault || storedIsVault)
+    val unopenableEnvelope by viewModel.unopenableEnvelope.collectAsState()
+    SecureWindow(enabled = vaultNote)
     val settings by viewModel.settings.collectAsState()
     val isRouting by viewModel.isRouting.collectAsState()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var showReminder by remember { mutableStateOf(false) }
+    // Notifications refusées ou coupées : un rappel ne s'afficherait pas, c'est dit (avec le chemin des réglages).
+    var notificationsRefused by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) viewModel.showToast("Sans autorisation, les rappels arriveront sans notification. Activez-la dans Réglages.")
+        if (!granted || !NotificationManagerCompat.from(context).areNotificationsEnabled()) notificationsRefused = true
+    }
+    /** Après un rappel ajouté : la permission demandée (Android 13+), sinon les notifications coupées sont signalées. */
+    val checkReminderNotifications = {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            notificationsRefused = true
+        }
     }
     val themes by viewModel.themeByUuid.collectAsState()
     val recorder = viewModel.voiceRecorder
@@ -127,6 +153,14 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 
     var editorValue by remember { mutableStateOf(TextFieldValue("")) }
     var loadedNoteId by remember { mutableLongStateOf(-1L) }
+    // Rotation, mode sombre : l'écran est recréé et son texte relu dans la note ;
+    // la sélection est gardée (le texte, lui, ne va pas dans l'état sauvegardé),
+    // sinon le curseur partait en fin de note.
+    var keptSelectionStart by rememberSaveable(noteId) { mutableIntStateOf(-1) }
+    var keptSelectionEnd by rememberSaveable(noteId) { mutableIntStateOf(-1) }
+    SideEffect {
+        if (loadedNoteId == noteId) { keptSelectionStart = editorValue.selection.start; keptSelectionEnd = editorValue.selection.end }
+    }
     var lastEdited by remember { mutableStateOf<String?>(null) }
     var showCommand by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -134,36 +168,45 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     var confirmDelete by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.toast.collect { snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Long) } }
-    var awaitingRoute by remember { mutableStateOf(false) }
-    LaunchedEffect(isRouting, awaitingRoute) {
-        if (awaitingRoute && !isRouting) { awaitingRoute = false; showCommand = false }
+    LaunchedEffect(notificationsRefused) {
+        if (!notificationsRefused) return@LaunchedEffect
+        val answer = snackbarHostState.showSnackbar(
+            "Notifications d'AlphaNote refusées : les rappels de cette note ne s'afficheront pas.",
+            actionLabel = "Réglages", duration = SnackbarDuration.Long
+        )
+        notificationsRefused = false
+        if (answer == SnackbarResult.ActionPerformed) runCatching {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
     }
+    // Fermer la barre (✕, retour) pendant une demande l'annule : rien n'est écrit.
+    val closeCommand = { viewModel.cancelRouting(); showCommand = false }
     LaunchedEffect(noteId) { loadedNoteId = -1L; viewModel.open(noteId) }
     LaunchedEffect(Unit) { viewModel.openNote.collect { id -> if (id != noteId) onOpenNote(id) } }
 
-    val note = currentNote
     val mode = NoteMode.fromKeyword(note?.keyword)
 
     // Chargement, et changements externes (mode, synchro, demande ⌘K).
     // L'éditeur montre le texte sans les lignes d'images (galerie en dessous).
+    // Une version reçue est montrée telle qu'elle est arrivée : aucun résultat
+    // n'est réécrit, même faux ou calculé avec d'autres taux (sinon deux appareils
+    // se réécriraient l'un l'autre sans fin). La frappe et l'arrivée des taux
+    // recalculent ; ⌘K et le passage en math écrivent leurs résultats eux-mêmes.
     LaunchedEffect(note?.id, note?.content) {
         val n = note ?: return@LaunchedEffect
         val visible = NoteAttachments.visibleText(n.content)
         if (loadedNoteId != n.id) {
-            var text = visible
-            if (NoteMode.fromKeyword(n.keyword) == NoteMode.MATH) text = MathInlineApplier.apply(text, text.length, evaluator, respectCaret = false).text
-            editorValue = TextFieldValue(text, TextRange(text.length))
+            // Note ouverte telle qu'enregistrée : ses résultats ne sont réécrits qu'après une
+            // modification locale (jamais pour une version reçue, cf. MathInlineApplier).
+            // Écran recréé : la sélection d'avant ; sinon le curseur en fin de note.
+            val selection = if (keptSelectionStart >= 0) TextRange(keptSelectionStart.coerceIn(0, visible.length), keptSelectionEnd.coerceIn(0, visible.length))
+                else TextRange(visible.length)
+            editorValue = TextFieldValue(visible, selection)
             loadedNoteId = n.id
-            lastEdited = text
-            if (text != visible) viewModel.edit(NoteAttachments.withImages(text, n.content))
+            lastEdited = visible
         } else if (visible != editorValue.text && visible != lastEdited) {
-            // Une formule écrite par une demande ⌘K ou la synchro arrive sans
-            // ses résultats : on les calcule comme au chargement.
-            var text = visible
-            if (NoteMode.fromKeyword(n.keyword) == NoteMode.MATH) text = MathInlineApplier.apply(text, text.length, evaluator, respectCaret = false).text
-            editorValue = TextFieldValue(text, TextRange(text.length.coerceAtMost(editorValue.selection.end).coerceAtLeast(0)))
-            lastEdited = text
-            if (text != visible) viewModel.edit(NoteAttachments.withImages(text, n.content))
+            editorValue = TextFieldValue(visible, TextRange(visible.length.coerceAtMost(editorValue.selection.end).coerceAtLeast(0)))
+            lastEdited = visible
         }
     }
 
@@ -188,7 +231,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 EditorDecorations.continueBullet(previous, processed)?.let { processed = it }
             }
             if (detected == NoteMode.MATH) {
-                val outcome = MathInlineApplier.apply(processed.text, processed.selection.end, evaluator, respectCaret = true)
+                val outcome = MathInlineApplier.apply(
+                    processed.text, processed.selection.end, evaluator, respectCaret = true,
+                    typed = MathInlineApplier.isInsertion(previous, processed.text)
+                )
                 if (outcome.changed) processed = processed.copy(text = outcome.text, selection = TextRange(outcome.cursor))
             }
         }
@@ -197,17 +243,34 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     }
 
     // Passage en arrière-plan (bouton accueil, appli tuée ensuite) : on écrit tout de suite.
+    // Rotation, mode sombre (activité recréée) : on écrit seulement, une note vocale continue.
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+    val activity = context.findActivity()
+    // Titre en cours de frappe dans la barre du haut : écrit avant de quitter
+    // l'écran ou de passer en arrière-plan, pas seulement quand le champ
+    // disparaît (trop tard : la liste nettoie déjà les notes vides) (w5-a3).
+    val titleDraft = remember { TitleDraft() }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, activity) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.close()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                titleDraft.commit()
+                viewModel.close(recreating = activity?.isChangingConfigurations == true)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val leave: () -> Unit = { viewModel.close(); onBack() }
-    BackHandler { if (showCommand) showCommand = false else leave() }
+    var left by remember { mutableStateOf(false) }
+    val leave: () -> Unit = { left = true; titleDraft.commit(); viewModel.close(); onBack() }
+    BackHandler { if (showCommand) closeCommand() else leave() }
+
+    // Synchro pendant que la note est ouverte : l'écran suit la version
+    // enregistrée. Supprimée sur un autre appareil : retour à la liste, qui le dit.
+    LaunchedEffect(noteId) {
+        viewModel.followOpenNote(noteId)
+        if (!left) leave()
+    }
 
     Scaffold(
         containerColor = palette.content,
@@ -220,10 +283,23 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 if (showCommand) {
                     CommandField(
                         currentKeyword = note?.keyword, isRouting = isRouting,
+                        // Le micro est pris par la note vocale : pas de dictée en même temps.
+                        micBusy = recorder.isRecording || recorder.isStopping,
                         // La barre reste ouverte (indicateur visible) pendant la
-                        // demande : une formule rédigée par l'IA prend ~10 s.
-                        onSubmit = { viewModel.routeQuestion(it); awaitingRoute = true },
-                        onClose = { showCommand = false }
+                        // demande : une formule rédigée par l'IA prend ~10 s. Elle
+                        // se ferme si la note a changé ; sinon la demande reste
+                        // là, à corriger, et le message dit pourquoi.
+                        onSubmit = {
+                            viewModel.routeQuestion(it) { result ->
+                                if (result == NoteViewModel.RouteResult.APPLIED) {
+                                    showCommand = false
+                                    // Rappel daté programmé : comme après « Rappel… », la permission de notifier.
+                                    val written = viewModel.currentNote.value?.content.orEmpty()
+                                    if (Reminders.parse(written).isNotEmpty()) checkReminderNotifications()
+                                }
+                            }
+                        },
+                        onClose = closeCommand
                     )
                 }
             }
@@ -237,36 +313,37 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 IconButton(onClick = leave) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = palette.secondary) }
                 if (note?.isPinned == true) Icon(Icons.Default.PushPin, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
                 // Titre modifiable sur place ; vide = titre automatique (première ligne).
-                if (note != null) NoteTitleField(note, onRename = { viewModel.rename(note, it) }, modifier = Modifier.weight(1f))
+                if (note != null) NoteTitleField(note, onRename = { viewModel.rename(note, it) }, draftHolder = titleDraft, modifier = Modifier.weight(1f))
                 else Spacer(Modifier.weight(1f))
-                // Note sécurisée fermée : ni IA, ni partage, ni copie.
-                val locked = note != null && note.isVault && !vaultUnlocked
+                // Note sécurisée fermée, ou chiffrée avec un autre mot de passe
+                // maître : écran du coffre, ni IA, ni partage, ni copie.
+                val locked = note != null && VaultNotes.showsLockScreen(vaultNote, note, vaultUnlocked)
                 if (note != null) {
-                    if (!note.isVault) IconButton(onClick = { showCommand = true }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Demande à l'IA", tint = palette.accent) }
+                    if (!vaultNote) IconButton(onClick = { showCommand = true }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Demande à l'IA", tint = palette.accent) }
                     // Note vocale : pas dans une note sécurisée (l'audio ne serait pas chiffré).
-                    if (!note.isVault && mode != NoteMode.TIMER && !recorder.isRecording) {
+                    if (!vaultNote && mode != NoteMode.TIMER && !recorder.isRecording) {
                         IconButton(onClick = startVoiceNote) { Icon(Icons.Default.Mic, contentDescription = "Note vocale : enregistrer et transcrire", tint = palette.accent) }
                     }
-                    if (note.isVault && vaultUnlocked) IconButton(onClick = { VaultKeyring.lockNow() }) { Icon(Icons.Default.Lock, contentDescription = "Verrouiller le coffre", tint = palette.mode(NoteMode.VAULT)) }
+                    if (vaultNote && vaultUnlocked) IconButton(onClick = { VaultKeyring.lockNow() }) { Icon(Icons.Default.Lock, contentDescription = "Verrouiller le coffre", tint = palette.mode(NoteMode.VAULT)) }
                     if (!locked) IconButton(onClick = { shareNote(context, note, note.content) }) { Icon(Icons.Default.Share, contentDescription = "Partager la note", tint = palette.accent) }
                     ModeChip(mode = mode, onSelect = { viewModel.setMode(it) })
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreHoriz, contentDescription = "Actions", tint = palette.secondary) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (!note.isVault) DropdownMenuItem(text = { Text("Rappel…") }, leadingIcon = { Icon(Icons.Default.Notifications, null, tint = palette.accent) }, onClick = { menu = false; showReminder = true })
-                            if (!note.isVault) DropdownMenuItem(text = { Text("Demande en langage naturel…") }, leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = palette.accent) }, onClick = { menu = false; showCommand = true })
-                            if (!note.isVault && mode != NoteMode.TIMER) DropdownMenuItem(
+                            if (!vaultNote) DropdownMenuItem(text = { Text("Rappel…") }, leadingIcon = { Icon(Icons.Default.Notifications, null, tint = palette.accent) }, onClick = { menu = false; showReminder = true })
+                            if (!vaultNote) DropdownMenuItem(text = { Text("Demande en langage naturel…") }, leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = palette.accent) }, onClick = { menu = false; showCommand = true })
+                            if (!vaultNote && mode != NoteMode.TIMER) DropdownMenuItem(
                                 text = { Text("Ajouter une image") },
                                 leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null, tint = palette.accent) },
                                 onClick = { menu = false; pickImage.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
                             )
-                            if (!note.isVault) DropdownMenuItem(text = { Text("Thème…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
+                            if (!vaultNote) DropdownMenuItem(text = { Text("Thème…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
                             DropdownMenuItem(text = { Text(if (note.isPinned) "Désépingler" else "Épingler") }, onClick = { menu = false; viewModel.togglePin(note) })
                             DropdownMenuItem(text = { Text("Renommer…") }, onClick = { menu = false; renaming = true })
                             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; viewModel.duplicate(note) })
                             if (!locked) DropdownMenuItem(text = { Text("Copier le contenu") }, onClick = { menu = false; clipboard.setText(AnnotatedString(editorValue.text)); viewModel.showToast("Contenu copié") })
                             DropdownMenuItem(text = { Text(if (note.archived) "Désarchiver" else "Archiver") }, onClick = { menu = false; if (note.archived) viewModel.unarchive(note) else { viewModel.archive(note); leave() } })
-                            DropdownMenuItem(text = { Text("Supprimer", color = palette.timer) }, onClick = { menu = false; if (editorValue.text.isBlank() || !settings.confirmDelete) { viewModel.delete(note); leave() } else confirmDelete = true })
+                            DropdownMenuItem(text = { Text("Supprimer", color = palette.timer) }, onClick = { menu = false; if (viewModel.deletesWithoutConfirmation(note) || !settings.confirmDelete) { viewModel.delete(note); leave() } else confirmDelete = true })
                         }
                     }
                 }
@@ -274,23 +351,30 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 
             if (note == null) return@Column
 
-            if (note.isVault && !vaultUnlocked) {
-                VaultLockScreen(title = note.effectiveTitle, sealedContents = viewModel::sealedVaultContents)
+            if (VaultNotes.showsLockScreen(vaultNote, note, vaultUnlocked)) {
+                VaultLockScreen(
+                    title = note.effectiveTitle, sealedContents = viewModel::sealedVaultContents, onNotice = viewModel::showToast,
+                    // Coffre ouvert : « autre mot de passe maître » seulement une fois l'enveloppe essayée.
+                    unopenable = note.content == unopenableEnvelope
+                )
             } else if (mode == NoteMode.TIMER) {
                 val (defaultMode, seconds) = TimerRegistry.parameters(note.content)
                 val session = remember(note.uuid) { TimerRegistry.shared.session(note.uuid, defaultMode, seconds) }
+                // Réglage changé dans la note (synchro, autre appareil) : un minuteur à l'arrêt le reprend.
+                LaunchedEffect(session, defaultMode, seconds) { session.adoptNoteSetting(defaultMode, seconds) }
                 TimerNoteView(
                     session = session, title = displayTitle(note), modifier = Modifier.fillMaxSize(),
                     // Mode ou durée changés : la note garde le réglage (aperçu de la liste, synchro).
                     onSettingsChange = { timerMode, seconds ->
-                        viewModel.edit(TimerRegistry.contentWithTimerLine(note.content, timerMode, seconds))
+                        val content = TimerRegistry.contentWithTimerLine(note.content, timerMode, seconds)
+                        if (content != note.content) viewModel.edit(content)
                     }
                 )
             } else {
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     // Les images restent en clair sur l'appareil : pas dans le coffre.
-                    val images = if (note.isVault) emptyList() else NoteAttachments.imageNames(note.content)
-                    val recordings = if (note.isVault) emptyList() else NoteAttachments.audioNames(note.content)
+                    val images = if (vaultNote) emptyList() else NoteAttachments.imageNames(note.content)
+                    val recordings = if (vaultNote) emptyList() else NoteAttachments.audioNames(note.content)
                     NoteEditor(
                         value = editorValue, onValueChange = ::processInput,
                         mode = mode, fontSize = settings.fontSize, checkTrigger = settings.listCheckTrigger,
@@ -316,9 +400,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
             onConfirm = { at, kinds ->
                 viewModel.addReminder(at, kinds)
                 showReminder = false
-                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
+                checkReminderNotifications()
             }
         )
     }
@@ -339,7 +421,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Supprimer cette note ?") },
-            text = { Text("« ${displayTitle(note)} » sera supprimée.") },
+            text = {
+                Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
+                     else "« ${displayTitle(note)} » sera supprimée.")
+            },
             confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.delete(note); leave() }) { Text("Supprimer", color = palette.timer) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } }
         )
@@ -372,13 +457,37 @@ private fun shareNote(context: android.content.Context, note: Note, content: Str
     context.startActivity(Intent.createChooser(intent, "Partager la note"))
 }
 
+/** Écrit le titre en cours de frappe du [NoteTitleField] affiché (rien s'il n'y en a pas). */
+private class TitleDraft {
+    var commit: () -> Unit = {}
+}
+
 @Composable
-private fun NoteTitleField(note: Note, onRename: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun NoteTitleField(note: Note, onRename: (String) -> Unit, draftHolder: TitleDraft, modifier: Modifier = Modifier) {
     val palette = LocalAlphaPalette.current
     var draft by remember(note.id) { mutableStateOf(note.title) }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(note.title) { if (!focused) draft = note.title }
-    val commit = { if (draft.trim() != note.title) onRename(draft.trim()) }
+    val shown by androidx.compose.runtime.rememberUpdatedState(note)
+    val rename by androidx.compose.runtime.rememberUpdatedState(onRename)
+    /** Dernier titre envoyé : la perte du focus puis la sortie de l'écran ne renomment pas deux fois. */
+    var sent by remember(note.id) { mutableStateOf<String?>(null) }
+    val commit = {
+        val title = draft.trim()
+        if (title != shown.title && title != sent) { sent = title; rename(title) }
+    }
+    // Retour (bouton ou geste) ou arrière-plan, le champ encore actif : l'écran
+    // écrit le titre tapé avant de partir (draftHolder), comme sur Mac et iOS ;
+    // la perte du focus n'est pas garantie quand le champ quitte l'écran. La
+    // sortie de composition reste un filet (w5-a3). Le titre est relu à
+    // l'appel (états), une seule mise en place par note suffit.
+    androidx.compose.runtime.DisposableEffect(note.id, draftHolder) {
+        draftHolder.commit = commit
+        onDispose {
+            commit()
+            if (draftHolder.commit === commit) draftHolder.commit = {}
+        }
+    }
     val style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.text)
     androidx.compose.foundation.text.BasicTextField(
         value = draft, onValueChange = { draft = it }, singleLine = true, textStyle = style,

@@ -21,6 +21,44 @@ enum URLDetector {
         }
     }
 
+    /// Adresses web du texte et leur place, pour les liens de l'éditeur (macOS
+    /// et iOS, mêmes règles) : l'adresse telle qu'écrite, avec ou sans
+    /// « https:// » (« www.exemple.be » est détectée en https://www.exemple.be).
+    static func linkRanges(in text: String) -> [(range: NSRange, url: URL)] {
+        let ns = text as NSString
+        var links: [(range: NSRange, url: URL)] = []
+        for url in extractURLs(from: text) {
+            let candidates = [url.absoluteString, url.absoluteString.replacingOccurrences(of: "https://", with: "")]
+            var location = 0
+            while location < ns.length {
+                let rest = NSRange(location: location, length: ns.length - location)
+                // La première occurrence, écrite avec ou sans « https:// ».
+                guard let found = candidates
+                    .map({ ns.range(of: $0, options: [.caseInsensitive], range: rest) })
+                    .filter({ $0.location != NSNotFound && $0.length > 0 })
+                    .min(by: { ($0.location, -$0.length) < ($1.location, -$1.length) }) else { break }
+                links.append((found, url))
+                location = NSMaxRange(found)
+            }
+        }
+        return links
+    }
+
+    /// L'adresse à télécharger. macOS refuse le HTTP en clair (App Transport
+    /// Security, sans exception dans l'Info.plist) : une recette dont le lien
+    /// est en http:// (écrit ainsi, ou renvoyé tel quel par NSDataDetector pour
+    /// « www.… » sur certaines versions) se lit en https. iOS autorise tout ;
+    /// Android aussi : rien n'y change.
+    static func fetchable(_ url: URL) -> URL {
+        #if os(macOS)
+        guard url.scheme?.lowercased() == "http", var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.scheme = "https"
+        return components.url ?? url
+        #else
+        return url
+        #endif
+    }
+
     private static func fallbackURLs(from text: String) -> [URL] {
         let pattern = #"(?:\b(?:https?|htrp|htp|ttps)://[^\s<>()]+)|(?:\bwww\.[^\s<>()]+)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {

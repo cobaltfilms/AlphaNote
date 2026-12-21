@@ -209,6 +209,34 @@ final class AlphaNoteTests: XCTestCase {
         XCTAssertTrue(urls.contains(where: { $0.absoluteString == "https://www.example.com/recette" }))
     }
 
+    #if os(macOS)
+    /// macOS n'autorise pas le HTTP en clair (pas d'exception ATS) : la page d'une recette se lit en https.
+    func testRecipeLinksAreFetchedOverHTTPSOnTheMac() throws {
+        let http = try XCTUnwrap(URL(string: "http://exemple.test/recette?id=3"))
+        XCTAssertEqual(URLDetector.fetchable(http).absoluteString, "https://exemple.test/recette?id=3")
+        let https = try XCTUnwrap(URL(string: "https://exemple.test/a"))
+        XCTAssertEqual(URLDetector.fetchable(https), https)
+    }
+    #endif
+
+    /// Liens de l'éditeur (macOS et iOS) : « www.… » écrite sans « https:// » est
+    /// soulignée aussi ; iOS ne cherchait que l'adresse complète et la manquait (editor-15).
+    func testEditorLinkRangesIncludeWWWAddresses() throws {
+        let text = "voir www.example.com/recette et https://example.org/a, puis www.example.com/recette"
+        let links = URLDetector.linkRanges(in: text)
+        let ns = text as NSString
+        let found = Set(links.map { ns.substring(with: $0.range) })
+        XCTAssertEqual(found, ["www.example.com/recette", "https://example.org/a"])
+        let www = links.filter { ns.substring(with: $0.range) == "www.example.com/recette" }
+        XCTAssertEqual(www.count, 2, "chaque occurrence")
+        XCTAssertTrue(www.allSatisfy { $0.url.absoluteString.hasSuffix("www.example.com/recette") })
+        XCTAssertTrue(URLDetector.linkRanges(in: "aucune adresse ici").isEmpty)
+        // Écrite une fois sans, une fois avec « https:// » : les deux sont des liens.
+        let twice = "www.example.com/a puis https://www.example.com/a"
+        XCTAssertEqual(URLDetector.linkRanges(in: twice).map { (twice as NSString).substring(with: $0.range) },
+                       ["www.example.com/a", "https://www.example.com/a"])
+    }
+
     func testURLDetectorKeepsHTTPSURLInsideSentence() {
         let text = "liste ingrédients: https://www.elle.fr/Elle-a-Table/Recettes-de-cuisine/Porc-aux-piments-et-galettes-2068190 en détail"
         let urls = URLDetector.extractURLs(from: text)

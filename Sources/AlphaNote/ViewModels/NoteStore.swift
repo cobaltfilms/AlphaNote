@@ -22,6 +22,14 @@ final class NoteStore: ObservableObject {
 
     @Published var toast: Toast?
 
+    /// Augmente quand la note ouverte disparaît au rechargement après une
+    /// synchro (supprimée ou archivée sur un autre appareil) : l'éditeur
+    /// iOS se ferme ; le Mac ouvre la note suivante.
+    @Published private(set) var openNoteRemovedElsewhere = 0
+    /// La dernière lecture des notes a échoué (base abîmée ou verrouillée) :
+    /// la liste vide n'en dit rien.
+    private var notesUnreadable = false
+
     /// uuid → thème (écrit dans la note, ou proposé par `ThemeSorter`).
     /// Recalculé hors du fil principal après chaque changement.
     @Published private(set) var themeByUUID: [String: String] = [:]
@@ -31,6 +39,8 @@ final class NoteStore: ObservableObject {
     /// reste en mémoire, jamais écrite en clair. L'interface propose d'ouvrir.
     @Published var vaultNeedsUnlock = false
     var vaultKeyring = VaultKeyring.shared
+    /// Dossier des pièces jointes (les tests le remplacent par un dossier temporaire).
+    var attachmentsRoot: URL = NoteAttachments.rootDirectory
     /// Notes retenues en mémoire en attendant le coffre, par id.
     private var heldVaultNotes: [Int64: Note] = [:]
     /// Notes qui viennent d'entrer au coffre : après écriture de la version
@@ -59,16 +69,64 @@ final class NoteStore: ObservableObject {
 
     // MARK: - Chargement
 
+    /// Lancement, synchro, import. Le texte des notes n'est jamais réécrit ici.
     func loadNotes() {
         migrateLegacyArchiveIDsIfNeeded()
-        reloadNotes()
-        repairListNotesIfNeeded()
+        reloadKeepingOpenNote()
+        reconcileTimers()
         let snapshot = notes + archivedNotes
         Task.detached(priority: .utility) {
             for note in snapshot where !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 await SemanticSearchFeature().index(note: note)
             }
         }
+    }
+
+    /// Au lancement et après chaque synchro : chaque minuteur ou alarme en
+    /// marche reprend vie, même si sa note n'est pas affichée ; celui d'une
+    /// note supprimée, archivée ou qui n'est plus un minuteur (ici ou sur un
+    /// autre appareil) s'arrête. Sur le Mac, un minuteur terminé pendant que
+    /// l'app était fermée est signalé une fois (sur iPhone, la notification
+    /// système a déjà sonné).
+    private func reconcileTimers() {
+        // Lecture de la base en échec : la liste est vide sans l'être
+        // vraiment, tout arrêter perdrait les minuteurs en marche.
+        guard !notesUnreadable else { return }
+        let live = Set(notes.filter { $0.keyword == NoteMode.timer.rawValue }.map(\.uuid))
+        // Repli (base en mémoire, ou dossier par défaut parce que le dossier
+        // choisi est inaccessible) : les vraies notes n'y sont pas, leurs
+        // minuteurs en marche seraient arrêtés et oubliés. Ils sont gardés.
+        let missed = TimerRegistry.shared.restoreAll(liveTimerNotes: live,
+                                                     keepingOthers: !DatabaseManager.shared.isChosenDatabaseOpen)
+        #if os(macOS)
+        guard let first = missed.first else { return }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateFormat = "HH:mm"
+        let title = notes.first(where: { $0.uuid == first.noteUUID })?.effectiveTitle ?? ""
+        // Rien n'a sonné, l'app était fermée : il s'est terminé.
+        let (what, ended) = first.mode == .alarm ? ("L'alarme", "s'est terminée") : ("Le minuteur", "s'est terminé")
+        let name = title.isEmpty ? "" : " « \(title.count > 40 ? String(title.prefix(40)) + "…" : title) »"
+        let others = missed.count > 1 ? " (et \(missed.count - 1) autre\(missed.count > 2 ? "s" : ""))" : ""
+        showToast("\(what)\(name)\(others) \(ended) à \(formatter.string(from: first.end)) pendant qu'AlphaNote était fermée.",
+                  symbol: "bell.badge", duration: 12)
+        #endif
+    }
+
+    /// La note quitte le mode minuteur : son minuteur s'arrête, et c'est dit
+    /// s'il tournait.
+    private func stopTimer(of note: Note, because reason: String) {
+        if TimerRegistry.shared.discard(noteUUID: note.uuid) {
+            showToast("Minuteur arrêté : \(reason).", symbol: "timer")
+        }
+    }
+
+    /// Toast d'archivage : dit aussi les minuteurs arrêtés avec les notes
+    /// (`archiveNote` et `archiveNotes` les rendent, sans toast à elles).
+    static func archivedToast(count: Int, stoppedTimers: Int) -> String {
+        if count == 1 { return stoppedTimers > 0 ? "Note archivée — son minuteur est arrêté." : "Note archivée" }
+        let stopped = stoppedTimers == 0 ? "" : stoppedTimers == 1 ? " — un minuteur arrêté" : " — \(stoppedTimers) minuteurs arrêtés"
+        return "\(count) note(s) archivée(s)\(stopped)"
     }
 
     // MARK: - Création
@@ -114,8 +172,13 @@ final class NoteStore: ObservableObject {
     func selectNote(id: Int64) {
         guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
         flushPendingSaves()
+        overflowOrigin = nil
         currentIndex = index
     }
+
+    /// Note créée en allant au-delà de la dernière, et la note quittée : en
+    /// revenant en arrière depuis elle, encore vide, on retrouve la note quittée.
+    private var overflowOrigin: (created: Int64, origin: Int64)?
 
     func navigateNext() {
         guard !notes.isEmpty else { addNote(); return }
@@ -123,8 +186,10 @@ final class NoteStore: ObservableObject {
         flushPendingSaves()
         if currentIndex < notes.count - 1 {
             currentIndex += 1
+            overflowOrigin = nil
         } else {
-            addNote()
+            let origin = currentNote?.id
+            if let created = addNote()?.id, let origin { overflowOrigin = (created, origin) }
         }
     }
 
@@ -132,6 +197,7 @@ final class NoteStore: ObservableObject {
         guard !notes.isEmpty else { addNote(); return }
         if deleteCurrentNoteIfEmptyAndSelectAdjacent(preferPrevious: true) { return }
         flushPendingSaves()
+        overflowOrigin = nil
         if currentIndex > 0 {
             currentIndex -= 1
         }
@@ -150,6 +216,7 @@ final class NoteStore: ObservableObject {
             return
         }
         updated = storable
+        releaseHeld(updated.id)
         replaceInMemory(updated)
 
         guard let id = updated.id else { return }
@@ -170,10 +237,16 @@ final class NoteStore: ObservableObject {
         updated.detectKeyword()
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: unseal) else {
+            // Le texte attend le coffre ; titre, épingle et archive sont
+            // écrits tout de suite, jamais le texte.
+            Note.updateMetadata(updated)
             holdUntilVaultOpens(updated)
+            // Écrits, donc annoncés à la synchro comme toute modification.
+            SyncEngine.shared.notifyLocalChange()
             return
         }
         updated = storable
+        releaseHeld(updated.id)
         if let id = updated.id {
             pendingSaveTasks[id]?.cancel()
             pendingSaveTasks[id] = nil
@@ -197,7 +270,9 @@ final class NoteStore: ObservableObject {
         // Une note déjà au coffre y reste pendant la frappe, même si son
         // en-tête « vault » est momentanément effacé.
         let previous = note.id.flatMap { id in (notes + archivedNotes).first { $0.id == id } }
-        let wasVault = previous?.isVault ?? false
+        // Une note retenue l'est parce qu'elle devait être chiffrée : sa copie
+        // en mémoire est en clair, mais elle reste au coffre.
+        let wasVault = (previous?.isVault ?? false) || note.id.flatMap { heldVaultNotes[$0] } != nil
         let wantsVault = note.keyword == VaultEnvelope.keyword || (wasVault && !unseal)
         guard wantsVault, !VaultEnvelope.isSealed(note.content) else { return note }
         guard let sealed = vaultKeyring.seal(note.content) else { return nil }
@@ -225,19 +300,91 @@ final class NoteStore: ObservableObject {
         vaultNeedsUnlock = true
     }
 
+    /// Note du coffre, telle qu'en mémoire : en-tête « vault », texte scellé,
+    /// ou note qui attend le coffre (sa copie est en clair).
+    private func isInVault(_ note: Note) -> Bool {
+        note.isVault || note.id.flatMap { heldVaultNotes[$0] } != nil
+    }
+
+    /// La note n'attend plus le coffre (écrite, sortie du coffre ou
+    /// supprimée) : sa copie retenue ne doit plus revenir à un rechargement.
+    private func releaseHeld(_ id: Int64?) {
+        guard let id, heldVaultNotes.removeValue(forKey: id) != nil else { return }
+        vaultNeedsUnlock = !heldVaultNotes.isEmpty
+    }
+
     /// Texte à montrer dans l'éditeur. Nil : note sécurisée et coffre fermé.
     func plaintext(of note: Note) -> String? {
         guard VaultEnvelope.isSealed(note.content) else { return note.content }
         return vaultKeyring.open(note.content)
     }
 
+    static let unopenableMessage = "Cette note a été chiffrée avec un autre mot de passe maître : elle ne s'ouvre pas sur cet appareil et reste intacte."
+
+    /// Coffre ouvert, et pourtant la note ne s'ouvre pas : elle a été chiffrée
+    /// avec un autre mot de passe maître (ou son enveloppe est abîmée). Elle
+    /// reste en lecture seule, intacte.
+    func isUnopenable(_ note: Note) -> Bool {
+        vaultKeyring.isUnlocked && VaultEnvelope.isSealed(note.content) && vaultKeyring.open(note.content) == nil
+    }
+
+    /// Mise en place sur un deuxième appareil : notes que ce mot de passe n'ouvre pas.
+    static func unopenableNotice(_ count: Int) -> String? {
+        switch count {
+        case ...0: return nil
+        case 1: return "Coffre ouvert. Une note sécurisée a été chiffrée avec un autre mot de passe maître : elle reste intacte, mais ne s'ouvre pas ici."
+        default: return "Coffre ouvert. \(count) notes sécurisées ont été chiffrées avec un autre mot de passe maître : elles restent intactes, mais ne s'ouvrent pas ici."
+        }
+    }
+
+    /// Texte de note sécurisée pas encore chiffré, coffre fermé : importé, il
+    /// n'existerait qu'en mémoire, perdu si l'app est fermée. Le partage attend
+    /// l'ouverture du coffre.
+    func mustWaitForVault(_ content: String) -> Bool {
+        !vaultKeyring.isUnlocked && Note(content: content).isVault && !VaultEnvelope.isSealed(content)
+    }
+
+    enum SharedTextImport: Equatable { case created, waitsForVault, failed }
+
+    /// Un texte de la boîte de partage (iOS) : la note est créée, ou le texte
+    /// attend l'ouverture du coffre (son fichier reste alors dans la boîte).
+    /// Appelé à l'activation et à l'ouverture du coffre (`didUnlock`).
+    func importSharedText(_ text: String) -> SharedTextImport {
+        if mustWaitForVault(text) { return .waitsForVault }
+        return addNote(content: text) == nil ? .failed : .created
+    }
+
     /// Coffre ouvert : les notes retenues en mémoire sont chiffrées et écrites.
     func sealHeldVaultNotes() {
-        vaultNeedsUnlock = false
-        let held = heldVaultNotes
-        heldVaultNotes.removeAll()
-        for note in held.values {
+        for note in Array(heldVaultNotes.values) {
+            // Supprimée entre-temps (ici ou par une synchro) : elle ne revient pas.
+            guard let id = note.id, let row = Note.fetchByID(id), !row.isDeleted else {
+                releaseHeld(note.id)
+                continue
+            }
+            // Encore retenue pendant l'écriture : chiffrée même si son en-tête
+            // « vault » a été effacé ; libérée une fois écrite.
             updateNote(note)
+        }
+        vaultNeedsUnlock = !heldVaultNotes.isEmpty
+        sealClearVaultNotes()
+    }
+
+    /// Rattrape, coffre ouvert, les notes sécurisées restées en clair (import,
+    /// synchro, copie faite par une ancienne version) et les enveloppes de
+    /// l'ancien format dont la ligne de titre garde du texte (fins de ligne
+    /// Windows) : toutes sont chiffrées comme une note tapée ici.
+    private func sealClearVaultNotes() {
+        for note in Note.fetchAll() {
+            if VaultEnvelope.needsResealing(note.content) {
+                guard let id = note.id, let plain = vaultKeyring.open(note.content) else { continue }
+                var clear = note
+                clear.content = plain
+                journalPurgeAfterSave.insert(id)  // l'ancienne ligne de titre était lisible
+                updateNote(clear)
+            } else if note.keyword == VaultEnvelope.keyword, !VaultEnvelope.isSealed(note.content) {
+                updateNote(note)
+            }
         }
     }
 
@@ -257,7 +404,9 @@ final class NoteStore: ObservableObject {
     private func persistPending(id: Int64) {
         pendingSaveTasks[id] = nil
         guard let note = pendingNotes.removeValue(forKey: id) else { return }
-        Note.update(note)
+        // Le texte seulement : une copie en mémoire restée en retard sur une
+        // synchro ne ramène pas en arrière le titre, l'épingle ou l'archive.
+        Note.updateText(note)
         purgeJournalIfNeeded(id)
         SyncEngine.shared.notifyLocalChange()
         ReminderScheduler.shared.sync(note: note)
@@ -329,8 +478,15 @@ final class NoteStore: ObservableObject {
         ThemeClassificationFeature.candidates(notes + archivedNotes).count
     }
 
-    /// Adresse du serveur de décision, pour le dire avant d'envoyer quoi que ce soit.
-    var jevServerName: String? { JEVClient.config()?.url }
+    /// Adresse du serveur de décision, pour le dire avant d'envoyer quoi que
+    /// ce soit. Lue dans les réglages seulement : pas de lecture du trousseau.
+    var jevServerName: String? {
+        let url = (UserDefaults.standard.string(forKey: AISettingsKeys.jevURL) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return url.isEmpty ? nil : url
+    }
+
+    /// Un rangement par JEV peut partir : IA activée et adresse indiquée.
+    var canClassifyWithJEV: Bool { isAIEnabled && jevServerName != nil }
 
     /// Envoie au serveur JEV les notes sans thème écrit (jamais les notes
     /// sécurisées) et écrit le rayon décidé dans chacune (`thème : …`).
@@ -381,21 +537,34 @@ final class NoteStore: ObservableObject {
 
     // MARK: - Tri en série
 
-    func archiveNotes(_ batch: [Note]) {
+    /// Rend le nombre de minuteurs en marche arrêtés avec les notes.
+    @discardableResult
+    func archiveNotes(_ batch: [Note]) -> Int {
+        var stoppedTimers = 0
         flushPendingSaves()
         for var note in batch where !note.archived {
             note.archived = true
-            Note.update(note)
+            if TimerRegistry.shared.discard(noteUUID: note.uuid) { stoppedTimers += 1 }
+            if isInVault(note) {
+                // Note sécurisée : le chemin d'une seule note. Elle attend le
+                // coffre ? Seule l'archive est écrite, jamais son texte.
+                updateNote(note)
+            } else {
+                Note.update(note)
+            }
         }
         SyncEngine.shared.notifyLocalChange()
         reloadNotes(selecting: currentNote?.id)
+        return stoppedTimers
     }
 
     func deleteNotes(_ batch: [Note]) {
         flushPendingSaves()
         let selection = currentNote.flatMap { current in batch.contains(where: { $0.id == current.id }) ? nil : current.id }
         for note in batch {
+            releaseHeld(note.id)
             Note.delete(note)
+            voiceNoteTargetDeleted(note.uuid)
             NoteAttachments.removeAll(noteUUID: note.uuid)
             TimerRegistry.shared.discard(noteUUID: note.uuid)
             ReminderScheduler.shared.sync(noteUUID: note.uuid, title: "", content: "", isVault: false)
@@ -408,16 +577,144 @@ final class NoteStore: ObservableObject {
 
     // MARK: - Notes vocales
 
-    /// Ajoute à la note l'enregistrement terminé : transcription dans le texte,
-    /// référence du fichier en fin de note.
-    func addVoiceNote(_ result: VoiceNoteResult) {
-        flushPendingSaves()
-        guard var note = (notes + archivedNotes).first(where: { $0.uuid == result.noteUUID }), !note.isVault else {
-            NoteAttachments.remove(noteUUID: result.noteUUID, name: result.audioName)
-            return
+    /// Une note vocale qui s'enregistre, ou se termine, dans une note.
+    private struct VoiceNoteSession {
+        let noteUUID: String
+        /// La note a été supprimée ici, à la main : l'enregistrement s'arrête.
+        let onNoteDeleted: () -> Void
+    }
+
+    /// Registre des notes vocales en cours, du départ jusqu'à l'ajout du
+    /// résultat. Tous les nettoyages le consultent : la note d'un
+    /// enregistrement n'est jamais supprimée parce qu'elle est vide (notes
+    /// vides à la fermeture, navigation), ni sans confirmation.
+    private var voiceNoteSessions: [UUID: VoiceNoteSession] = [:]
+
+    /// À appeler avant de démarrer l'enregistrement ; `endVoiceNote` quand
+    /// son résultat est ajouté, ou qu'il est abandonné ou n'a pas démarré.
+    func beginVoiceNote(noteUUID: String, onNoteDeleted: @escaping () -> Void = {}) -> UUID {
+        let token = UUID()
+        voiceNoteSessions[token] = VoiceNoteSession(noteUUID: noteUUID, onNoteDeleted: onNoteDeleted)
+        // Une suppression reçue par la synchro attend la fin de l'enregistrement
+        // pour effacer le dossier de la note (le fichier s'y écrit).
+        NoteAttachments.Recordings.begin(noteUUID: noteUUID)
+        return token
+    }
+
+    func endVoiceNote(_ token: UUID?) {
+        guard let token, let session = voiceNoteSessions.removeValue(forKey: token) else { return }
+        finishRecording(in: session.noteUUID)
+    }
+
+    /// Plus d'enregistrement dans cette note : une suppression reçue pendant
+    /// ce temps efface maintenant ses pièces jointes, si la note est toujours
+    /// supprimée (une note vocale ajoutée a pu la faire revivre).
+    private func finishRecording(in noteUUID: String) {
+        guard let root = NoteAttachments.Recordings.end(noteUUID: noteUUID) else { return }
+        if Note.fetchByUUID(noteUUID)?.isDeleted ?? true {
+            NoteAttachments.removeAll(noteUUID: noteUUID, root: root)
         }
-        note.content = NoteAttachments.addingVoiceNote(to: note.content, audioName: result.audioName, transcript: result.transcript)
-        updateNote(note)
+    }
+
+    func isRecordingVoiceNote(in noteUUID: String) -> Bool {
+        voiceNoteSessions.values.contains { $0.noteUUID == noteUUID }
+    }
+
+    /// Supprimable sans confirmation, et par les nettoyages : vide
+    /// (`Note.isDisposable`) et sans note vocale en cours.
+    func isDisposable(_ note: Note) -> Bool {
+        note.isDisposable && !isRecordingVoiceNote(in: note.uuid)
+    }
+
+    /// Note supprimée ici, à la main : ses enregistrements en cours s'arrêtent.
+    private func voiceNoteTargetDeleted(_ noteUUID: String) {
+        for (token, session) in voiceNoteSessions where session.noteUUID == noteUUID {
+            voiceNoteSessions[token] = nil
+            // Supprimée ici : ses pièces jointes partent tout de suite (deleteNotes).
+            _ = NoteAttachments.Recordings.end(noteUUID: noteUUID)
+            session.onNoteDeleted()
+        }
+    }
+
+    /// Ce qu'est devenue une note vocale terminée.
+    enum VoiceNoteOutcome: Equatable {
+        /// Ajoutée à sa note.
+        case added
+        /// Sa note avait été supprimée sur un autre appareil pendant
+        /// l'enregistrement : elle revit avec lui (comme après une frappe).
+        case revived
+        /// Comme `revived`, mais la suppression reçue a emporté le fichier
+        /// audio : seule la transcription est gardée.
+        case revivedAudioLost
+        /// Sa note a été supprimée ici : l'enregistrement n'est pas gardé.
+        case noteDeleted
+        /// Sa note est passée au coffre : l'audio, qui n'y serait pas chiffré,
+        /// n'est pas gardé.
+        case vault
+    }
+
+    /// Le toast de fin d'une note vocale : ce qui a été gardé et, sans texte,
+    /// pourquoi (une reconnaissance refusée n'est pas « aucune parole
+    /// reconnue »). Même texte sur Mac et iPhone ; Android dit la même chose.
+    nonisolated static func voiceNoteMessage(_ outcome: VoiceNoteOutcome, transcript: String, issue: String?, interrupted: Bool) -> String {
+        let prefix = interrupted ? "Le micro s'est interrompu. " : ""
+        switch outcome {
+        case .noteDeleted:
+            return prefix + "La note a été supprimée : l'enregistrement n'a pas été gardé."
+        case .vault:
+            return prefix + "La note est passée au coffre : l'enregistrement, qui n'y serait pas chiffré, n'a pas été gardé."
+        case .revived:
+            return prefix + "La note avait été supprimée sur un autre appareil : elle revit avec la note vocale."
+        case .revivedAudioLost:
+            return prefix + "La note avait été supprimée sur un autre appareil : elle revit avec la transcription, mais l'audio a été perdu."
+        case .added:
+            if !transcript.isEmpty { return prefix + "Note vocale ajoutée et transcrite." }
+            switch issue {
+            case VoiceNoteRecorder.notAuthorizedIssue:
+                return prefix + "Note vocale ajoutée sans texte : reconnaissance vocale non autorisée."
+            case VoiceNoteRecorder.unavailableIssue:
+                return prefix + "Note vocale ajoutée sans texte : transcription indisponible pour cette langue."
+            default:
+                return prefix + "Note vocale ajoutée, sans transcription (aucune parole reconnue)."
+            }
+        }
+    }
+
+    /// Ajoute à la note l'enregistrement terminé : transcription dans le texte,
+    /// référence du fichier en fin de note. Le résultat dit ce qui a été gardé.
+    @discardableResult
+    func addVoiceNote(_ result: VoiceNoteResult) -> VoiceNoteOutcome {
+        flushPendingSaves()
+        if var note = (notes + archivedNotes).first(where: { $0.uuid == result.noteUUID }) {
+            guard !isInVault(note) else {
+                NoteAttachments.remove(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
+                return .vault
+            }
+            note.content = NoteAttachments.addingVoiceNote(to: note.content, audioName: result.audioName, transcript: result.transcript)
+            updateNote(note)
+            return .added
+        }
+        // Plus dans la liste : supprimée pendant l'enregistrement. Ailleurs,
+        // l'enregistrement, plus récent, la fait revivre ; ici, c'était voulu.
+        guard var row = Note.fetchByUUID(result.noteUUID), row.isDeleted, !row.isVault,
+              row.lastModifiedByDeviceId != DeviceIdentity.currentDeviceID else {
+            NoteAttachments.remove(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
+            return .noteDeleted
+        }
+        // La suppression reçue a pu emporter le dossier de la note, et l'audio
+        // avec : pas de référence vers un fichier absent, seule la
+        // transcription revit (rien à garder sans elle).
+        let audioKept = NoteAttachments.fileURL(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
+            .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        let transcript = result.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard audioKept || !transcript.isEmpty else { return .noteDeleted }
+        row.isDeleted = false
+        row.deletedAt = nil
+        row.content = NoteAttachments.addingVoiceNote(to: row.content, audioName: result.audioName, transcript: result.transcript)
+        if !audioKept { row.content = NoteAttachments.removingReference(result.audioName, from: row.content) }
+        updateNote(row)
+        reloadNotes(selecting: currentNote?.id)
+        return audioKept ? .revived : .revivedAudioLost
     }
 
     /// Supprime un enregistrement (fichier et référence) ; la transcription,
@@ -439,12 +736,16 @@ final class NoteStore: ObservableObject {
         reloadNotes(selecting: currentNote?.id)
     }
 
-    func archiveNote(_ note: Note) {
+    /// Rend vrai si un minuteur en marche a été arrêté avec la note.
+    @discardableResult
+    func archiveNote(_ note: Note) -> Bool {
         var updated = note
         updated.archived = true
+        let stoppedTimer = TimerRegistry.shared.discard(noteUUID: note.uuid)
         updateNote(updated)
         let nextSelection = note.id == currentNote?.id ? adjacentNoteID(forDeletedNoteID: note.id) : currentNote?.id
         reloadNotes(selecting: nextSelection)
+        return stoppedTimer
     }
 
     func unarchiveNote(_ note: Note) {
@@ -457,8 +758,25 @@ final class NoteStore: ObservableObject {
     func duplicateNote(_ note: Note) {
         flushPendingSaves()
         var duplicated = note
+        let copiedFromVault = isInVault(note)
+        // Note sécurisée pas encore chiffrée (elle attend le coffre) : la
+        // copie est chiffrée, ou pas faite. Jamais de copie en clair.
+        if isInVault(duplicated), !VaultEnvelope.isSealed(duplicated.content) {
+            guard let sealed = vaultKeyring.seal(duplicated.content) else {
+                showToast("Ouvre le coffre pour dupliquer cette note.", symbol: "lock.fill")
+                return
+            }
+            duplicated.content = sealed
+        }
         duplicated.id = nil
         duplicated.uuid = UUID().uuidString.lowercased()
+        // Les images et notes vocales sont des fichiers rangés par UUID : la
+        // copie reçoit les siens (sans eux, ses références ne mènent nulle
+        // part). Une note sécurisée n'a pas de références lisibles : rien à copier.
+        if !copiedFromVault {
+            duplicated.content = NoteAttachments.copyingAttachments(
+                of: duplicated.content, from: note.uuid, to: duplicated.uuid, root: attachmentsRoot)
+        }
         duplicated.createdAt = Date()
         duplicated.updatedAt = Date()
         duplicated.archived = false
@@ -472,14 +790,24 @@ final class NoteStore: ObservableObject {
         duplicated.position = nextPosition()
 
         let created = Note.create(duplicated)
-        guard let createdID = created.id else { reloadNotes(); return }
+        guard let createdID = created.id else {
+            NoteAttachments.removeAll(noteUUID: duplicated.uuid, root: attachmentsRoot)
+            reloadNotes()
+            return
+        }
         SyncEngine.shared.notifyLocalChange()
         reloadNotes(selecting: createdID)
     }
 
+    /// Renomme la note que désigne `note` : sa version à jour (frappe en attente
+    /// comprise), pas la copie que gardait la vue (champ de titre d'une note
+    /// qu'on vient de quitter, alerte « Renommer »), qui réécrirait un texte
+    /// ancien. Une note qui n'est plus là (supprimée entre-temps) n'est pas récrite.
     func renameNote(_ note: Note, to newTitle: String) {
-        var updated = note
-        updated.title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let id = note.id, var updated = (notes + archivedNotes).first(where: { $0.id == id }),
+              updated.title != title else { return }
+        updated.title = title
         updateNote(updated)
     }
 
@@ -490,7 +818,9 @@ final class NoteStore: ObservableObject {
             pendingNotes[id] = nil
         }
         let nextSelection = note.id == currentNote?.id ? adjacentNoteID(forDeletedNoteID: note.id) : currentNote?.id
+        releaseHeld(note.id)
         Note.delete(note)
+        voiceNoteTargetDeleted(note.uuid)
         NoteAttachments.removeAll(noteUUID: note.uuid)
         TimerRegistry.shared.discard(noteUUID: note.uuid)
         ReminderScheduler.shared.sync(noteUUID: note.uuid, title: "", content: "", isVault: false)
@@ -500,16 +830,20 @@ final class NoteStore: ObservableObject {
     }
 
     /// Nettoyage des notes vides (réglage « auto-cleanup »), déclenché quand la
-    /// fenêtre se cache. La note courante vide est gardée si elle est seule.
+    /// fenêtre se cache. La note courante vide est gardée si elle est seule ;
+    /// une note titrée, épinglée ou qui reçoit une note vocale n'est pas vide.
     func deleteEmptyNotes() {
         flushPendingSaves()
-        let empties = notes.filter { $0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let empties = notes.filter(isDisposable)
         guard !empties.isEmpty, empties.count < notes.count || notes.count > 1 else { return }
         let selectedID = currentNote.flatMap { current in
             empties.contains(where: { $0.id == current.id }) ? nil : current.id
         }
-        for note in empties {
-            Note.delete(note)
+        // Vide ici ne veut pas dire vide en base : une synchro a pu la remplir
+        // depuis. La suppression relit la base et ne l'emporte jamais sur un
+        // texte tapé ailleurs (`Note.deleteIfStillBlank`).
+        for note in empties where Note.deleteIfStillBlank(note) {
+            releaseHeld(note.id)
             TimerRegistry.shared.discard(noteUUID: note.uuid)
         }
         SyncEngine.shared.notifyLocalChange()
@@ -523,8 +857,12 @@ final class NoteStore: ObservableObject {
         var updated = note
         if VaultEnvelope.isSealed(note.content) {
             guard let plain = vaultKeyring.open(note.content) else {
-                vaultNeedsUnlock = true
-                showToast("Ouvre le coffre pour changer le mode de cette note.", symbol: "lock.fill")
+                if vaultKeyring.isUnlocked {
+                    showToast(Self.unopenableMessage, symbol: "lock.trianglebadge.exclamationmark")
+                } else {
+                    vaultNeedsUnlock = true
+                    showToast("Ouvre le coffre pour changer le mode de cette note.", symbol: "lock.fill")
+                }
                 return
             }
             updated.content = plain
@@ -550,11 +888,20 @@ final class NoteStore: ObservableObject {
 
         updated.content = lines.joined(separator: "\n")
         if mode == .list {
-            updated.content = ListModeFormatter.normalizeForListMode(content: updated.content, forceListHeader: true)
+            // Conversion : les énumérations deviennent des lignes. Une note
+            // déjà en liste garde les siennes.
+            updated.content = ListModeFormatter.normalizeForListMode(content: updated.content, forceListHeader: true,
+                                                                      splitCommas: note.keyword != NoteMode.list.rawValue)
         }
         if mode == .timer, lines.count == 1 {
             updated.content += "\ncountdown 10:00"
         }
+        if mode == .math {
+            // Passer en math est une modification faite ici : les résultats sont
+            // calculés (l'éditeur montre la note reçue telle qu'elle est arrivée).
+            updated.content = MathInlineApplier.withResults(updated.content, evaluator: MathDocumentEvaluator())
+        }
+        if mode != .timer { stopTimer(of: note, because: "la note n'est plus en mode minuteur") }
         updateNote(updated, unseal: mode != .vault)
     }
 
@@ -577,51 +924,122 @@ final class NoteStore: ObservableObject {
 
     // MARK: - IA (délégation à AIStore)
 
-    func routeQuestion(_ question: String) async {
+    /// `.unchanged` : rien n'est écrit, la barre garde la demande pour qu'on la corrige.
+    @discardableResult
+    func routeQuestion(_ question: String) async -> AIStore.RouteResult {
         flushPendingSaves()
-        await aiStore.routeQuestion(question)
-        if let message = aiStatusMessage {
-            showToast(message, symbol: lastRoute?.source == .jev ? "sparkles" : "text.magnifyingglass")
-        }
+        aiStatusMessage = nil
+        let result = await aiStore.routeQuestion(question)
+        guard result != .cancelled, let message = aiStatusMessage else { return result }
+        let failed = result == .unchanged || lastRoute?.echec != nil
+        showToast(message, symbol: Self.routeSymbol(lastRoute), duration: Self.toastDuration(for: message, failure: failed))
+        return result
     }
 
-    func semanticSearch(query: String) async {
-        await aiStore.semanticSearch(query: query)
+    /// Échap ou ✕ pendant une demande : elle n'écrira rien.
+    func cancelRouting() {
+        guard isAIProcessing else { return }
+        aiStore.cancelPendingRoute()
+        showToast("Demande annulée : rien n'est écrit.", symbol: "xmark.circle")
+    }
+
+    /// Le serveur a échoué (même si le modèle local a répondu) : symbole d'alerte.
+    nonisolated static func routeSymbol(_ decision: ModeDecision?) -> String {
+        if decision?.echec != nil { return "exclamationmark.triangle" }
+        return decision?.source == .jev ? "sparkles" : "text.magnifyingglass"
+    }
+
+    /// Le temps de lire : 4 s au moins, 8 s pour un échec, plus pour un long message.
+    nonisolated static func toastDuration(for text: String, failure: Bool) -> TimeInterval {
+        min(20, max(failure ? 8 : 4, Double(text.count) / 15))
+    }
+
+    func semanticSearch(query: String, includeArchived: Bool = false) async {
+        await aiStore.semanticSearch(query: query, includeArchived: includeArchived)
     }
 
     // MARK: - Minuteur
 
     func timerParameters(for note: Note) -> (mode: TimerSession.Mode, seconds: Int) {
-        Self.timerParameters(content: note.content)
+        // Note du coffre : le réglage est dans le texte en clair, pas dans l'enveloppe.
+        Self.timerParameters(content: plaintext(of: note) ?? note.content)
     }
 
     /// Mode et réglage lus dans la note. Pour une alarme (« alarm 07:30 »),
-    /// `seconds` est l'heure, en secondes depuis minuit.
+    /// `seconds` est l'heure, en secondes depuis minuit. Seule la ligne de
+    /// réglage compte (celle qu'écrit `contentWithTimerLine`) : une ligne de
+    /// rappel ou un commentaire qui contient une heure ne change pas le
+    /// minuteur. Une ancienne note sans ligne de réglage est lue en entier,
+    /// sans ses rappels ni ses commentaires. Mêmes règles qu'Android
+    /// (TimerRegistry.parameters) : docs/vectors/timer-notes.json.
     static func timerParameters(content: String) -> (mode: TimerSession.Mode, seconds: Int) {
+        let lines = content.components(separatedBy: .newlines)
         var mode: TimerSession.Mode = .countdown
-        var pair: (Int, Int)?
-        for line in content.components(separatedBy: .newlines) {
-            if let detected = TimerSession.Mode(keyword: line) { mode = detected }
-            if let match = line.range(of: #"(\d+):(\d{1,2})"#, options: .regularExpression) {
-                let parts = line[match].split(separator: ":")
-                if parts.count == 2, let first = Int(parts[0]), let second = Int(parts[1]) {
-                    pair = (first, second)
-                }
+        var seconds: Int64?
+        if let setting = lines.first(where: { timerSettingWord(of: $0) != nil }) {
+            mode = timerSettingWord(of: setting).flatMap { TimerSession.Mode(keyword: $0) } ?? .countdown
+            seconds = timerSetting(in: setting, alarm: mode == .alarm)
+        } else {
+            var pair: (Int64, Int64)?
+            for line in lines where !Reminders.isReminderLine(line)
+                && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                if let detected = TimerSession.Mode(keyword: line) { mode = detected }
+                if let numbers = timerNumbers(#"(\d+):(\d{1,2})"#, in: line) { pair = (numbers[0], numbers[1]) }
             }
+            seconds = pair.map { mode == .alarm ? $0.0 * 3600 + $0.1 * 60 : $0.0 * 60 + $0.1 }
         }
+        // Valeur démesurée : illisible, comme sur Android (entiers 32 bits).
+        if let value = seconds, value > Int64(Int32.max) { seconds = nil }
         if mode == .alarm {
-            let (hours, minutes) = pair ?? (7, 0)
-            return (mode, TimerSession.normalizedClock(hours * 3600 + minutes * 60))
+            return (mode, TimerSession.normalizedClock(seconds.map { Int($0) } ?? 7 * 3600))
         }
-        return (mode, pair.map { $0.0 * 60 + $0.1 } ?? 600)
+        return (mode, seconds.map { Int($0) } ?? 600)
+    }
+
+    private static let timerModeWords = ["countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono"]
+
+    /// Le mot de mode qui ouvre une ligne de réglage (« countdown 4:30 »), ou nil.
+    private static func timerSettingWord(of line: String) -> String? {
+        let first = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: " ").first.map(String.init) ?? ""
+        return timerModeWords.contains(first) ? first : nil
+    }
+
+    /// Réglage d'une ligne : « 4:30 », « 1:30:00 » (durée) ; « 07:30 », « 7h30 » (alarme).
+    private static func timerSetting(in line: String, alarm: Bool) -> Int64? {
+        if alarm {
+            let numbers = timerNumbers(#"(\d+):(\d{1,2})"#, in: line)
+                ?? timerNumbers(#"(?<!\d)(\d{1,2})\s*h\s*(\d{1,2})?(?!\d)"#, in: line)
+            return numbers.map { $0[0] * 3600 + $0[1] * 60 }
+        }
+        if let numbers = timerNumbers(#"(\d+):(\d{1,2}):(\d{1,2})"#, in: line) {
+            return numbers[0] * 3600 + numbers[1] * 60 + numbers[2]
+        }
+        return timerNumbers(#"(\d+):(\d{1,2})"#, in: line).map { $0[0] * 60 + $0[1] }
+    }
+
+    /// Nombres des groupes de la première correspondance (0 pour un groupe
+    /// absent) ; nil sans correspondance ou pour un nombre hors des entiers 32 bits.
+    private static func timerNumbers(_ pattern: String, in line: String) -> [Int64]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
+        var numbers: [Int64] = []
+        for index in 1..<match.numberOfRanges {
+            guard let range = Range(match.range(at: index), in: line) else { numbers.append(0); continue }
+            guard let value = Int32(line[range]) else { return nil }
+            numbers.append(Int64(value))
+        }
+        return numbers
     }
 
     /// Réglage du minuteur reporté dans la note (« countdown 4:30 ») : l'aperçu
     /// de la liste le montre, la synchro et le redémarrage le gardent.
     func updateTimerLine(noteID: Int64?, mode: TimerSession.Mode, seconds: TimeInterval) {
-        guard let noteID, let note = (notes + archivedNotes).first(where: { $0.id == noteID }) else { return }
-        let content = Self.contentWithTimerLine(note.content, mode: mode, seconds: Int(seconds.rounded()))
-        guard content != note.content else { return }
+        // Note du coffre : la ligne va dans le texte en clair (rechiffré par
+        // edit), jamais dans l'enveloppe. Coffre fermé : rien à écrire.
+        guard let noteID, let note = (notes + archivedNotes).first(where: { $0.id == noteID }),
+              let text = plaintext(of: note) else { return }
+        let content = Self.contentWithTimerLine(text, mode: mode, seconds: Int(seconds.rounded()))
+        guard content != text else { return }
         var updated = note
         updated.content = content
         edit(updated)
@@ -640,11 +1058,7 @@ final class NoteStore: ObservableObject {
     static func contentWithTimerLine(_ content: String, mode: TimerSession.Mode, seconds: Int) -> String {
         var lines = content.components(separatedBy: "\n")
         let line = timerLine(mode: mode, seconds: seconds)
-        let modeWords = ["countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono"]
-        if let index = lines.firstIndex(where: { candidate in
-            let first = candidate.trimmingCharacters(in: .whitespaces).lowercased().split(separator: " ").first.map(String.init) ?? ""
-            return modeWords.contains(first)
-        }) {
+        if let index = lines.firstIndex(where: { timerSettingWord(of: $0) != nil }) {
             lines[index] = line
         } else {
             let headerIndex = lines.first.map { $0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("timer") } == true ? 1 : 0
@@ -656,9 +1070,15 @@ final class NoteStore: ObservableObject {
     // MARK: - Privé
 
     private func reloadNotes(selecting selectedID: Int64? = nil) {
+        // Une frappe pas encore écrite l'est d'abord : sinon la copie relue,
+        // sans les derniers mots, serait réécrite à la frappe suivante.
+        flushPendingSaves()
+        let openID = currentNote?.id
+        let read = Note.fetchAllIfReadable()
+        notesUnreadable = read == nil
         // Une note qui attend le coffre n'est pas sur disque : on garde la
         // version en mémoire.
-        let allNotes = Note.fetchAll().map { note in note.id.flatMap { heldVaultNotes[$0] } ?? note }
+        let allNotes = (read ?? []).map { note in note.id.flatMap { heldVaultNotes[$0] } ?? note }
         notes = allNotes.filter { !$0.archived }
         archivedNotes = allNotes.filter { $0.archived }
         scheduleThemeRefresh(delay: themeByUUID.isEmpty ? 0 : 150_000_000)
@@ -670,11 +1090,45 @@ final class NoteStore: ObservableObject {
             return
         }
 
-        if let selectedID, let index = notes.firstIndex(where: { $0.id == selectedID }) {
-            currentIndex = index
-            return
+        // La note demandée, sinon la note ouverte, retrouvées par leur id :
+        // une note reçue par synchro décale les positions.
+        for id in [selectedID, openID].compactMap({ $0 }) {
+            if let index = notes.firstIndex(where: { $0.id == id }) {
+                currentIndex = index
+                return
+            }
         }
         currentIndex = min(max(currentIndex, 0), notes.count - 1)
+    }
+
+    /// Rechargement après une écriture faite ailleurs (synchro, import) : la
+    /// note ouverte reste ouverte. Supprimée ou archivée sur un autre appareil,
+    /// c'est la note qui la suivait qui s'ouvre, et c'est dit.
+    private func reloadKeepingOpenNote() {
+        guard let open = currentNote, let openID = open.id else {
+            reloadNotes()
+            return
+        }
+        // Ses voisines dans la liste d'avant : les suivantes, puis les précédentes.
+        let after = notes.drop(while: { $0.id != openID }).dropFirst()
+        let before = notes.prefix(while: { $0.id != openID }).reversed()
+        let neighbours = (Array(after) + Array(before)).compactMap(\.id)
+
+        reloadNotes()
+        guard currentNote?.id != openID else { return }
+
+        if let next = neighbours.lazy.compactMap({ id in self.notes.firstIndex { $0.id == id } }).first {
+            currentIndex = next
+        }
+        openNoteRemovedElsewhere += 1
+        // Nommée : sur iPhone, la liste peut être à l'écran quand c'est dit.
+        let title = open.effectiveTitle
+        let subject = title.isEmpty ? "La note ouverte" : "La note « \(title.count > 40 ? String(title.prefix(40)) + "…" : title) »"
+        if archivedNotes.contains(where: { $0.id == openID }) {
+            showToast("\(subject) a été archivée sur un autre appareil.", symbol: "archivebox")
+        } else {
+            showToast("\(subject) a été supprimée sur un autre appareil.", symbol: "trash")
+        }
     }
 
     private var legacyArchivedNoteIDs: Set<Int64> {
@@ -698,21 +1152,6 @@ final class NoteStore: ObservableObject {
         archivedIDsMigratedToDatabase = true
     }
 
-    private func repairListNotesIfNeeded() {
-        let selectedID = currentNote?.id
-        var changed = false
-        for note in notes + archivedNotes where note.keyword == "list" {
-            let normalized = ListModeFormatter.normalizeForListMode(content: note.content, forceListHeader: false)
-            guard normalized != note.content else { continue }
-            var updated = note
-            updated.content = normalized
-            updated.detectKeyword()
-            Note.update(updated)
-            changed = true
-        }
-        if changed { reloadNotes(selecting: selectedID) }
-    }
-
     private func adjacentNoteID(forDeletedNoteID noteID: Int64?) -> Int64? {
         guard let noteID, let deletedIndex = notes.firstIndex(where: { $0.id == noteID }) else {
             return currentNote?.id
@@ -722,19 +1161,24 @@ final class NoteStore: ObservableObject {
         return nil
     }
 
+    /// Quitter une note vide la supprime (même règle que le nettoyage : vide,
+    /// sans note vocale en cours, encore vide en base et venue d'ici).
     private func deleteCurrentNoteIfEmptyAndSelectAdjacent(preferPrevious: Bool) -> Bool {
-        guard let current = currentNote,
-              current.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let current = currentNote, isDisposable(current) else {
             return false
         }
-        let preferredID = preferPrevious ? notes[safe: currentIndex - 1]?.id : notes[safe: currentIndex + 1]?.id
+        // Revenir en arrière depuis la note créée au-delà de la dernière
+        // ramène à la note quittée.
+        let origin = overflowOrigin.flatMap { $0.created == current.id ? $0.origin : nil }
+        overflowOrigin = nil
+        let preferredID = (preferPrevious ? origin : nil)
+            ?? (preferPrevious ? notes[safe: currentIndex - 1]?.id : notes[safe: currentIndex + 1]?.id)
         let fallbackID = preferPrevious ? notes[safe: currentIndex + 1]?.id : notes[safe: currentIndex - 1]?.id
 
-        if let id = current.id {
-            pendingSaveTasks[id]?.cancel()
-            pendingNotes[id] = nil
-        }
-        Note.delete(current)
+        // La base fait foi : une synchro a pu la remplir depuis.
+        flushPendingSaves()
+        guard Note.deleteIfStillBlank(current) else { return false }
+        releaseHeld(current.id)
         TimerRegistry.shared.discard(noteUUID: current.uuid)
         SyncEngine.shared.notifyLocalChange()
         reloadNotes(selecting: preferredID ?? fallbackID)

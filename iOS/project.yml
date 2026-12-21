@@ -61,8 +61,10 @@ targets:
           - Services/KeychainService.swift
           - Services/NextcloudWebDAVClient.swift
           - Services/RecipeIngredientExtractor.swift
+          - Services/SharedInboxImporter.swift
           - Services/SpeechRecognizer.swift
           - Services/VoiceNoteRecorder.swift
+          - Services/UnitTestHost.swift
           - Services/URLDetector.swift
           - Sync/AttachmentSync.swift
           - Sync/SyncEngine.swift
@@ -84,6 +86,11 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.be.cobaltfilms.alphanote
+        # Fin de minuteur, alarme et rappels (interruptionLevel = .timeSensitive)
+        # traversent une Concentration seulement avec cet entitlement. À activer
+        # aussi sur l'identifiant d'app (signature automatique, équipe payante).
+        # iOS seulement : le Mac n'en a pas besoin (scripts/AlphaNote.entitlements).
+        com.apple.developer.usernotifications.time-sensitive: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: be.cobaltfilms.alphanote
@@ -117,6 +124,9 @@ targets:
         NSFaceIDUsageDescription: "Face ID ouvre le coffre des notes sécurisées."
         NSSpeechRecognitionUsageDescription: "AlphaNote transcrit ta voix : demandes dictées et notes vocales."
         NSPhotoLibraryUsageDescription: "AlphaNote ajoute à une note les images que tu choisis."
+        # « Enregistrer l'image » du menu de partage écrit dans Photos : sans cette
+        # clé, iOS arrête l'app à ce toucher.
+        NSPhotoLibraryAddUsageDescription: "AlphaNote enregistre dans Photos les images que tu choisis d'exporter."
         NSLocalNetworkUsageDescription: "AlphaNote joint le serveur JEV et Nextcloud sur ton réseau local."
         NSAppTransportSecurity:
           # JEV tourne en http:// sur le réseau local ou Tailscale (100.x, qui
@@ -173,9 +183,27 @@ targets:
           - TimerLineTests.swift
           - TimerRequestTests.swift
           - RemindersTests.swift
+          - ReminderRequestTests.swift
+          - MathVectorTests.swift
+          - CommandRequestTests.swift
           - ThemesAndVoiceTests.swift
           - OrganizerTests.swift
           - VaultTests.swift
+          - NoteStoreRefreshTests.swift
+          - ListModeFormatterTests.swift
+          - DatabaseSetupTests.swift
+          - ImportExportTests.swift
+          - IOSConfigurationTests.swift
+          - IOSEditorTests.swift
+          - SyncEngineTests.swift
+          - TimerReminderSchedulingTests.swift
+          - TimerVectorTests.swift
+          - AlarmSoundTests.swift
+          - UnitTestHostTests.swift
+          - CleartextPolicyTests.swift
+          - JEVPayloadLeakTests.swift
+          - NextcloudWebDAVClientTests.swift
+          - OnDeviceModelOnlyTests.swift
     dependencies:
       - target: AlphaNote
     settings:

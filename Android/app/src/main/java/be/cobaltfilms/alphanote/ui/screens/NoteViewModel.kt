@@ -7,33 +7,38 @@ import androidx.lifecycle.viewModelScope
 import be.cobaltfilms.alphanote.ai.AISettings
 import be.cobaltfilms.alphanote.ai.AISettingsRepository
 import be.cobaltfilms.alphanote.ai.FormulaDraftFeature
-import be.cobaltfilms.alphanote.ai.JEVClient
 import be.cobaltfilms.alphanote.ai.JEVOutcome
 import be.cobaltfilms.alphanote.ai.JEVTransport
+import be.cobaltfilms.alphanote.ai.JevServerProbe
 import be.cobaltfilms.alphanote.ai.KeywordIntentRouter
 import be.cobaltfilms.alphanote.ai.ModeDecision
 import be.cobaltfilms.alphanote.ai.LocalModeClassifier
 import be.cobaltfilms.alphanote.ai.ModeRoutingFeature
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.ai.OkHttpJEVTransport
-import be.cobaltfilms.alphanote.ai.RouteSource
 import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.data.AppSettings
 import be.cobaltfilms.alphanote.data.AppSettingsRepository
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.data.ThemeMode
+import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.services.LauncherIcons
 import be.cobaltfilms.alphanote.services.VoiceNotePlayer
 import be.cobaltfilms.alphanote.services.VoiceNoteRecorder
 import be.cobaltfilms.alphanote.services.VoiceNoteResult
+import be.cobaltfilms.alphanote.services.VoiceNoteRules
 import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import be.cobaltfilms.alphanote.vault.VaultKeyring
+import be.cobaltfilms.alphanote.vault.VaultNotes
 import be.cobaltfilms.alphanote.timer.AlarmPlayer
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 import be.cobaltfilms.alphanote.domain.Converter
 import be.cobaltfilms.alphanote.domain.ListModeFormatter
+import be.cobaltfilms.alphanote.domain.MathDocumentEvaluator
 import be.cobaltfilms.alphanote.domain.MathEvaluator
+import be.cobaltfilms.alphanote.domain.MathInlineApplier
+import be.cobaltfilms.alphanote.domain.EmptyNotes
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.domain.NoteThemes
@@ -41,6 +46,7 @@ import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.domain.RecipeIngredientExtractor
 import be.cobaltfilms.alphanote.domain.Reminders
 import be.cobaltfilms.alphanote.domain.ReminderKind
+import be.cobaltfilms.alphanote.domain.ReminderRequest
 import be.cobaltfilms.alphanote.reminders.ReminderScheduler
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.search.SemanticSearch
@@ -66,11 +72,15 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
+import java.time.LocalDateTime
 
 /**
  * ViewModel principal — miroir de NoteStore + AIStore (macOS) : notes,
@@ -99,6 +109,22 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _currentNote = MutableStateFlow<Note?>(null)
     val currentNote: StateFlow<Note?> = _currentNote.asStateFlow()
+
+    /** La note ouverte appartient au coffre, même si son en-tête « vault » vient
+     *  d'être effacé (sa ligne enregistrée est scellée) : FLAG_SECURE, écran du
+     *  coffre, ni IA ni micro. */
+    val currentIsVault: StateFlow<Boolean> = combine(_currentNote, _activeNotes, _archivedNotes) { current, active, archived ->
+        current != null && VaultNotes.belongsToVault(current, active.firstOrNull { it.id == current.id } ?: archived.firstOrNull { it.id == current.id })
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /**
+     * Dernière enveloppe que le coffre ouvert n'a pas su ouvrir (autre mot de
+     * passe maître). Tant que la note à l'écran n'a pas été essayée (clé d'un
+     * autre sel : ~1 s après l'ouverture), l'écran du coffre dit « Ouverture du
+     * coffre… », pas « chiffrée avec un autre mot de passe maître ».
+     */
+    private val _unopenableEnvelope = MutableStateFlow<String?>(null)
+    val unopenableEnvelope: StateFlow<String?> = _unopenableEnvelope.asStateFlow()
 
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -149,12 +175,28 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** Note vocale en cours (une seule à la fois) et lecture des enregistrements. */
     val voiceRecorder = VoiceNoteRecorder(application)
     val voicePlayer = VoiceNotePlayer()
+    /**
+     * Registre des notes vocales en cours : la note de chacune, de son départ
+     * jusqu'à son ajout à la note (l'arrêt attend la fin du fichier et du
+     * texte). Le nettoyage des notes vides ne supprime pas ces notes, et leur
+     * suppression demande confirmation.
+     */
+    private val voiceNoteTargets = mutableListOf<String>()
 
     val updatePhase: StateFlow<UpdateManager.Phase> = updateManager.phase
     val currentVersion: String get() = updateManager.currentVersion
 
     private var pendingSave: Job? = null
     private var dirtyNote: Note? = null
+    /** Notes sécurisées modifiées coffre fermé, une par note : en mémoire
+     *  seulement (jamais écrites en clair), chiffrées à l'ouverture du coffre.
+     *  Une seconde note modifiée ne remplace plus la première. */
+    private val waitingVaultNotes = LinkedHashMap<Long, Note>()
+    /** Écritures de la note courante en cours : une relecture faite pendant ce temps est déjà dépassée. */
+    private var savesInFlight = 0
+    /** Dernière note demandée par open() : une ouverture plus ancienne qui finit après elle
+     *  (déchiffrement d'un autre sel, ~1 s) ne la remplace pas à l'écran. */
+    private var requestedNoteId = 0L
 
     init {
         VaultKeyring.init(application)
@@ -172,7 +214,25 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             lanSync.attach(viewModelScope)
             lanSync.requestSync(0)
         }
-        viewModelScope.launch { ReminderScheduler.rescheduleAll(application, repository) }
+        viewModelScope.launch {
+            // Après la mise à jour depuis la 0.6.2, l'ancien appairage Wi-Fi est
+            // effacé : on le dit une fois dans la liste, pas seulement dans les
+            // réglages (sinon la synchro s'arrêtait sans un mot). Montré quand
+            // l'écran écoute les messages, puis noté comme montré.
+            if (!lanSync.repairingNoticePending) return@launch
+            _toast.subscriptionCount.first { it > 0 }
+            if (lanSync.takeRepairingNotice()) showToast(LanSyncCoordinator.REPAIRING_TOAST)
+        }
+        viewModelScope.launch {
+            // La sonnerie choisie d'abord : les alarmes reprogrammées la portent.
+            runCatching { TimerRegistry.shared.alarmSound = appSettingsRepository.settings.first().alarmSound }
+            // App arrêtée de force (sans redémarrage) : les rappels passés entre-temps
+            // sont dits une fois, avant d'être reprogrammés (w5-a4).
+            runCatching { ReminderScheduler.notifyMissed(application, repository, atLaunch = true) }
+            runCatching { ReminderScheduler.rescheduleAll(application, repository) }
+            // Minuteurs et alarmes en marche : ils reprennent vie sans que leur note soit ouverte.
+            TimerRegistry.shared.reconcile(application, repository)
+        }
         viewModelScope.launch { repository.activeNotes.collectLatest { _activeNotes.value = it } }
         viewModelScope.launch { repository.archivedNotes.collectLatest { _archivedNotes.value = it } }
         viewModelScope.launch {
@@ -203,27 +263,85 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 _syncStatus.value = it
             }
         }
+        // Une fois par processus, sans bruit (comme au lancement sur macOS) : une
+        // mise à jour trouvée est annoncée ; hors ligne ou à jour, rien ne s'affiche.
+        // L'adresse est lue dans les réglages enregistrés, pas dans _settings
+        // (encore la valeur par défaut tant que DataStore n'a pas répondu).
+        if (UpdateManager.claimLaunchCheck()) viewModelScope.launch {
+            updateManager.checkAtLaunch(appSettingsRepository.settings.first().appcastUrl)?.let {
+                showToast("AlphaNote ${it.version} est disponible : Réglages › Mises à jour.")
+            }
+        }
     }
 
     // ---- Notes ----
 
     suspend fun createNoteAndGetId(content: String = "", keyword: String = ""): Long {
         flush()
-        return repository.createNote(content, keyword).id
+        if (Note(content = content).detectKeyword() != VaultEnvelope.KEYWORD) return repository.createNote(content, keyword).id
+        // Texte partagé commençant par « vault » : la ligne est créée vide puis
+        // chiffrée, jamais écrite en clair (comme addNote sur macOS/iOS).
+        // Coffre fermé : il attend en mémoire, derrière l'écran du coffre.
+        val created = repository.createNote()
+        val note = created.copy(content = content, keyword = VaultEnvelope.KEYWORD)
+        val toStore = storable(note)
+        if (toStore == null) {
+            waitingVaultNotes[created.id] = note
+        } else {
+            withContext(NonCancellable) { repository.updateNote(toStore) }
+            purgeJournalIfNeeded()
+            noteChanged()
+        }
+        return created.id
     }
 
     fun open(noteId: Long) {
+        requestedNoteId = noteId
         viewModelScope.launch {
             flush()
-            _currentNote.value = repository.getNoteById(noteId)?.let(::displayable)
+            // Note qui attend le coffre : son texte, pas la ligne enregistrée (plus ancienne).
+            val opened = waitingVaultNotes[noteId] ?: repository.getNoteById(noteId)?.let { displayable(it) }
+            // Une frappe arrivée pendant cette lecture (même note) reste à l'écran.
+            val typing = dirtyNote?.id == noteId || savesInFlight > 0
+            if (requestedNoteId == noteId) _currentNote.value = OpenNoteRefresh.opening(_currentNote.value, opened, typing)
+        }
+    }
+
+    /**
+     * Suit la note ouverte dans la base tant que son écran est affiché : une
+     * synchro (Wi-Fi, Nextcloud, automatique ou non) qui l'a réécrite remplace
+     * l'ancienne copie à l'écran, sauf pendant la frappe (sinon la frappe
+     * suivante réécrirait l'ancien texte par-dessus). Rend la main quand la
+     * note a été supprimée sur un autre appareil : l'écran se ferme alors.
+     */
+    suspend fun followOpenNote(noteId: Long) {
+        val deviceId = DeviceIdentity.currentDeviceId(getApplication())
+        repository.observeNote(noteId).first { stored ->
+            val shown = _currentNote.value?.takeIf { it.id == noteId }
+            val editing = dirtyNote != null || savesInFlight > 0
+            // Note qui attend le coffre : son texte, pas la ligne enregistrée (comme open).
+            val fresh = stored?.let { waitingVaultNotes[noteId] ?: displayable(it) }
+            when (val action = OpenNoteRefresh.decide(shown, fresh, editing, deviceId)) {
+                OpenNoteRefresh.Action.Keep -> false
+                is OpenNoteRefresh.Action.Show -> { _currentNote.value = action.note; false }
+                OpenNoteRefresh.Action.Gone -> {
+                    _currentNote.value = null
+                    showToastAfterLeaving(OpenNoteRefresh.deletedElsewhereMessage(shown?.effectiveTitle.orEmpty()))
+                    true
+                }
+            }
         }
     }
 
     /** Sortie de l'écran ou passage en arrière-plan : on écrit, et une note
-     *  vocale en cours se termine (Android coupe le micro d'une app en arrière-plan). */
-    fun close() {
-        stopVoiceNote()
-        voicePlayer.stop()
+     *  vocale en cours se termine (Android coupe le micro d'une app en arrière-plan).
+     *  [recreating] (rotation, mode sombre) : on écrit seulement ; l'enregistrement
+     *  et la lecture, tenus par ce ViewModel, continuent dans l'écran recréé. */
+    fun close(recreating: Boolean = false) {
+        if (!recreating) {
+            stopVoiceNote()
+            voicePlayer.stop()
+        }
         viewModelScope.launch { flush() }
     }
 
@@ -240,12 +358,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Retire la ligne d'une image et son fichier. */
+    /** Retire la ligne d'une image et son fichier ; une ligne de texte qui la cite au passage reste. */
     fun removeImage(name: String) {
         val current = _currentNote.value ?: return
         NoteAttachments.remove(getApplication(), current.uuid, name)
-        val text = current.content.lines().filterNot { line -> NoteAttachments.names(line).contains(name) }.joinToString("\n")
-        edit(text)
+        edit(NoteAttachments.removingReference(name, current.content))
     }
 
     // ---- Thèmes ----
@@ -271,6 +388,21 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** Adresse du serveur de décision, pour le dire avant d'envoyer quoi que ce soit. */
     val jevServerName: String? get() = _aiSettings.value.config?.url
 
+    /** « Ranger avec JEV » ne demande confirmation que si un serveur peut répondre. */
+    val canClassifyWithJev: Boolean get() = _aiSettings.value.config != null
+
+    /**
+     * Réglages IA pour une demande qui part : si le Keystore avait refusé le
+     * secret du jeton, il est relu maintenant (un refus n'est jamais gardé).
+     */
+    private suspend fun aiForRequest(): AISettings =
+        aiSettingsRepository.forRequest(_aiSettings.value).also { _aiSettings.value = it }
+
+    /** Réglages › IA rouverts après un refus du Keystore : relit le secret. */
+    fun retryAccessSecretRead() {
+        if (_aiSettings.value.accessSecretRefused) viewModelScope.launch { aiForRequest() }
+    }
+
     /**
      * Envoie au serveur JEV les notes sans thème écrit (jamais les notes
      * sécurisées) et écrit le rayon décidé dans chacune (`thème : …`).
@@ -289,13 +421,15 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val outcome = try {
                 flush()
+                // Relu si le Keystore avait refusé le secret ; sinon, le refus est dit à la fin.
+                val requestConfig = aiForRequest().config ?: return@launch
                 val candidates = ThemeClassificationFeature.candidates(repository.getAllNotDeleted())
                 if (candidates.isEmpty()) {
                     showToast("Toutes les notes ont déjà un thème.")
                     return@launch
                 }
                 _classification.value = ClassificationProgress(0, candidates.size)
-                ThemeClassificationFeature.classify(candidates, config, transport) { done, total ->
+                ThemeClassificationFeature.classify(candidates, requestConfig, transport) { done, total ->
                     _classification.value = ClassificationProgress(done, total)
                 }
             } finally {
@@ -327,16 +461,21 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun archiveNotes(batch: List<Note>) {
         viewModelScope.launch {
             flush()
+            val stoppedTimers = TimerRegistry.shared.stopForArchivedNotes(batch.filterNot { it.archived }.map { it.uuid })
             for (note in batch) {
                 if (note.archived) continue
                 repository.archiveNote(note)
                 if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(archived = true)
             }
+            // Après le toast d'archivage de la liste : les minuteurs arrêtés avec les notes.
+            stoppedTimers?.let { showToast(it) }
             noteChanged()
         }
     }
 
     fun deleteNotes(batch: List<Note>) {
+        // Avant toute attente : un arrêt (sortie de l'écran) ne garderait pas l'enregistrement d'une note supprimée.
+        batch.forEach(::abandonVoiceNoteOf)
         viewModelScope.launch {
             flush()
             voicePlayer.stop()
@@ -344,7 +483,6 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 if (_currentNote.value?.id == note.id) _currentNote.value = null
                 repository.deleteNote(note)
                 // Les fichiers joints (images, enregistrements) partent avec la note.
-                if (voiceRecorder.noteUuid == note.uuid) voiceRecorder.cancel()
                 withContext(Dispatchers.IO) { NoteAttachments.removeAll(getApplication(), note.uuid) }
                 ReminderScheduler.sync(getApplication(), note.uuid, "", "", TimerRegistry.shared.alarmSound)
                 TimerRegistry.shared.discard(note.uuid)
@@ -359,44 +497,101 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun startVoiceNote() {
         val note = _currentNote.value ?: return
         if (voiceRecorder.isRecording) return
-        if (note.isVault) { showToast("Pas de note vocale dans une note sécurisée : l'audio ne serait pas chiffré."); return }
+        if (note.isVault || currentIsVault.value) { showToast("Pas de note vocale dans une note sécurisée : l'audio ne serait pas chiffré."); return }
         voicePlayer.stop()
-        if (!voiceRecorder.start(note.uuid)) showToast(voiceRecorder.error ?: "Enregistrement impossible.")
+        // Inscrite avant le départ : aucun nettoyage ne supprime la note, même
+        // vide, tant que l'enregistrement n'y est pas ajouté.
+        voiceNoteTargets.add(note.uuid)
+        // Une suppression reçue par la synchro n'efface pas le dossier où l'audio s'écrit.
+        NoteAttachments.Recordings.begin(note.uuid)
+        if (!voiceRecorder.start(note.uuid)) {
+            voiceNoteTargets.remove(note.uuid)
+            finishRecording(note.uuid)
+            showToast(voiceRecorder.error ?: "Enregistrement impossible.")
+        }
     }
 
-    /** Termine : l'enregistrement rejoint la note où il a commencé, même si une autre est affichée. */
+    /** Fin d'une note vocale : une suppression reçue pendant l'enregistrement est faite si la note est toujours supprimée. */
+    private fun finishRecording(uuid: String) {
+        viewModelScope.launch(NonCancellable) { finishRecordingNow(uuid) }
+    }
+
+    private suspend fun finishRecordingNow(uuid: String) {
+        withContext(Dispatchers.IO) {
+            NoteAttachments.Recordings.finish(uuid) { repository.getNoteByUuid(uuid)?.isDeleted ?: true }
+        }
+    }
+
+    /** Termine : l'enregistrement rejoint la note où il a commencé, même si une autre est affichée ; le message dit ce qui a été gardé. */
     fun stopVoiceNote(interrupted: Boolean = false) {
         if (!voiceRecorder.isRecording) return
+        val target = voiceRecorder.noteUuid
         viewModelScope.launch {
-            val result = voiceRecorder.stop()
-            if (result == null) {
-                showToast(voiceRecorder.error ?: "Enregistrement trop court : rien n'a été gardé.")
-                return@launch
+            // Jusqu'au bout, même si le ViewModel se ferme entre-temps (retour
+            // qui quitte l'app juste après) : sinon le fichier restait sans sa note.
+            withContext(NonCancellable) {
+                try {
+                    val result = voiceRecorder.stop()
+                    if (result == null) {
+                        showToast(voiceRecorder.error ?: "Enregistrement trop court : rien n'a été gardé.")
+                        return@withContext
+                    }
+                    val issue = voiceRecorder.transcriptionIssue
+                    val outcome = addVoiceNote(result)
+                    showToast(VoiceNoteRules.message(outcome, result.transcript, issue, interrupted))
+                } finally {
+                    voiceNoteTargets.remove(target)
+                    finishRecordingNow(target)
+                }
             }
-            if (!addVoiceNote(result)) return@launch
-            val prefix = if (interrupted) "Le micro s'est interrompu. " else ""
-            showToast(prefix + when {
-                result.transcript.isNotEmpty() -> "Note vocale ajoutée et transcrite."
-                // Le reconnaisseur n'a pas pu servir : on le dit tel quel.
-                voiceRecorder.transcriptionIssue != null -> "Note vocale ajoutée sans texte : transcription indisponible sur cet appareil."
-                else -> "Note vocale ajoutée, sans transcription (aucune parole reconnue)."
-            })
         }
     }
 
     /** Abandonne : le fichier est supprimé, rien n'est ajouté à la note. */
-    fun cancelVoiceNote() = voiceRecorder.cancel()
+    fun cancelVoiceNote() {
+        if (!voiceRecorder.isRecording) return
+        val target = voiceRecorder.noteUuid
+        voiceNoteTargets.remove(target)
+        voiceRecorder.cancel()
+        finishRecording(target)
+    }
 
-    /** Transcription dans le texte, référence du fichier en fin de note. */
-    private suspend fun addVoiceNote(result: VoiceNoteResult): Boolean {
+    /** Une note vocale vise cette note (enregistrement, ou ajout pas encore fait). */
+    fun isRecordingVoiceNote(uuid: String): Boolean = uuid in voiceNoteTargets
+
+    /** Supprimée sans confirmation : une note vide ([EmptyNotes]) sans note vocale en cours. */
+    fun deletesWithoutConfirmation(note: Note): Boolean = EmptyNotes.isDisposable(note) && !isRecordingVoiceNote(note.uuid)
+
+    /** La note supprimée ici est celle de l'enregistrement en cours : il est abandonné, et on le dit. */
+    private fun abandonVoiceNoteOf(note: Note) {
+        if (!voiceRecorder.isRecording || voiceRecorder.noteUuid != note.uuid) return
+        cancelVoiceNote()
+        showToast("Note supprimée : l'enregistrement en cours est abandonné.")
+    }
+
+    /**
+     * Transcription dans le texte, référence du fichier en fin de note. Une
+     * note supprimée sur un autre appareil pendant l'enregistrement revit
+     * avec lui ; sinon, quand il n'est pas gardé, le fichier est supprimé.
+     */
+    private suspend fun addVoiceNote(result: VoiceNoteResult): VoiceNoteRules.Outcome {
         flush()
-        val note = repository.getNoteByUuid(result.noteUuid)?.takeIf { !it.isDeleted && !it.isVault }
-        if (note == null) {
-            NoteAttachments.remove(getApplication(), result.noteUuid, result.audioName)
-            return false
+        val row = repository.getNoteByUuid(result.noteUuid)
+        val waitingVault = row != null && waitingVaultNotes.containsKey(row.id)
+        // La suppression reçue a pu emporter le dossier de la note, et l'audio avec.
+        val audioKept = withContext(Dispatchers.IO) {
+            NoteAttachments.file(getApplication(), result.noteUuid, result.audioName)?.exists() == true
         }
-        replaceCurrent(note, NoteAttachments.addingVoiceNote(note.content, result.audioName, result.transcript))
-        return true
+        val outcome = VoiceNoteRules.outcome(row, waitingVault, DeviceIdentity.currentDeviceId(getApplication()), audioKept, result.transcript)
+        when (outcome) {
+            VoiceNoteRules.Outcome.ADDED, VoiceNoteRules.Outcome.REVIVED, VoiceNoteRules.Outcome.REVIVED_AUDIO_LOST -> {
+                val note = checkNotNull(row).copy(isDeleted = false, deletedAt = null)
+                replaceCurrent(note, VoiceNoteRules.content(outcome, note.content, result.audioName, result.transcript))
+            }
+            VoiceNoteRules.Outcome.NOTE_DELETED, VoiceNoteRules.Outcome.VAULT ->
+                withContext(Dispatchers.IO) { NoteAttachments.remove(getApplication(), result.noteUuid, result.audioName) }
+        }
+        return outcome
     }
 
     /** Supprime un enregistrement (fichier et référence) ; la transcription,
@@ -411,6 +606,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun edit(content: String) {
         val current = _currentNote.value ?: return
         if (current.content == content) return
+        // Enveloppe à l'écran (chiffrée avec un autre mot de passe maître) :
+        // retouchée, elle ne s'ouvrirait plus nulle part.
+        if (!VaultNotes.acceptsEdit(current)) return
         val updated = current.copy(content = content, keyword = current.copy(content = content).detectKeyword())
         _currentNote.value = updated
         dirtyNote = updated
@@ -422,24 +620,49 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Écrit tout de suite la modification en attente (changement d'écran, arrière-plan). */
+    /**
+     * Écrit tout de suite la modification en attente (changement d'écran,
+     * arrière-plan, avant une action sur la note). Rend la main quand plus rien
+     * n'attend : une frappe arrivée pendant l'écriture est écrite aussi.
+     */
     suspend fun flush() {
-        pendingSave?.cancel(); pendingSave = null
-        persistDirty()
+        do {
+            pendingSave?.cancel(); pendingSave = null
+            persistDirty()
+        } while (dirtyNote != null)
     }
 
     private suspend fun persistDirty() {
         val dirty = dirtyNote ?: return
-        // Note sécurisée et coffre fermé : elle attend en mémoire, jamais écrite en clair.
-        val toStore = storable(dirty) ?: return
-        dirtyNote = null
+        val toStore = storable(dirty)
+        // Une frappe arrivée pendant cette lecture est plus récente : elle reste
+        // en attente (sa propre sauvegarde l'écrira), sinon elle était perdue.
+        // Même texte (copie faite par un renommage) : rien de plus à écrire.
+        val pending = dirtyNote
+        if (pending === dirty || (pending?.id == dirty.id && pending.content == dirty.content)) dirtyNote = null
+        // Note sécurisée et coffre fermé : elle attend en mémoire, jamais écrite
+        // en clair, et la modification d'une autre note ne l'efface pas.
+        if (toStore == null) { waitingVaultNotes[dirty.id] = dirty; return }
         // L'écriture ne doit jamais être interrompue à mi-chemin : une frappe
         // ou un retour arrière qui annule la coroutine ne perd pas la note.
-        val saved = withContext(NonCancellable) { repository.updateNote(toStore) }
-        scheduleReminders(dirty)
+        // Le texte seulement : une copie restée en retard sur une synchro ne
+        // ramène pas en arrière le titre, l'épingle, l'archive ni la suppression.
+        savesInFlight++
+        val saved = try {
+            withContext(NonCancellable) { repository.saveTypedText(toStore) }
+        } finally {
+            savesInFlight--
+        }
+        // Écrite : une copie en attente du coffre est dépassée et ne doit plus
+        // la remplacer à l'ouverture (comme releaseHeld côté Mac).
+        waitingVaultNotes.remove(dirty.id)
+        scheduleReminders(toStore)
         purgeJournalIfNeeded()
         if (_currentNote.value?.id == saved.id) {
-            _currentNote.value = _currentNote.value?.copy(updatedAt = saved.updatedAt, keyword = saved.keyword)
+            _currentNote.value = _currentNote.value?.copy(
+                updatedAt = saved.updatedAt, keyword = saved.keyword, lastModifiedByDeviceId = saved.lastModifiedByDeviceId,
+                isDeleted = false, deletedAt = null
+            )
         }
         noteChanged()
     }
@@ -447,61 +670,111 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private fun persistNow(note: Note, unseal: Boolean = false) {
         viewModelScope.launch {
             pendingSave?.cancel()
-            val toStore = storable(note, unseal) ?: run { dirtyNote = note; return@launch }
             dirtyNote = null
-            scheduleReminders(note)
-            val saved = repository.updateNote(toStore)
+            val toStore = storable(note, unseal) ?: run { waitingVaultNotes[note.id] = note; return@launch }
+            waitingVaultNotes.remove(note.id)
+            scheduleReminders(toStore)
+            savesInFlight++
+            val saved = try { repository.updateNote(toStore) } finally { savesInFlight-- }
             purgeJournalIfNeeded()
-            // À l'écran, le texte en clair (pas l'enveloppe stockée).
-            if (_currentNote.value?.id == saved.id) _currentNote.value = saved.copy(content = note.content)
+            // À l'écran, le texte en clair (pas l'enveloppe stockée). Une frappe
+            // faite pendant l'écriture reste à l'écran (elle sera écrite à son tour).
+            val shown = _currentNote.value
+            if (shown == note) _currentNote.value = saved.copy(content = note.content)
+            else if (shown?.id == saved.id) _currentNote.value = shown.copy(updatedAt = saved.updatedAt, lastModifiedByDeviceId = saved.lastModifiedByDeviceId)
             noteChanged()
         }
     }
 
+    /**
+     * Épingle ou désépingle. La frappe en attente est écrite d'abord (comme pour
+     * l'archive), puis seule l'épingle change à l'écran : relire la ligne
+     * enregistrée y remettait un texte sans les dernières lettres tapées, que la
+     * frappe suivante écrivait ensuite par-dessus.
+     */
     fun togglePin(note: Note) {
         viewModelScope.launch {
-            repository.setPinned(note, !note.isPinned)
-            if (_currentNote.value?.id == note.id) _currentNote.value = repository.getNoteById(note.id)?.let(::displayable)
-            showToast(if (note.isPinned) "Note désépinglée" else "Note épinglée")
+            flush()
+            val pinned = !note.isPinned
+            repository.setPinned(note, pinned)
+            updateShownFlags(note.id) { it.copy(isPinned = pinned) }
+            showToast(if (pinned) "Note épinglée" else "Note désépinglée")
+            noteChanged()
         }
     }
 
     fun archive(note: Note) {
         viewModelScope.launch {
             flush()
+            val toast = TimerRegistry.shared.stopForArchivedNote(note.uuid)
             repository.archiveNote(note)
-            if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(archived = true)
-            showToast("Note archivée")
+            updateShownFlags(note.id) { it.copy(archived = true) }
+            showToast(toast)
             noteChanged()
         }
     }
 
     fun unarchive(note: Note) {
         viewModelScope.launch {
+            flush()
             repository.unarchiveNote(note)
-            if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(archived = false)
+            updateShownFlags(note.id) { it.copy(archived = false) }
             noteChanged()
         }
     }
 
-    fun duplicate(note: Note) {
-        viewModelScope.launch { repository.duplicateNote(note); showToast("Note dupliquée") }
+    /** Épingle ou archive changée : la note à l'écran et sa copie en attente du coffre gardent leur texte, seul le drapeau change. */
+    private fun updateShownFlags(id: Long, change: (Note) -> Note) {
+        waitingVaultNotes[id]?.let { waitingVaultNotes[id] = change(it) }
+        _currentNote.value?.takeIf { it.id == id }?.let { _currentNote.value = change(it) }
     }
 
-    fun rename(note: Note, title: String) {
+    /** La copie part de la ligne enregistrée (chiffrée pour une note sécurisée), jamais du texte déchiffré affiché. */
+    fun duplicate(note: Note) {
         viewModelScope.launch {
-            val saved = repository.renameNote(note, title)
-            if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(title = saved.title)
+            flush()
+            // Copie refusée par la base : ses fichiers sont déjà retirés, on le dit.
+            val copy = try {
+                repository.duplicateNote(note, NoteAttachments.root(getApplication()))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                showToast("Copie impossible : elle n'a pas pu être enregistrée.")
+                return@launch
+            }
+            if (copy == null) {
+                if (note.isVault) showToast("Ouvre le coffre pour dupliquer cette note.")
+                return@launch
+            }
+            noteChanged()
+            showToast("Note dupliquée")
         }
     }
 
+    /** Titre seul : le texte affiché (déchiffré pour une note sécurisée) n'est pas écrit par un renommage. */
+    fun rename(note: Note, title: String) {
+        pendingRenames.track(viewModelScope.launch {
+            val saved = repository.renameNote(note, title)
+            // Une frappe en attente garde le nouveau titre : sa sauvegarde ne le défait pas.
+            dirtyNote = dirtyNote?.let { if (it.id == note.id) it.copy(title = saved) else it }
+            waitingVaultNotes[note.id]?.let { waitingVaultNotes[note.id] = it.copy(title = saved) }
+            if (_currentNote.value?.id == note.id) _currentNote.value = _currentNote.value?.copy(title = saved)
+            noteChanged()
+        })
+    }
+
+    /** Renommages pas encore écrits : le nettoyage des notes vides les attend ([PendingRenames]). */
+    private val pendingRenames = PendingRenames()
+
     fun delete(note: Note) {
+        // Avant toute attente : un arrêt (sortie de l'écran) ne garderait pas l'enregistrement d'une note supprimée.
+        abandonVoiceNoteOf(note)
         viewModelScope.launch {
             if (_currentNote.value?.id == note.id) { dirtyNote = null; pendingSave?.cancel(); _currentNote.value = null }
+            waitingVaultNotes.remove(note.id)
             repository.deleteNote(note)
-            // Les fichiers joints (images, enregistrements) partent avec la note.
-            if (voiceRecorder.noteUuid == note.uuid) voiceRecorder.cancel()
             voicePlayer.stop()
+            // Les fichiers joints (images, enregistrements) partent avec la note.
             withContext(Dispatchers.IO) { NoteAttachments.removeAll(getApplication(), note.uuid) }
             ReminderScheduler.sync(getApplication(), note.uuid, "", "", TimerRegistry.shared.alarmSound)
             TimerRegistry.shared.discard(note.uuid)
@@ -509,8 +782,22 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Nettoyage des notes vides, si le réglage le permet. Le réglage est lu
+     * tel qu'enregistré : au lancement, [settings] vaut encore sa valeur par
+     * défaut (oui) tant qu'il n'est pas lu, et nettoyait malgré un « non ».
+     */
     fun deleteEmptyNotes() {
-        viewModelScope.launch { flush(); repository.deleteEmpty() }
+        viewModelScope.launch {
+            if (!appSettingsRepository.settings.first().autoCleanup) return@launch
+            // Un titre tapé juste avant Retour : la note n'est plus vide (w5-a3).
+            pendingRenames.awaitAll()
+            flush()
+            // Une note qui attend le coffre a encore une ligne vide : le nettoyage
+            // l'effacerait avec son texte. Il attendra l'ouverture du coffre.
+            // La note d'une note vocale en cours va recevoir l'enregistrement.
+            if (waitingVaultNotes.isEmpty()) repository.deleteEmpty(keep = ::isRecordingVoiceNote)
+        }
     }
 
     // ---- Notes sécurisées ----
@@ -539,34 +826,102 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         repository.purgeJournal()
     }
 
-    /** Note telle qu'on l'affiche : déchiffrée si le coffre est ouvert. */
-    private fun displayable(note: Note): Note {
+    /** Note telle qu'on l'affiche : déchiffrée si le coffre est ouvert. La clé
+     *  d'une note scellée ailleurs (autre sel) se calcule hors du fil d'interface. */
+    private suspend fun displayable(note: Note): Note {
         if (!VaultEnvelope.isSealed(note.content)) return note
-        return VaultKeyring.open(note.content)?.let { note.copy(content = it) } ?: note
+        val opened = withContext(Dispatchers.Default) { VaultKeyring.open(note.content) }
+        // Coffre ouvert, et cette enveloppe ne s'ouvre pas (autre mot de passe maître) : essai fait, l'écran du coffre peut le dire.
+        if (opened == null && VaultKeyring.isUnlocked.value) _unopenableEnvelope.value = note.content
+        return opened?.let { note.copy(content = it) } ?: note
     }
 
     /** Contenus scellés connus (vérifier le mot de passe saisi sur un nouvel appareil). */
     fun sealedVaultContents(): List<String> =
         (_activeNotes.value + _archivedNotes.value).map { it.content }.filter(VaultEnvelope::isSealed)
 
-    private fun onVaultOpened() {
-        _currentNote.value?.let { _currentNote.value = displayable(it) }
-        // Une note retenue (coffre fermé) est chiffrée et écrite maintenant.
-        if (dirtyNote != null) viewModelScope.launch { flush() }
+    private suspend fun onVaultOpened() {
+        _currentNote.value?.let { current ->
+            val opened = displayable(current)
+            // Une autre note ouverte pendant le déchiffrement (~1 s pour un autre sel) reste à l'écran.
+            val still = _currentNote.value
+            if (opened !== current && still != null && still.id == current.id && still.content == current.content) {
+                _currentNote.value = still.copy(content = opened.content)
+            }
+        }
+        // Hors de collectLatest : un verrouillage rapide n'interrompt pas l'écriture.
+        viewModelScope.launch { sealPendingVaultNotes() }
     }
 
-    /** Coffre refermé : le texte en clair quitte la mémoire de l'écran. */
-    private suspend fun onVaultClosed() {
-        val current = _currentNote.value ?: return
-        if (current.isVault && dirtyNote == null) {
-            _currentNote.value = repository.getNoteById(current.id) ?: current
+    /**
+     * À l'ouverture du coffre : la frappe en attente, les notes retenues coffre
+     * fermé, puis toute note « vault » restée en clair (texte partagé, import,
+     * synchro) ou d'enveloppe ancienne sont chiffrées et écrites. Le journal
+     * est vidé ensuite (l'ancienne version en clair n'y reste pas).
+     */
+    private suspend fun sealPendingVaultNotes() {
+        flush()
+        // Chaque note écrite ici (en attente du coffre ou restée en clair) part à
+        // la synchro, même si le coffre se referme en chemin.
+        var written = 0
+        try {
+            for (waiting in waitingVaultNotes.values.toList()) {
+                val row = repository.getNoteById(waiting.id)
+                if (row == null || row.isDeleted) { waitingVaultNotes.remove(waiting.id); continue }
+                // Titre, épingle et archive s'écrivent tout de suite, à part : la ligne enregistrée a les leurs.
+                val toStore = storable(waiting.copy(title = row.title, isPinned = row.isPinned, archived = row.archived)) ?: return
+                waitingVaultNotes.remove(waiting.id)
+                withContext(NonCancellable) { repository.updateNote(toStore) }
+                written++
+                scheduleReminders(toStore)
+            }
+            val clearOnes = withContext(Dispatchers.Default) { repository.getAllNotDeleted().filter(VaultNotes::needsSealing) }
+            for (note in clearOnes) {
+                if (note.id == dirtyNote?.id || waitingVaultNotes.containsKey(note.id)) continue
+                val clear = if (VaultEnvelope.isSealed(note.content)) {
+                    // Ancien format : rouvert puis rescellé ; s'il ne s'ouvre pas ici, il reste intact.
+                    VaultKeyring.open(note.content)?.let { note.copy(content = it) } ?: continue
+                } else note
+                // Mot-clé relu dans le texte : une ligne d'une version d'avant peut l'avoir vide
+                // (« vault » puis U+2028), et storable() la laisserait en clair.
+                val toStore = storable(clear.copy(keyword = clear.detectKeyword())) ?: return
+                purgeJournal = true
+                withContext(NonCancellable) { repository.updateNote(toStore) }
+                written++
+                scheduleReminders(toStore)
+            }
+            purgeJournalIfNeeded()
+        } finally {
+            if (written > 0) noteChanged()
         }
     }
 
-    /** Arrière-plan : on écrit ce qui attend, puis le coffre se referme. */
-    fun onAppBackground() {
+    /** Coffre refermé : le texte en clair quitte la mémoire de l'écran, même
+     *  si l'en-tête « vault » a été effacé (la ligne enregistrée est scellée). */
+    private suspend fun onVaultClosed() {
+        // Chaque ouverture réessaie (un nouveau mot de passe maître peut ouvrir cette enveloppe).
+        _unopenableEnvelope.value = null
+        val id = _currentNote.value?.id ?: return
+        val stored = repository.getNoteById(id)
+        // Relue après la lecture : une autre note ouverte entre-temps n'est pas remplacée.
+        val current = _currentNote.value?.takeIf { it.id == id } ?: return
+        val waiting = dirtyNote?.id == current.id || waitingVaultNotes.containsKey(current.id)
+        _currentNote.value = VaultNotes.afterLock(current, stored, waiting)
+    }
+
+    /**
+     * Arrière-plan : on écrit ce qui attend, puis le coffre se referme.
+     * [recreating] : l'activité est recréée (rotation, mode sombre, taille du
+     * texte), l'app reste au premier plan : on écrit seulement, le coffre reste
+     * ouvert (l'aide promet le verrouillage en arrière-plan, pas à la rotation).
+     */
+    fun onAppBackground(recreating: Boolean = false) {
         viewModelScope.launch {
             flush()
+            if (recreating) return@launch
+            // Ce qui attendait la synchro Nextcloud (30 s) part maintenant :
+            // rien ne garantit qu'Android laissera l'app tourner jusque-là.
+            syncEngine.onBackground()
             VaultKeyring.lock()
         }
     }
@@ -576,161 +931,242 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** Change le mode de la note courante en réécrivant sa première ligne (port de NoteStore.setMode). */
     fun setMode(mode: NoteMode) {
         val note = _currentNote.value ?: return
-        if (VaultEnvelope.isSealed(note.content)) { showToast("Ouvre le coffre pour changer le mode de cette note."); return }
-        val lines = note.content.split("\n").toMutableList()
-        val firstTrimmed = lines.firstOrNull()?.trim().orEmpty()
-        val headKeyword = firstTrimmed.substringBefore(":").trim().lowercase()
-        val hasHeader = Note.knownKeywords.contains(firstTrimmed.lowercase()) || Note.knownKeywords.contains(headKeyword)
-        var suffix = ""
-        if (hasHeader && firstTrimmed.contains(":")) suffix = firstTrimmed.substringAfter(":").trim()
-        if (hasHeader && lines.isNotEmpty()) lines.removeAt(0)
-
-        if (mode != NoteMode.PLAIN) {
-            lines.add(0, if (suffix.isEmpty()) mode.keyword else "${mode.keyword}: $suffix")
+        if (VaultEnvelope.isSealed(note.content)) {
+            showToast(if (VaultKeyring.isUnlocked.value) VaultNotes.UNOPENABLE_MESSAGE else "Ouvre le coffre pour changer le mode de cette note.")
+            return
         }
-        var content = lines.joinToString("\n")
-        if (mode == NoteMode.LIST) content = ListModeFormatter.normalizeForListMode(content, forceListHeader = true)
-        if (mode == NoteMode.TIMER && lines.size == 1) content += "\ncountdown 10:00"
+        val content = contentInMode(note.content, mode, MathDocumentEvaluator(converter))
         val updated = note.copy(content = content, keyword = note.copy(content = content).detectKeyword())
+        // La note quitte le mode minuteur : son minuteur s'arrête, et c'est dit s'il tournait.
+        TimerRegistry.shared.stopForModeChange(note.uuid, mode)?.let { showToast(it) }
         _currentNote.value = updated
         persistNow(updated, unseal = mode != NoteMode.VAULT)
     }
 
     // ---- Demande en langage naturel (⌘K) ----
 
-    fun routeQuestion(question: String) {
+    /** Issue d'une demande : la barre se ferme seulement quand une note a changé. */
+    enum class RouteResult { APPLIED, UNCHANGED }
+
+    /** Ce qu'une demande fait à la note. Jamais d'écrasement : un texte garde son texte. */
+    sealed class NoteEdit {
+        /** Nouveau texte de la note de la demande (liste complétée, note vide remplie). */
+        data class Update(val content: String) : NoteEdit()
+        /** La note n'est pas du bon type : le résultat va dans une nouvelle note. */
+        data class NewNote(val content: String) : NoteEdit()
+        /** La note entière passe en liste, chaque ligne gardée (comme « Mode › Liste »). */
+        object Convert : NoteEdit()
+        /** Rien à écrire, et pourquoi. */
+        data class Unchanged(val reason: String) : NoteEdit()
+    }
+
+    private data class RouteOutcome(val detail: String, val wrote: Boolean)
+
+    /** Arrêt d'une demande : [detail] null = annulée, rien à dire. */
+    private class RouteStop(val detail: String?) : Exception()
+
+    private var routeJob: Job? = null
+    /** Numéro de la dernière demande : une demande annulée ou remplacée n'écrit plus rien. */
+    private var routeGeneration = 0
+
+    /**
+     * [onResult] : APPLIED (une note a changé) ou UNCHANGED (rien écrit, la
+     * raison est dans le message) ; rien quand la demande est annulée.
+     */
+    fun routeQuestion(question: String, onResult: (RouteResult) -> Unit = {}) {
         val trimmed = question.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _isRouting.value) return
         val note = _currentNote.value
-        // Une note sécurisée ne sort jamais de l'appareil, même la demande.
-        if (note?.isVault == true) { showToast("Note sécurisée : la barre de commande et l'IA n'y ont pas accès."); return }
+        // Une note sécurisée ne sort jamais de l'appareil, même la demande ; aussi
+        // celle dont l'en-tête « vault » vient d'être effacé (ligne enregistrée scellée).
+        if (note?.isVault == true || currentIsVault.value) { showToast("Note sécurisée : la barre de commande et l'IA n'y ont pas accès."); return }
+        val request = ++routeGeneration
+        // Le résultat va à la note de la demande, relue par son id au moment d'écrire.
+        val noteId = note?.id
         // Levé tout de suite (pas dans la coroutine) : l'écran garde la barre
         // de demande ouverte, avec son indicateur, jusqu'à la réponse.
         _isRouting.value = true
-        viewModelScope.launch {
+        routeJob = viewModelScope.launch {
             try {
                 flush()
-                val decision = ModeRoutingFeature.route(trimmed, note?.keyword, _aiSettings.value.config,
+                // Réglages (et secret du Keystore) lus une fois pour toute la
+                // demande, classement puis formule ; un refus n'est pas gardé.
+                val ai = aiForRequest()
+                val decision = ModeRoutingFeature.route(trimmed, note?.keyword, ai.config,
                     local = { text -> localClassifier.classify(text) })
+                if (request != routeGeneration) return@launch
                 _lastRoute.value = decision
-                val detail = apply(decision, trimmed, note)
-                var message = "Mode ${decision.mode.label} via ${decision.source.label} — $detail"
-                if (decision.source == RouteSource.MOTS_CLES && decision.echec != null) message += " (JEV : ${decision.echec})"
-                showToast(message)
+                val outcome = try {
+                    apply(decision, trimmed, noteId, request, ai)
+                } catch (stop: RouteStop) {
+                    stop.detail?.let { RouteOutcome(it, wrote = false) }
+                } ?: return@launch
+                if (request != routeGeneration) return@launch
+                showToast(routeMessage(decision, outcome.detail))
+                onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
             } finally {
-                _isRouting.value = false
+                if (request == routeGeneration) {
+                    _isRouting.value = false
+                    routeJob = null
+                }
             }
         }
     }
 
-    private suspend fun apply(decision: ModeDecision, question: String, note: Note?): String = when (decision.mode) {
-        NoteMode.MATH -> applyMath(question, note)
-        NoteMode.LIST -> applyList(question, note)
-        NoteMode.TIMER -> applyTimer(question)
-        NoteMode.CODE -> applyCode(note)
-        NoteMode.PLAIN, NoteMode.VAULT -> "Aucun mode appliqué."
+    /** ✕ ou retour pendant l'attente : la demande en cours n'écrira rien, même si sa réponse arrive plus tard. */
+    fun cancelRouting() {
+        if (!_isRouting.value) return
+        routeGeneration++
+        routeJob?.cancel()
+        routeJob = null
+        _isRouting.value = false
+        showToast("Demande annulée : rien n'est écrit.")
+    }
+
+    /**
+     * La note telle qu'elle est au moment d'écrire, relue par son id : le texte
+     * tapé pendant l'attente est gardé, et une demande faite depuis une note
+     * n'écrit jamais dans celle qu'on a ouverte depuis. null : pas de note, la
+     * demande en crée une.
+     */
+    private suspend fun liveNote(noteId: Long?, request: Int): Note? {
+        if (request != routeGeneration) throw RouteStop(null)
+        flush()
+        val note = noteId?.let { repository.getNoteById(it) }
+        // Annulée pendant la lecture : rien n'est écrit.
+        if (request != routeGeneration) throw RouteStop(null)
+        if (noteId == null) return null
+        if (note == null || note.isDeleted) throw RouteStop("La note a été supprimée pendant la demande : rien n'est écrit.")
+        if (note.isVault) throw RouteStop("La note est passée au coffre pendant la demande : rien n'est écrit.")
+        return note
+    }
+
+    private suspend fun apply(decision: ModeDecision, question: String, noteId: Long?, request: Int, ai: AISettings): RouteOutcome = when (decision.mode) {
+        NoteMode.MATH -> applyMath(question, noteId, request, ai)
+        NoteMode.LIST -> applyList(question, noteId, request)
+        NoteMode.TIMER -> ReminderRequest.parse(question, LocalDateTime.now())?.let { applyReminder(it, noteId, request) }
+            ?: applyTimer(question, noteId, request)
+        NoteMode.CODE -> applyCode(question, noteId, request)
+        // « rappelle-moi … demain à 9h » classé texte : un rappel daté
+        // explicite reste un rappel, lu par le code local.
+        NoteMode.PLAIN, NoteMode.VAULT -> ReminderRequest.parse(question, LocalDateTime.now(), requireMarker = true)
+            ?.let { applyReminder(it, noteId, request) }
+            ?: RouteOutcome(NOTHING_APPLIED, wrote = false)
     }
 
     /**
      * Ordre : expression déjà écrite → conversion → formule rédigée par l'IA
      * (seule exception au contrat JEV) → dernier recours déterministe.
      */
-    private suspend fun applyMath(question: String, note: Note?): String {
-        strictExpression(question)?.let {
-            writeMathBlock("$it =", note)
-            return "Expression notée, résultat calculé par la note."
+    private suspend fun applyMath(question: String, noteId: Long?, request: Int, ai: AISettings): RouteOutcome {
+        strictExpression(question, mathEvaluator)?.let {
+            return writeMathBlock("$it =", noteId, request, "Expression notée, résultat calculé par la note.")
         }
-        if (converter.convert(question) != null || CURRENCY_LIKE.matches(question.trim())) {
-            writeMathBlock(question.trim().trimEnd('=').trim() + " =", note)
-            return "Conversion notée."
+        if (converter.convert(question) != null) {
+            return writeMathBlock(question.trim().trimEnd('=').trim() + " =", noteId, request, "Conversion notée.")
+        }
+        // Devise sans taux en cache : la note affiche le résultat dès que les
+        // taux arrivent. Aucune IA ne connaît un taux du jour.
+        if (Converter.looksLikeCurrencyConversion(question)) {
+            return writeMathBlock(question.trim().trimEnd('=').trim() + " =", noteId, request,
+                "Conversion notée — le résultat s'affiche dès que les taux sont chargés.")
         }
 
         var draftFailure: String? = null
-        val ai = _aiSettings.value
         val config = ai.config
         if (config != null && ai.formulaDraftEnabled) {
             when (val outcome = FormulaDraftFeature.draft(question, config)) {
                 is JEVOutcome.Ok -> {
                     val origin = outcome.value.model?.let { "IA ($it)" } ?: "IA"
                     val header = "// ${question.take(80)} — formule proposée par l'$origin, à vérifier"
-                    writeMathBlock((listOf(header) + outcome.value.lines).joinToString("\n"), note)
-                    return "Formule rédigée par l'$origin et calculée par la note — vérifie-la."
+                    return writeMathBlock((listOf(header) + outcome.value.lines).joinToString("\n"), noteId, request,
+                        "Formule rédigée par l'$origin et calculée par la note — vérifie-la.")
                 }
                 is JEVOutcome.Erreur -> draftFailure = outcome.message
             }
         }
 
         val suffix = draftFailure?.let { " ($it)" }.orEmpty()
-        numericFragment(question)?.let {
-            writeMathBlock("$it =", note)
-            return "Expression notée, résultat calculé par la note.$suffix"
+        numericFragment(question, mathEvaluator)?.let {
+            return writeMathBlock("$it =", noteId, request, "Expression notée, résultat calculé par la note.$suffix")
         }
-        return "Aucune expression évaluable trouvée — note inchangée.$suffix"
+        // L'échec de la rédaction (donnée manquante, formule rejetée…) est la raison utile.
+        return RouteOutcome(draftFailure?.let { "$it Note inchangée." } ?: "Aucune expression évaluable trouvée — note inchangée.", wrote = false)
     }
 
-    private suspend fun writeMathBlock(block: String, note: Note?) {
+    private suspend fun writeMathBlock(block: String, noteId: Long?, request: Int, done: String): RouteOutcome {
         val trimmed = block.trim()
-        if (trimmed.isEmpty()) return
-        if (note == null) { repository.createNote("math: Calcul\n$trimmed", "math"); return }
-        val content = when {
-            note.keyword == "math" -> note.content + "\n" + trimmed
-            note.content.isBlank() -> "math: Calcul\n$trimmed"
-            else -> "math: Calcul\n$trimmed\n\n${note.content}"
-        }
-        replaceCurrent(note, content)
+        if (trimmed.isEmpty()) return RouteOutcome("Rien à calculer — note inchangée.", wrote = false)
+        val note = liveNote(noteId, request)
+        val evaluator = MathDocumentEvaluator(converter)
+        if (note == null) createAndOpen(mathContent(trimmed, "", "", evaluator), "math")
+        else replaceCurrent(note, mathContent(trimmed, note.content, note.keyword, evaluator))
+        return RouteOutcome(done, wrote = true)
     }
 
-    private suspend fun applyList(question: String, note: Note?): String {
-        RecipeIngredientExtractor.firstUrl(question)?.let { return applyRecipe(it, note) }
-        val items = listItems(question)
-        if (note == null) {
-            repository.createNote("list: ${listTitle(question)}\n" + items.joinToString("\n") { "* $it" }, "list")
-            return "Liste créée."
-        }
-        if (items.isNotEmpty()) {
-            val body = items.joinToString("\n") { "* $it" }
-            var content = if (note.keyword == "list" && existingListBody(note).isNotEmpty()) ensureListHeader(note) + "\n" + body
-            else "list: ${listTitle(question)}\n$body"
-            content = ListModeFormatter.normalizeForListMode(content, forceListHeader = true)
-            replaceCurrent(note, content)
-            return "Liste écrite dans la note."
-        }
-        if (note.keyword == "list") return "La note est déjà en liste."
-        val normalized = ListModeFormatter.normalizeForListMode(note.content, forceListHeader = true)
-        if (normalized == note.content) return "Rien à mettre en liste — note inchangée."
-        replaceCurrent(note, normalized)
-        return "Note convertie en liste."
+    private suspend fun applyList(question: String, noteId: Long?, request: Int): RouteOutcome {
+        RecipeIngredientExtractor.firstUrl(question)?.let { return applyRecipe(it, noteId, request) }
+        val note = liveNote(noteId, request)
+        val content = note?.content.orEmpty()
+        return write(listEdit(question, content, note?.keyword.orEmpty()), note, "list",
+            updated = if (content.isBlank()) "Liste écrite dans la note." else "Éléments ajoutés à la liste.",
+            created = if (note == null) "Liste écrite dans une nouvelle note."
+            else "Liste écrite dans une nouvelle note — la note ouverte reste intacte.")
     }
 
     /** Ingrédients lus dans les données structurées de la page (schema.org), sans IA. */
-    private suspend fun applyRecipe(url: String, note: Note?): String {
+    private suspend fun applyRecipe(url: String, noteId: Long?, request: Int): RouteOutcome {
         val host = url.substringAfter("://").substringBefore('/').removePrefix("www.")
-        return when (val outcome = RecipeIngredientExtractor.fetch(url)) {
+        val fetched = RecipeIngredientExtractor.fetch(url)
+        val note = liveNote(noteId, request)
+        return when (fetched) {
             is RecipeIngredientExtractor.Outcome.Ok -> {
-                val recipe = outcome.recipe
-                val body = recipe.ingredients.joinToString("\n") { "* $it" }
-                // Source en fin de liste : l'aperçu de la note montre les ingrédients.
-                val block = "list: ${recipe.title ?: "Recette"}\n$body\n// $url"
-                val content = ListModeFormatter.normalizeForListMode(
-                    if (note == null || note.content.isBlank() || note.keyword == "list") block else "$block\n\n${note.content}",
-                    forceListHeader = true
-                )
-                if (note == null) repository.createNote(content, "list") else replaceCurrent(note, content)
-                "${recipe.ingredients.size} ingrédient(s) lus sur $host."
+                val recipe = fetched.recipe
+                val read = "${recipe.ingredients.size} ingrédient(s) lus sur $host"
+                val edit = recipeEdit(recipe.title ?: "Recette", recipe.ingredients, url, note?.content.orEmpty(), note?.keyword.orEmpty())
+                write(edit, note, "list", updated = "$read.", created = "$read, dans une nouvelle note.")
             }
-            is RecipeIngredientExtractor.Outcome.Ko -> "Recette illisible sur $host : ${outcome.failure.message} — note inchangée."
+            is RecipeIngredientExtractor.Outcome.Ko ->
+                RouteOutcome("Recette illisible sur $host : ${fetched.failure.message} — note inchangée.", wrote = false)
         }
     }
 
-    private suspend fun applyTimer(question: String): String {
+    private suspend fun write(edit: NoteEdit, note: Note?, keyword: String, updated: String, created: String): RouteOutcome = when (edit) {
+        is NoteEdit.Update ->
+            if (note == null) { createAndOpen(edit.content, keyword); RouteOutcome(created, wrote = true) }
+            else { replaceCurrent(note, edit.content); RouteOutcome(updated, wrote = true) }
+        is NoteEdit.NewNote -> { createAndOpen(edit.content, keyword); RouteOutcome(created, wrote = true) }
+        NoteEdit.Convert ->
+            if (note == null) RouteOutcome("Aucune note à convertir.", wrote = false)
+            else { replaceCurrent(note, contentInMode(note.content, NoteMode.LIST)); RouteOutcome("Note convertie en liste, chaque ligne gardée.", wrote = true) }
+        is NoteEdit.Unchanged -> RouteOutcome(edit.reason, wrote = false)
+    }
+
+    /** La demande crée une autre note : elle s'ouvre, la note de la demande reste intacte. */
+    private suspend fun createAndOpen(content: String, keyword: String): Note {
+        flush()
+        val created = if (Note(content = content).detectKeyword() == VaultEnvelope.KEYWORD) {
+            // Rappel dont la tâche commence par « vault » : jamais écrite en clair
+            // (chiffrée, ou en attente du coffre), comme un texte partagé.
+            val id = createNoteAndGetId(content, keyword)
+            waitingVaultNotes[id] ?: (repository.getNoteById(id) ?: Note(id = id)).copy(content = content, keyword = VaultEnvelope.KEYWORD)
+        } else repository.createNote(content, keyword)
+        _currentNote.value = created
+        _openNote.tryEmit(created.id)
+        noteChanged()
+        return created
+    }
+
+    private suspend fun applyTimer(question: String, noteId: Long?, request: Int): RouteOutcome {
         val (type, totalSeconds) = KeywordIntentRouter.parseTimerRequest(question)
+            ?: return RouteOutcome(KeywordIntentRouter.unreadableTimerMessage(question), wrote = false)
         val content: String
         val label: String
         when (type) {
             KeywordIntentRouter.TimerType.COUNTDOWN -> {
                 val min = totalSeconds / 60; val sec = totalSeconds % 60
                 content = "timer\ncountdown $min:${"%02d".format(sec)}"
-                label = if (sec == 0) "Minuteur $min min" else "Minuteur $min min $sec sec"
+                label = if (sec == 0) "Minuteur $min min" else if (min == 0) "Minuteur $sec sec" else "Minuteur $min min $sec sec"
             }
             KeywordIntentRouter.TimerType.STOPWATCH -> { content = "timer\nstopwatch"; label = "Chronomètre" }
             KeywordIntentRouter.TimerType.ALARM -> {
@@ -738,22 +1174,39 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 content = "timer\nalarm $clock"; label = "Alarme $clock"
             }
         }
-        val isAlarm = type == KeywordIntentRouter.TimerType.ALARM
-        val done = if (isAlarm) "$label armée." else "$label créé."
-        // Note vide (on vient de l'ouvrir pour la demande) : elle devient le minuteur.
-        val current = _currentNote.value
-        if (current != null && current.content.isBlank()) {
-            dirtyNote = null; pendingSave?.cancel()
-            replaceCurrent(current, content)
-            if (isAlarm) armAlarm(current.uuid, totalSeconds)
-            return done
+        // Une alarme sans heure dans la demande est créée à 7h sans être armée.
+        val arms = type == KeywordIntentRouter.TimerType.ALARM && KeywordIntentRouter.armsAlarm(question)
+        val done = when {
+            type != KeywordIntentRouter.TimerType.ALARM -> "$label créé."
+            arms -> "$label armée."
+            else -> "$label créée, pas armée : la demande ne donne pas d'heure. Règle-la, puis Armer."
         }
-        flush()
-        val created = repository.createNote(content, "timer")
-        _currentNote.value = created
-        _openNote.tryEmit(created.id)
-        if (isAlarm) armAlarm(created.uuid, totalSeconds)
-        return done
+        // Note vide (on vient de l'ouvrir pour la demande) : elle devient le minuteur.
+        val note = liveNote(noteId, request)
+        if (note != null && note.content.isBlank()) {
+            replaceCurrent(note, content)
+            if (arms) armAlarm(note.uuid, totalSeconds)
+            return RouteOutcome(done, wrote = true)
+        }
+        val created = createAndOpen(content, "timer")
+        if (arms) armAlarm(created.uuid, totalSeconds)
+        return RouteOutcome(done, wrote = true)
+    }
+
+    /**
+     * Rappel daté : une ligne de rappel ordinaire ([Reminders]), sous le texte
+     * de la tâche, programmée comme celles de « Rappel… ». Une note vide le
+     * reçoit ; sinon il va dans une nouvelle note.
+     */
+    private suspend fun applyReminder(reminder: ReminderRequest, noteId: Long?, request: Int): RouteOutcome = when (reminder) {
+        is ReminderRequest.Unreadable -> RouteOutcome("${reminder.reason} Rien n'est programmé.", wrote = false)
+        is ReminderRequest.Reminder -> {
+            val content = reminderContent(reminder)
+            val note = liveNote(noteId, request)
+            scheduleReminders(if (note != null && note.content.isBlank()) replaceCurrent(note, content) else createAndOpen(content, ""))
+            val what = if (reminder.text.isEmpty()) "" else " : ${reminder.text}"
+            RouteOutcome("Rappel programmé ${ReminderRequest.describe(reminder.at)}$what.", wrote = true)
+        }
     }
 
     /** Une alarme demandée est armée tout de suite, sans attendre « Armer ». */
@@ -761,57 +1214,37 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         TimerRegistry.shared.session(noteUUID, TimerSession.Mode.ALARM, alarmTime).arm(alarmTime)
     }
 
-    private suspend fun applyCode(note: Note?): String {
-        if (note == null) { repository.createNote("code", "code"); return "Note code créée." }
-        if (note.keyword == "code") return "La note est déjà en code."
-        replaceCurrent(note, if (note.content.isBlank()) "code" else "code\n${note.content}")
-        return "Note convertie en code."
-    }
-
-    private suspend fun replaceCurrent(note: Note, content: String) {
-        val updated = note.copy(content = content, keyword = note.copy(content = content).detectKeyword())
-        val saved = repository.updateNote(updated)
-        if (_currentNote.value?.id == note.id) _currentNote.value = saved
-        noteChanged()
-    }
-
-    /**
-     * La demande, débarrassée des mots d'appel, est déjà une expression
-     * complète : aucun mot inconnu (l'évaluateur les ignorerait en silence,
-     * « aire d'un cercle de rayon 3 » donnerait 3).
-     */
-    private fun strictExpression(question: String): String? {
-        val stripped = question
-            .replace(Regex("(?i)\\b(calcule|calcul|combien|resultat|résultat|donne|fait|font)\\b"), "")
-            .replace("?", "").trim().trimEnd('=').trim()
-        if (stripped.isEmpty() || stripped.none(Char::isDigit) || mathEvaluator.evaluate(stripped) == null) return null
-        // « of » fait partie de la syntaxe de l'évaluateur (« 50% of 200 »).
-        val words = Regex("[\\p{L}_][\\p{L}\\p{N}_]*").findAll(stripped).map { it.value }
-        return if (words.all { MathEvaluator.isKnownName(it) || it.lowercase() == "of" }) stripped else null
-    }
-
-    /** Dernier recours sans IA : le premier fragment numérique qui contient un opérateur (« 12*8 stp » → « 12*8 »). */
-    private fun numericFragment(question: String): String? {
-        val expression = Regex("[0-9(][0-9()+\\-*/^.,\\s]*[0-9)]").find(question)?.value?.trim() ?: return null
-        if (expression.none { it in "+-*/^" } || mathEvaluator.evaluate(expression) == null) return null
-        return expression
-    }
-
-    private fun listTitle(question: String): String {
-        val lower = KeywordIntentRouter.normalized(question)
-        return when {
-            lower.contains("course") -> "Courses"
-            lower.contains("ingredient") -> "Ingrédients"
-            lower.contains("tache") || lower.contains("todo") -> "Tâches"
-            else -> "Liste"
+    /** AlphaNote n'écrit pas de code : le mode code n'affiche que la note elle-même comme du code. */
+    private suspend fun applyCode(question: String, noteId: Long?, request: Int): RouteOutcome {
+        val note = liveNote(noteId, request)
+        val done = "Note passée en code — AlphaNote n'écrit pas le code lui-même."
+        if (note == null) { createAndOpen("code", "code"); return RouteOutcome(done, wrote = true) }
+        return when (val edit = codeEdit(question, note.content, note.keyword)) {
+            is NoteEdit.Update -> {
+                replaceCurrent(note, edit.content)
+                RouteOutcome(if (note.content.isBlank()) done else "Note convertie en code.", wrote = true)
+            }
+            is NoteEdit.Unchanged -> RouteOutcome(edit.reason, wrote = false)
+            else -> RouteOutcome(NOTHING_APPLIED, wrote = false)
         }
     }
 
-    private fun existingListBody(note: Note): String = note.content.split("\n").drop(1).joinToString("\n").trim()
-
-    private fun ensureListHeader(note: Note): String {
-        val first = note.content.split("\n").firstOrNull()?.trim().orEmpty()
-        return if (ListModeFormatter.isListHeader(first)) note.content.trimEnd() else "list\n${note.content.trimEnd()}"
+    private suspend fun replaceCurrent(note: Note, content: String): Note {
+        val updated = note.copy(content = content, keyword = note.copy(content = content).detectKeyword())
+        // Jamais une note sécurisée en clair (résultat dont la première ligne est
+        // « vault », transcription…) : chiffrée, ou, coffre fermé, en attente en mémoire.
+        val toStore = storable(updated) ?: run {
+            waitingVaultNotes[note.id] = updated
+            if (_currentNote.value?.id == note.id) _currentNote.value = updated
+            return updated
+        }
+        savesInFlight++
+        val saved = try { repository.updateNote(toStore) } finally { savesInFlight-- }
+        purgeJournalIfNeeded()
+        // À l'écran, le texte en clair (pas l'enveloppe stockée).
+        if (_currentNote.value?.id == note.id) _currentNote.value = saved.copy(content = updated.content)
+        noteChanged()
+        return saved
     }
 
     // ---- Recherche ----
@@ -820,7 +1253,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) { _semanticResults.value = emptyList(); return }
         viewModelScope.launch {
-            val hits = semanticSearchEngine.search(trimmed, (_activeNotes.value + _archivedNotes.value).filter { !it.isVault })
+            // Seules les notes affichées avec les résultats (actives) : une note
+            // archivée prendrait une place sans jamais être montrée.
+            val hits = semanticSearchEngine.search(trimmed, _activeNotes.value.filter { !it.isVault })
             _semanticResults.value = hits.map { it.note }
         }
     }
@@ -862,9 +1297,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         edit(Reminders.withReminder(current.content, at, kinds))
     }
 
+    /** Une note sécurisée n'a jamais de rappel : ceux posés avant son entrée au
+     *  coffre sont annulés, comme sur macOS/iOS. Reçoit la version écrite (scellée). */
     private fun scheduleReminders(note: Note) {
-        if (note.isVault) return
-        ReminderScheduler.sync(getApplication(), note.uuid, note.effectiveTitle, note.content, TimerRegistry.shared.alarmSound)
+        val (title, content) = VaultNotes.reminderSource(note)
+        ReminderScheduler.sync(getApplication(), note.uuid, title, content, TimerRegistry.shared.alarmSound)
     }
 
     fun setAiEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setEnabled(enabled) }
@@ -877,20 +1314,20 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setJevDelaiMs(ms: Int) = viewModelScope.launch { aiSettingsRepository.setJevDelaiMs(ms) }
 
-    fun testJev() {
-        viewModelScope.launch {
-            val config = _aiSettings.value.copy(enabled = true).config
-            if (config == null) { _aiTestResult.value = "Aucune URL de serveur."; return@launch }
-            _aiTestResult.value = "Test en cours…"
-            val outcome = JEVClient.decider(config, ModeRoutingFeature.instructions, ModeRoutingFeature.schema, listOf("minuteur 25 minutes"))
-            _aiTestResult.value = when (outcome) {
-                is JEVOutcome.Ok -> {
-                    val mode = (outcome.value.firstOrNull()?.get("mode") as? be.cobaltfilms.alphanote.ai.JEVValue.Str)?.value
-                    if (mode != null) "Serveur joignable — « minuteur 25 minutes » → $mode." else "Serveur joignable mais aucun mode désigné."
-                }
-                is JEVOutcome.Erreur -> outcome.message
-            }
-        }
+    /** « Tester » : la configuration saisie dans les champs, même pas encore enregistrée. */
+    fun testJev(url: String, clientId: String, secret: String, delaiSeconds: String) {
+        val config = _aiSettings.value.typed(url, clientId, secret, delaiSeconds).config
+        if (config == null) { _aiTestResult.value = "Aucune URL de serveur."; return }
+        _aiTestResult.value = "Test en cours…"
+        viewModelScope.launch { _aiTestResult.value = JevServerProbe.decision(config).message }
+    }
+
+    /** « Tester une formule » : un vrai appel au modèle (7 à 20 s), par la même route que les demandes. */
+    fun testJevFormula(url: String, clientId: String, secret: String, delaiSeconds: String) {
+        val config = _aiSettings.value.typed(url, clientId, secret, delaiSeconds).config
+        if (config == null) { _aiTestResult.value = "Aucune URL de serveur."; return }
+        _aiTestResult.value = "Rédaction en cours…"
+        viewModelScope.launch { _aiTestResult.value = JevServerProbe.formula(config).message }
     }
 
     // ---- Synchro Nextcloud ----
@@ -904,6 +1341,22 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { _syncMessage.value = it.message ?: "Impossible d'enregistrer le mot de passe." }
         }
     }
+    /**
+     * Compte Nextcloud tapé dans les réglages, gardé sans « Enregistrer » (synchro
+     * activée, page quittée) : serveur, identifiant puis mot de passe, dans cet
+     * ordre, et la synchro activée ensuite le trouve.
+     */
+    fun saveNextcloudAccount(account: be.cobaltfilms.alphanote.sync.NextcloudPasswordField.Account, password: String, enableSync: Boolean) {
+        viewModelScope.launch {
+            syncSettingsRepository.setServerUrl(account.serverUrl)
+            syncSettingsRepository.setUsername(account.username)
+            runCatching { syncSettingsRepository.savePassword(password) }
+                .onSuccess { _syncMessage.value = "Mot de passe enregistré." }
+                .onFailure { _syncMessage.value = it.message ?: "Impossible d'enregistrer le mot de passe." }
+            if (enableSync) syncSettingsRepository.setSyncEnabled(true)
+        }
+    }
+
     /** L'app revient au premier plan : synchro de rattrapage. */
     fun onAppForeground() {
         syncEngine.onForeground()
@@ -919,7 +1372,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun setLanEnabled(enabled: Boolean) = lanSync.setEnabled(enabled)
     fun syncLanNow() = viewModelScope.launch { lanSync.syncNow() }
     fun forgetLan() = lanSync.forget()
-    fun pairLan(code: String, onResult: (String) -> Unit) = viewModelScope.launch { onResult(lanSync.pair(code)) }
+    /** Rien n'est rendu quand la demande est ignorée (appairage déjà en cours, ou déjà appairé). */
+    fun pairLan(code: String, onResult: (String) -> Unit) = viewModelScope.launch { lanSync.pair(code)?.let(onResult) }
 
     fun setSyncEnabled(enabled: Boolean) = viewModelScope.launch { syncSettingsRepository.setSyncEnabled(enabled) }
     fun setSyncIntervalMinutes(minutes: Int) = viewModelScope.launch { syncSettingsRepository.setSyncIntervalMinutes(minutes) }
@@ -936,7 +1390,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             flush()
             runCatching { syncEngine.runManualSync() }
-                .onSuccess { _syncMessage.value = "Synchronisation terminée."; _currentNote.value?.let { _currentNote.value = repository.getNoteById(it.id)?.let(::displayable) } }
+                .onSuccess { _syncMessage.value = "Synchronisation terminée."; _currentNote.value?.let { _currentNote.value = waitingVaultNotes[it.id] ?: repository.getNoteById(it.id)?.let { row -> displayable(row) } } }
                 .onFailure { _syncMessage.value = it.message ?: "Synchronisation impossible." }
         }
     }
@@ -987,31 +1441,224 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showToast(message: String) { _toast.tryEmit(message) }
 
+    /** Message pour la liste, après la fermeture d'une note : émis tout de suite, il partirait avec l'écran qui se ferme. */
+    fun showToastAfterLeaving(message: String) {
+        viewModelScope.launch { delay(LEAVE_TOAST_DELAY_MS); showToast(message) }
+    }
+
     companion object {
-        /** Éléments d'une demande de liste, sans IA (même règle que macOS). */
+        const val NOTHING_APPLIED = "Aucun mode appliqué : note inchangée. AlphaNote sait calculer, faire une liste, un minuteur, un rappel daté ou passer la note en code."
+
+        /** « Mode X via source — détail », et la raison de l'échec du serveur quelle que soit la source qui a répondu à sa place. */
+        internal fun routeMessage(decision: ModeDecision, detail: String): String {
+            var message = "Mode ${decision.mode.label} via ${decision.source.label} — $detail"
+            decision.echec?.let { message += " (JEV : $it)" }
+            return message
+        }
+
+        /** Le texte de la note dans un autre mode : la première ligne change, chaque autre ligne est gardée (port de NoteStore.setMode). */
+        /**
+         * [evaluator] : passer en math est une modification faite ici, les résultats sont
+         * calculés (l'éditeur montre la note reçue telle qu'elle est arrivée).
+         */
+        internal fun contentInMode(text: String, mode: NoteMode, evaluator: MathDocumentEvaluator? = null): String {
+            val lines = text.split("\n").toMutableList()
+            val firstTrimmed = lines.firstOrNull()?.trim().orEmpty()
+            val headKeyword = firstTrimmed.substringBefore(":").trim().lowercase()
+            val hasHeader = Note.knownKeywords.contains(firstTrimmed.lowercase()) || Note.knownKeywords.contains(headKeyword)
+            var suffix = ""
+            if (hasHeader && firstTrimmed.contains(":")) suffix = firstTrimmed.substringAfter(":").trim()
+            if (hasHeader && lines.isNotEmpty()) lines.removeAt(0)
+
+            if (mode != NoteMode.PLAIN) {
+                lines.add(0, if (suffix.isEmpty()) mode.keyword else "${mode.keyword}: $suffix")
+            }
+            var content = lines.joinToString("\n")
+            // Conversion : les énumérations deviennent des lignes. Une note déjà
+            // en liste garde les siennes (ses virgules ne sont pas découpées).
+            val wasList = hasHeader && (headKeyword == NoteMode.LIST.keyword || firstTrimmed.lowercase() == NoteMode.LIST.keyword)
+            if (mode == NoteMode.LIST) content = ListModeFormatter.normalizeForListMode(content, forceListHeader = true, splitCommas = !wasList)
+            if (mode == NoteMode.TIMER && lines.size == 1) content += "\ncountdown 10:00"
+            if (mode == NoteMode.MATH && evaluator != null) content = MathInlineApplier.withResults(content, evaluator)
+            return content
+        }
+
+        /** Minuscules, sans accents, apostrophe droite. */
+        internal fun folded(text: String): String = KeywordIntentRouter.normalized(text.replace('’', '\''))
+
+        private val REFERS_TO_NOTE = Regex("""(?<![\p{L}])(?:(?:cette|cet|ce|la|ma|mon|le)\s+(?:note|texte|contenu)|ca|cela|ceci)(?![\p{L}])""")
+        private val LIST_WORD = Regex("""(?<![\p{L}])(?:liste|checklist|check-list|todo|to-do)(?![\p{L}])""")
+        private val LIST_CONVERSION = Regex("""^(?:(?:passe|passer|mets|met|mettre|transforme|transformer|convertis|convertir|change|changer|bascule|formate)\s+)?(?:en\s+|mode\s+|sous\s+forme\s+de\s+)?(?:une\s+)?(?:liste|checklist|check-list|todo|to-do)(?:\s+(?:stp|svp|a\s+puces))?[\s.!]*$""")
+        private val AS_CODE = Regex("""(?<![\p{L}])(?:en|mode)\s+code(?![\p{L}])""")
+
+        /** La demande parle de la note elle-même : « cette note », « ce texte », « ça ». */
+        internal fun refersToNote(question: String): Boolean = REFERS_TO_NOTE.containsMatchIn(folded(question))
+
+        /** « transforme cette note en liste », « mets ça en liste », « en liste » : la note entière, pas des éléments à ajouter. */
+        internal fun isListConversionRequest(question: String): Boolean {
+            val text = folded(question).trim()
+            if (!LIST_WORD.containsMatchIn(text) || text.contains(':') || text.contains(',')) return false
+            return refersToNote(text) || LIST_CONVERSION.matches(text)
+        }
+
+        internal fun asksToShowNoteAsCode(question: String): Boolean = refersToNote(question) || AS_CODE.containsMatchIn(folded(question))
+
+        private val LEAD_VERB = Regex("""^\s*(?:fais|fait|faire|cr[ée]e|cr[ée]er|cree|creer|donne|g[ée]n[èe]re|genere|ajoute|ajouter|rajoute|mets|met|mettre|note|noter|[ée]cris|ecris|[ée]crire|pr[ée]pare|prepare|pr[ée]parer|ach[èe]te|achete|acheter)(?:[- ]?moi)?\s+""", RegexOption.IGNORE_CASE)
+        private val LEAD_LIST = Regex("""^\s*(?:(?:une?|la|ma|mes|les|des|nos|notre|cette)\s+)?(?:liste|checklist|check-list|todo|to-do|courses|t[âa]ches)(?:\s+(?:de|des|du|pour)\s+(?:courses|t[âa]ches|choses\s+[àa]\s+faire|ingr[ée]dients))?(?![\p{L}])""", RegexOption.IGNORE_CASE)
+        private val LEAD_DESTINATION = Regex("""^\s*(?:à|a|dans|sur)\s+(?:ma|mes|la|le|les|notre|nos|une?)\s+(?:liste|checklist|todo|to-do|courses)(?![\p{L}])""", RegexOption.IGNORE_CASE)
+        private val ITEMS_AFTER = Regex("""(?<![\p{L}])(?:avec|contenant)(?![\p{L}])""", RegexOption.IGNORE_CASE)
+        private val ENUMERATES = Regex("""[,;|]|\s+et\s+""", RegexOption.IGNORE_CASE)
+        private val QUALIFIER = Regex("""^(?:(?:de|du|des|pour|à|a|sur)(?![\p{L}])|d')""", RegexOption.IGNORE_CASE)
+        private val PARTITIVE = Regex("""^(?:(?:de|du|des)(?![\p{L}])|d')\s*""", RegexOption.IGNORE_CASE)
+        private val DESTINATION = Regex("""\s+(à|a|dans|sur|pour)\s+(ma|mes|la|le|les|notre|nos|une?)\s+(liste|checklist|todo|to-do|courses)(?![\p{L}]).*$""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Éléments d'une demande de liste, sans IA (même règle que macOS). Après
+         * « : », « avec » ou « contenant », la suite seulement ; sinon la phrase
+         * d'appel (verbe, « -moi », « une liste de courses »…) est retirée en
+         * entier. S'il ne reste rien d'énumérable (« une checklist pour le
+         * tournage »), aucun élément.
+         */
         internal fun listItems(text: String): List<String> {
-            val raw = text
+            var raw = text.replace('’', '\'')
+            val colon = raw.indexOf(':')
+            val after = ITEMS_AFTER.find(raw)
+            if (colon >= 0) {
+                raw = raw.substring(colon + 1)
+            } else if (after != null) {
+                raw = raw.substring(after.range.last + 1)
+            } else {
+                raw = LEAD_VERB.replaceFirst(raw, "")
+                val withoutList = LEAD_LIST.replaceFirst(raw, "")
+                if (withoutList != raw) {
+                    raw = withoutList.trim()
+                    if (QUALIFIER.containsMatchIn(raw)) {
+                        // « liste de pain, lait » : des éléments ; « liste des tâches de demain » : un titre.
+                        if (!ENUMERATES.containsMatchIn(raw)) return emptyList()
+                        raw = PARTITIVE.replaceFirst(raw, "")
+                    }
+                }
+                raw = LEAD_DESTINATION.replaceFirst(raw, "")
+            }
+            val cleaned = raw
                 // « … à mes courses », « … dans la liste » : la destination, pas un élément.
-                .replace(Regex("""\s+(à|a|dans|sur|pour)\s+(ma|mes|la|le|les|notre|nos|une?)\s+(liste|checklist|todo|to-do|courses)\b.*$""", RegexOption.IGNORE_CASE), "")
+                .replace(DESTINATION, "")
                 .replace(Regex("[;|]+"), ",")
                 .replace(Regex("\\s+et\\s+", RegexOption.IGNORE_CASE), ", ")
-                .replace(Regex("\\b(fais|cree|crée|donne|genere|génère|ajoute)\\b", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("\\b(liste|checklist|todo|to-do|courses)\\b", RegexOption.IGNORE_CASE), "")
-                .replace(":", " ")
                 .trim()
-            return raw.split(",")
+            return cleaned.split(",")
                 .map { it.trim().replace(Regex("\\s+"), " ") }
                 .filter { part ->
                     if (part.length < 2) return@filter false
-                    val folded = KeywordIntentRouter.normalized(part)
-                    !(folded.startsWith("je veux") || folded.startsWith("stp") || folded.startsWith("svp"))
+                    val lower = KeywordIntentRouter.normalized(part)
+                    !(lower.startsWith("je veux") || lower.startsWith("stp") || lower.startsWith("svp"))
                 }
                 .distinct()
         }
 
+        /** Titre générique : la demande entière ferait un titre bavard. */
+        internal fun listTitle(question: String): String {
+            val lower = KeywordIntentRouter.normalized(question)
+            return when {
+                lower.contains("course") -> "Courses"
+                lower.contains("ingredient") -> "Ingrédients"
+                lower.contains("tache") || lower.contains("todo") -> "Tâches"
+                else -> "Liste"
+            }
+        }
+
+        /** La note entière (en-tête compris) : les nouveaux éléments s'ajoutent à la suite. */
+        internal fun listWithHeader(content: String): String {
+            val trimmed = content.trim()
+            val first = trimmed.lines().firstOrNull().orEmpty()
+            return if (ListModeFormatter.isListHeader(first)) trimmed else "list\n$trimmed"
+        }
+
+        /** Ce qu'une demande de liste fait à la note. Jamais d'écrasement : un texte garde son texte, la liste va dans une nouvelle note. */
+        internal fun listEdit(question: String, content: String, keyword: String): NoteEdit {
+            val isList = keyword == "list"
+            val isEmpty = content.isBlank()
+            if (isListConversionRequest(question)) {
+                if (isList) return NoteEdit.Unchanged("La note est déjà une liste.")
+                return if (isEmpty) NoteEdit.Update("list") else NoteEdit.Convert
+            }
+            val items = listItems(question)
+            if (items.isEmpty()) return NoteEdit.Unchanged("Aucun élément reconnu dans la demande — note inchangée. Exemple : « courses : pain, lait ».")
+            val body = items.joinToString("\n") { "* $it" }
+            if (isList) return NoteEdit.Update(ListModeFormatter.normalizeForListMode(listWithHeader(content) + "\n" + body, forceListHeader = true))
+            val list = ListModeFormatter.normalizeForListMode("list: ${listTitle(question)}\n$body", forceListHeader = true)
+            return if (isEmpty) NoteEdit.Update(list) else NoteEdit.NewNote(list)
+        }
+
+        /** Recette lue sur une page : ajoutée sous son titre à une liste en cours, écrite dans une note vide, sinon dans une nouvelle note. */
+        internal fun recipeEdit(title: String, ingredients: List<String>, url: String, content: String, keyword: String): NoteEdit {
+            val body = ingredients.joinToString("\n") { "* $it" }
+            // Source en fin de liste : l'aperçu de la note montre les ingrédients.
+            val source = "// $url"
+            if (keyword == "list" && content.isNotBlank()) {
+                return NoteEdit.Update(ListModeFormatter.normalizeForListMode("${listWithHeader(content)}\n# $title\n$body\n$source", forceListHeader = true))
+            }
+            val block = ListModeFormatter.normalizeForListMode("list: $title\n$body\n$source", forceListHeader = true)
+            return if (content.isBlank()) NoteEdit.Update(block) else NoteEdit.NewNote(block)
+        }
+
+        /** Code : seulement la note elle-même affichée comme du code, quand la demande en parle ou que la note est vide. */
+        internal fun codeEdit(question: String, content: String, keyword: String): NoteEdit {
+            if (keyword == "code") return NoteEdit.Unchanged("La note est déjà en code.")
+            val isEmpty = content.isBlank()
+            if (!isEmpty && !asksToShowNoteAsCode(question)) {
+                return NoteEdit.Unchanged("AlphaNote n'écrit pas de code : note inchangée. Pour afficher cette note comme du code : « passe cette note en code ».")
+            }
+            return NoteEdit.Update(if (isEmpty) "code" else "code\n$content")
+        }
+
+        /** Bloc math : ajouté à une note math, écrit dans une note vide, sinon placé au-dessus du texte gardé. */
+        /**
+         * Texte de la note après une demande ⌘K de calcul, résultats compris : c'est une
+         * écriture faite ici, l'éditeur montre ensuite la note sans la recalculer.
+         */
+        internal fun mathContent(block: String, content: String, keyword: String, evaluator: MathDocumentEvaluator): String =
+            MathInlineApplier.withResults(
+                when {
+                    keyword == "math" -> content + "\n" + block
+                    content.isBlank() -> "math: Calcul\n$block"
+                    else -> "math: Calcul\n$block\n\n$content"
+                },
+                evaluator
+            )
+
+        /** Texte de la note d'un rappel daté : la tâche, puis la ligne de rappel ordinaire. */
+        internal fun reminderContent(reminder: ReminderRequest.Reminder): String =
+            "${reminder.text.ifEmpty { "Rappel" }}\n${Reminders.line(reminder.at, ReminderRequest.DEFAULT_KINDS)}"
+
+        /** « 3 x 12 » : x entre deux nombres est le signe de multiplication, comme pour l'évaluateur. */
+        private val TIMES_SIGN = Regex("""(?<=[\d)%])\s*[xX]\s*(?=[\d(])""")
+
+        /**
+         * La demande, débarrassée des mots d'appel, est déjà une expression
+         * complète : aucun mot inconnu (l'évaluateur les ignorerait en silence,
+         * « aire d'un cercle de rayon 3 » donnerait 3).
+         */
+        internal fun strictExpression(question: String, evaluator: MathEvaluator): String? {
+            val stripped = question
+                .replace(Regex("(?i)\\b(calcule|calcul|combien|resultat|résultat|donne|fait|font)\\b"), "")
+                .replace("?", "").trim().trimEnd('=').trim()
+            if (stripped.isEmpty() || stripped.none(Char::isDigit) || evaluator.evaluate(stripped) == null) return null
+            // « of » fait partie de la syntaxe de l'évaluateur (« 50% of 200 »).
+            val words = Regex("[\\p{L}_][\\p{L}\\p{N}_]*").findAll(stripped.replace(TIMES_SIGN, " * ")).map { it.value }
+            return if (words.all { MathEvaluator.isKnownName(it) || it.lowercase() == "of" }) stripped else null
+        }
+
+        /** Dernier recours sans IA : le premier fragment numérique qui contient un opérateur (« 12*8 stp » → « 12*8 », « 3 x 12 »). */
+        internal fun numericFragment(question: String, evaluator: MathEvaluator): String? {
+            val expression = Regex("[0-9(][0-9()+\\-*/^.,\\sxX×÷]*[0-9)]").find(question)?.value?.trim() ?: return null
+            if (expression.none { it in "+-*/^xX×÷" } || evaluator.evaluate(expression) == null) return null
+            return expression
+        }
+
         private const val SAVE_DEBOUNCE_MS = 400L
+        private const val LEAVE_TOAST_DELAY_MS = 400L
         private const val THEME_REFRESH_DELAY_MS = 600L
         private const val LAN_CHANGE_DELAY_MS = 3_000L
-        private val CURRENCY_LIKE = Regex("(?i)^\\s*[-+]?\\d+(?:[.,]\\d+)?\\s*[A-Za-z]{3}\\s+(to|in|en)\\s+[A-Za-z]{3}\\s*=?\\s*$")
     }
 }

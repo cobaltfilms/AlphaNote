@@ -17,7 +17,9 @@ struct NoteListView: View {
     @State private var renameDraft = ""
     @State private var deleting: Note?
     @AppStorage(NoteGrouping.storageKey) private var groupingRaw = NoteGrouping.recent.rawValue
-    @State private var confirmJEV = false
+    /// Nombre de notes et serveur, calculés au toucher de « Ranger avec JEV… »
+    /// (pas à chaque rendu : ni lecture du trousseau ni parcours des notes).
+    @State private var jevPrompt: JEVPrompt?
     @State private var bulkDelete: [Note] = []
     @State private var theming: Note?
     @State private var collapsedThemes: Set<String> = []
@@ -45,8 +47,9 @@ struct NoteListView: View {
                                         .contextMenu {
                                             if grouping == .triage, section.title != NoteOrganizer.keepTitle {
                                                 Button {
-                                                    store.archiveNotes(section.notes)
-                                                    store.showToast("\(section.notes.count) note(s) archivée(s)", symbol: "archivebox")
+                                                    let stoppedTimers = store.archiveNotes(section.notes)
+                                                    store.showToast(NoteStore.archivedToast(count: section.notes.count, stoppedTimers: stoppedTimers),
+                                                                    symbol: "archivebox")
                                                 } label: { Label("Archiver ces \(section.notes.count) notes", systemImage: "archivebox") }
                                                 Button(role: .destructive) { bulkDelete = section.notes } label: {
                                                     Label("Supprimer ces \(section.notes.count) notes…", systemImage: "trash")
@@ -85,7 +88,8 @@ struct NoteListView: View {
                 let query = search.trimmingCharacters(in: .whitespaces)
                 guard query.count >= 2 else { return }
                 try? await Task.sleep(nanoseconds: 250_000_000)
-                await store.semanticSearch(query: query)
+                // Les archives font partie des résultats ici : elles sont cherchées aussi.
+                await store.semanticSearch(query: query, includeArchived: true)
             }
             .refreshable { SyncEngine.shared.runManualSync() }
             .toolbar {
@@ -101,7 +105,7 @@ struct NoteListView: View {
                             }
                         }
                         Divider()
-                        Button { confirmJEV = true } label: { Label("Ranger avec JEV…", systemImage: "sparkles") }
+                        Button { askToClassifyWithJEV() } label: { Label("Ranger avec JEV…", systemImage: "sparkles") }
                             .disabled(store.classification != nil)
                     } label: {
                         Image(systemName: grouping == .recent ? "line.3.horizontal.decrease" : grouping.symbol)
@@ -151,11 +155,12 @@ struct NoteListView: View {
                 )
                 .presentationDetents([.medium, .large])
             }
-            .alert("Ranger avec JEV ?", isPresented: $confirmJEV) {
+            .alert("Ranger avec JEV ?", isPresented: Binding(get: { jevPrompt != nil }, set: { if !$0 { jevPrompt = nil } }),
+                   presenting: jevPrompt) { _ in
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("Le titre et le début de \(store.jevCandidateCount) note(s) sans thème seront envoyés à \(store.jevServerName ?? "ton serveur JEV"), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
+            } message: { prompt in
+                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -257,7 +262,7 @@ struct NoteListView: View {
             if note.archived {
                 Button { store.unarchiveNote(note) } label: { Label("Désarchiver", systemImage: "tray.and.arrow.up") }
             } else {
-                Button { store.archiveNote(note) } label: { Label("Archiver", systemImage: "archivebox") }
+                Button { archive(note) } label: { Label("Archiver", systemImage: "archivebox") }
                     .tint(Palette.accent2Color)
             }
         }
@@ -287,7 +292,7 @@ struct NoteListView: View {
                 Button { theming = note } label: { Label("Thème…", systemImage: "tag") }
             }
             Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
-            Button { store.archiveNote(note) } label: { Label("Archiver", systemImage: "archivebox") }
+            Button { archive(note) } label: { Label("Archiver", systemImage: "archivebox") }
         }
         Button(role: .destructive) { requestDelete(note) } label: { Label("Supprimer", systemImage: "trash") }
     }
@@ -307,7 +312,10 @@ struct NoteListView: View {
         }
         let exactIDs = Set(exact.map(\.uuid))
         let liveByUUID = Dictionary(all.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
-        let semantic = store.semanticSearchResults.compactMap { liveByUUID[$0.note.uuid] }.filter { !exactIDs.contains($0.uuid) }
+        // Notes qui partagent un mot avec la recherche (accents et pluriel ignorés).
+        let semantic = query.count >= 2
+            ? store.semanticSearchResults.compactMap { liveByUUID[$0.note.uuid] }.filter { !exactIDs.contains($0.uuid) }
+            : []
 
         if exact.isEmpty && semantic.isEmpty {
             ContentUnavailableView.search(text: query)
@@ -316,9 +324,19 @@ struct NoteListView: View {
         if !exact.isEmpty {
             Section("Correspondances") { rows(exact) }
         }
-        if !semantic.isEmpty, query.count >= 2 {
+        if !semantic.isEmpty {
             Section("Notes proches") { rows(semantic) }
         }
+    }
+
+    /// Rien à envoyer sans IA ni adresse : on le dit tout de suite, au lieu de
+    /// demander une confirmation pour refuser ensuite.
+    private func askToClassifyWithJEV() {
+        guard store.canClassifyWithJEV else {
+            store.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.", symbol: "exclamationmark.triangle")
+            return
+        }
+        jevPrompt = JEVPrompt(count: store.jevCandidateCount, server: store.jevServerName ?? "ton serveur JEV")
     }
 
     // MARK: - Synchro
@@ -349,8 +367,10 @@ struct NoteListView: View {
         showEditor = true
     }
 
+    /// Une note vide (ni texte, ni titre, ni épingle, ni note vocale en cours)
+    /// part sans confirmation ; les autres la demandent (réglage).
     private func requestDelete(_ note: Note) {
-        if confirmDelete, !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if confirmDelete, !store.isDisposable(note) {
             deleting = note
         } else {
             delete(note)
@@ -363,4 +383,17 @@ struct NoteListView: View {
         }
         store.deleteNote(note)
     }
+
+    /// Sans toast d'habitude ; un minuteur arrêté avec la note est dit.
+    private func archive(_ note: Note) {
+        if store.archiveNote(note) {
+            store.showToast(NoteStore.archivedToast(count: 1, stoppedTimers: 1), symbol: "archivebox")
+        }
+    }
+}
+
+/// Ce que « Ranger avec JEV ? » annonce : calculé au toucher, pas à chaque rendu.
+private struct JEVPrompt {
+    let count: Int
+    let server: String
 }

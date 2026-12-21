@@ -29,19 +29,21 @@ final class HotkeyManager {
     }
 
     /// Enregistre (ou ré-enregistre) le raccourci. Retourne faux si le système
-    /// le refuse (déjà pris par une autre app).
+    /// le refuse (déjà pris par une autre app) : le raccourci en place reste
+    /// alors actif. La nouvelle combinaison est prise avant de lâcher l'ancienne.
     @discardableResult
     func register(keyCode: UInt32, modifiers: NSEvent.ModifierFlags) -> Bool {
-        unregister()
+        let modifiers = modifiers.intersection([.command, .option, .control, .shift])
+        if hotKeyRef != nil, currentKeyCode == keyCode, currentModifiers == modifiers { return true }
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: 1)
+        var newRef: EventHotKeyRef?
         let status = RegisterEventHotKey(
             keyCode, Self.carbonModifiers(from: modifiers), hotKeyID,
-            GetApplicationEventTarget(), 0, &hotKeyRef
+            GetApplicationEventTarget(), 0, &newRef
         )
-        guard status == noErr else {
-            hotKeyRef = nil
-            return false
-        }
+        guard status == noErr, let newRef else { return false }
+        unregister()
+        hotKeyRef = newRef
         currentKeyCode = keyCode
         currentModifiers = modifiers
         return true
@@ -73,6 +75,23 @@ private func hotkeyEventHandler(nextHandler: EventHandlerCallRef?, event: EventR
     return noErr
 }
 
+// MARK: - Raccourci refusé
+
+/// Ce que Réglages › Général affiche sous l'enregistreur quand le système
+/// refuse la combinaison (déjà prise par une autre app). Fil principal.
+final class HotkeyStatus: ObservableObject {
+    static let shared = HotkeyStatus()
+    @Published var refusal: String?
+
+    /// `kept` : le raccourci qui reste actif (nil : aucun).
+    static func refusalMessage(refused: String, kept: String?) -> String {
+        if let kept {
+            return "\(refused) est refusé par le système : une autre app l'utilise sans doute. \(kept) reste le raccourci."
+        }
+        return "\(refused) est refusé par le système : une autre app l'utilise sans doute. Aucun raccourci global n'est actif ; choisissez une autre combinaison."
+    }
+}
+
 // MARK: - Réglage du raccourci
 
 /// Lecture/écriture du raccourci global dans UserDefaults, et texte lisible.
@@ -93,6 +112,19 @@ enum HotkeySettings {
             return code
         }
         return nil
+    }
+
+    /// Codes des touches F1 à F20 (physiques : les mêmes sur toute disposition).
+    static let functionKeyNames: [UInt32: String] = [
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10",
+        103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20"
+    ]
+
+    /// Une combinaison acceptable comme raccourci global : au moins un
+    /// modificateur, ou une touche de fonction F1–F20 seule. ⌦, Début, Fin,
+    /// Page ↑/↓ ou Aide seules seraient prises à toutes les apps.
+    static func isRecordable(keyCode: UInt32, modifiers: NSEvent.ModifierFlags) -> Bool {
+        !modifiers.intersection([.command, .option, .control, .shift]).isEmpty || functionKeyNames[keyCode] != nil
     }
 
     static var isEnabled: Bool {
@@ -130,11 +162,9 @@ enum HotkeySettings {
     static func keyName(for keyCode: UInt32) -> String {
         let special: [UInt32: String] = [
             36: "↩", 48: "⇥", 49: "␣", 51: "⌫", 53: "⎋", 76: "⌤", 117: "⌦",
-            123: "←", 124: "→", 125: "↓", 126: "↑", 115: "↖", 119: "↘", 116: "⇞", 121: "⇟",
-            122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7",
-            100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"
+            123: "←", 124: "→", 125: "↓", 126: "↑", 115: "↖", 119: "↘", 116: "⇞", 121: "⇟"
         ]
-        if let name = special[keyCode] { return name }
+        if let name = special[keyCode] ?? functionKeyNames[keyCode] { return name }
 
         guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let layoutPointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {

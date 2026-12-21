@@ -68,10 +68,46 @@ final class EvaluationTests: XCTestCase {
         XCTAssertEqual(evaluator.evaluate(Array(repeating: "(1)", count: 500).joined(separator: "+")), 500)
     }
 
+    /// Le tri des virgules de « max(3,5) » lit le texte une seule fois : 16 000 « max( »
+    /// de suite (64 000 caractères) prenaient plus d'une seconde, 64 000 près de vingt.
+    func testMinMaxArgumentPrePassIsLinear() {
+        let start = Date()
+        XCTAssertNil(evaluator.evaluate(String(repeating: "max(", count: 64_000) + "1"))
+        XCTAssertNil(evaluator.evaluate(String(repeating: "max(1,2", count: 8_000)))
+        XCTAssertNil(evaluator.evaluate("max(1" + String(repeating: ",1", count: 20_000)))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        // Même résultat qu'avant sur les appels imbriqués.
+        XCTAssertEqual(evaluator.evaluate("max(1,2, max(3,4))"), 4)
+        XCTAssertEqual(evaluator.evaluate("min(max(1,2),max(3,4),5,6)"), 2)
+        XCTAssertEqual(evaluator.evaluate("max(max(1,2),3)"), 3)
+        XCTAssertEqual(evaluator.evaluate("max(3,5)"), 5)
+        XCTAssertEqual(evaluator.evaluate("max(1,5; 2)"), 2)
+    }
+
+    /// La note entière, pas seulement l'évaluateur : une longue ligne de « min( »
+    /// imbriqués, jamais fermés ou aux arguments sans fin se calcule vite (w2-m4).
+    func testLongLineOfMinCallsIsQuickInANote() {
+        let document = MathDocumentEvaluator(converter: Converter(rateService: CurrencyRateService(session: .shared, persists: false)))
+        let lines = [
+            String(repeating: "min(", count: 16_000) + "1 =",
+            String(repeating: "min(", count: 4_000) + "1" + String(repeating: ")", count: 4_000) + " =",
+            String(repeating: "min(1,", count: 8_000) + "2 =",
+            "min(1" + String(repeating: ",1", count: 20_000) + ") ="
+        ]
+        let start = Date()
+        for line in lines {
+            _ = document.evaluate(content: "math\n" + line)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(document.evaluate(content: "math\nmin(max(1,2),max(3,4),5,6) =").last?.transformed, "min(max(1,2),max(3,4),5,6) = 2")
+    }
+
     // MARK: - MathDocumentEvaluator
 
     func testDocumentVariablesAndInlineResults() {
-        let document = MathDocumentEvaluator(converter: Converter(rateService: CurrencyRateService(session: .shared, persists: false)))
+        let rates = CurrencyRateService(session: .shared, persists: false)
+        rates.fetcher = { _ in throw URLError(.notConnectedToInternet) }
+        let document = MathDocumentEvaluator(converter: Converter(rateService: rates))
         let content = """
         math: Budget
         loyer: 900
@@ -170,5 +206,131 @@ final class EvaluationTests: XCTestCase {
         XCTAssertEqual(evaluator.evaluate("200 + 10%"), 220)
         XCTAssertEqual(evaluator.evaluate("50% of 200"), 100)
         XCTAssertEqual(evaluator.evaluate("20% + 5"), 5.2)
+    }
+
+    // MARK: - Devises : fournisseurs réunis, taux indisponible, essais espacés
+
+    private func frankfurterAndERAPI(
+        frankfurter: String?, erapi: String?, counter: Counter? = nil
+    ) -> CurrencyRateService {
+        let service = CurrencyRateService(session: .shared, persists: false)
+        service.fetcher = { url in
+            counter?.increment()
+            let body = url.host?.contains("frankfurter") == true ? frankfurter : erapi
+            guard let body else { throw URLError(.cannotConnectToHost) }
+            return Data(body.utf8)
+        }
+        return service
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func increment() { lock.lock(); value += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    /// MAD, XOF, TND, AED… ne sont pas chez Frankfurter : sans le second fournisseur,
+    /// « 100 EUR to MAD » restait sur « … » pour toujours.
+    func testCurrencyProvidersAreMergedSoCurrenciesMissingFromFrankfurterConvert() async {
+        let service = frankfurterAndERAPI(
+            frankfurter: #"{"base":"EUR","rates":{"USD":1.1}}"#,
+            erapi: #"{"result":"success","rates":{"USD":1.2,"MAD":10.8}}"#
+        )
+        let snapshot = await service.refresh(base: "EUR")
+        XCTAssertEqual(snapshot?.rates["USD"], 1.1, "Frankfurter d'abord")
+        XCTAssertEqual(snapshot?.rates["MAD"], 10.8)
+        XCTAssertNotEqual(snapshot?.partial, true)
+        let converter = Converter(rateService: service)
+        XCTAssertEqual(converter.convert("100 EUR to MAD"), "1080 MAD")
+        // Les deux ont répondu : une devise qu'aucun ne cote n'attend plus un taux.
+        XCTAssertTrue(service.isUnavailable(from: "EUR", to: "NOK"))
+        XCTAssertFalse(service.isUnavailable(from: "EUR", to: "MAD"))
+        let lines = MathDocumentEvaluator(converter: converter)
+            .transformed(content: "math\n10 EUR to NOK =").components(separatedBy: "\n")
+        XCTAssertEqual(lines[1], "10 EUR to NOK = ⚠︎ taux indisponible")
+    }
+
+    /// Un fournisseur en panne ne rend pas une devise « indisponible » : elle peut venir au prochain essai.
+    func testAMissingQuoteIsNotUnavailableWhileAProviderIsDown() async {
+        let service = frankfurterAndERAPI(frankfurter: #"{"base":"EUR","rates":{"USD":1.1}}"#, erapi: nil)
+        let snapshot = await service.refresh(base: "EUR")
+        XCTAssertEqual(snapshot?.partial, true)
+        XCTAssertNil(service.rate(from: "EUR", to: "MAD"))
+        XCTAssertFalse(service.isUnavailable(from: "EUR", to: "MAD"))
+        XCTAssertEqual(service.rate(from: "EUR", to: "USD"), 1.1)
+    }
+
+    func testRefreshAttemptsAreSpacedAndLimitedToKnownCurrencies() async throws {
+        let counter = Counter()
+        let service = frankfurterAndERAPI(frankfurter: nil, erapi: nil, counter: counter)
+        // « abc » n'est pas une devise : jamais de requête.
+        service.requestRefresh(base: "ABC")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(counter.count, 0)
+        // Un essai échoué (2 fournisseurs) puis une demande immédiate : pas de nouvelle requête.
+        _ = await service.refresh(base: "CHF")
+        XCTAssertEqual(counter.count, 2)
+        service.requestRefresh(base: "CHF")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(counter.count, 2, "une minute entre deux essais pour une même devise")
+    }
+
+    /// Un cache sans le champ « partial » (écrit avant lui, ou par une version qui ne
+    /// l'écrivait que vrai) ne dit pas si les deux fournisseurs ont répondu : il est lu
+    /// comme partiel. Une devise absente est redemandée, au lieu d'être « indisponible »
+    /// pendant une heure (w2-m6). Le champ est désormais toujours écrit.
+    func testCacheWithoutPartialFieldIsReadAsPartial() async throws {
+        let counter = Counter()
+        let service = frankfurterAndERAPI(frankfurter: nil, erapi: nil, counter: counter)
+        let fresh = Date().timeIntervalSinceReferenceDate
+        service.load(cache: Data(#"{"USD":{"base":"USD","fetchedAt":\#(fresh),"rates":{"EUR":0.9}}}"#.utf8))
+        XCTAssertEqual(service.rate(from: "USD", to: "EUR"), 0.9)
+        XCTAssertEqual(counter.count, 0, "taux présent et frais : pas de requête")
+        XCTAssertFalse(service.isUnavailable(from: "USD", to: "MAD"), "elle peut venir au prochain essai")
+        XCTAssertNil(service.rate(from: "USD", to: "MAD"))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(counter.count, 2, "la devise absente est redemandée aux deux fournisseurs")
+
+        let complete = CurrencyRateService(session: .shared, persists: false)
+        complete.seed(base: "USD", rates: ["EUR": 0.9])
+        XCTAssertTrue(complete.isUnavailable(from: "USD", to: "MAD"), "instantané complet : pas cotée")
+        let written = try JSONEncoder().encode(CurrencyRateService.Snapshot(base: "USD", fetchedAt: Date(), rates: ["EUR": 0.9], partial: false))
+        XCTAssertTrue(String(decoding: written, as: UTF8.self).contains(#""partial":false"#))
+    }
+
+    // MARK: - Conversions : plus de plantage, unités communes
+
+    /// « 1e20 km en mm » donnait un résultat entier au-delà d'Int64 : `Int64(value)` plantait l'app.
+    func testHugeConversionsDoNotCrashAndInfinityIsRejected() {
+        let converter = Converter(rateService: CurrencyRateService(session: .shared, persists: false))
+        // 15 chiffres significatifs, puis des zéros : pas les chiffres du binaire (w2-m2).
+        XCTAssertEqual(converter.convert("100000000000000000000 km to mm"), "100000000000000000000000000 mm")
+        XCTAssertNil(converter.convert("1e308 km to mm"), "infini : pas de résultat")
+        XCTAssertEqual(MathDocumentEvaluator.format(1e300).isEmpty, false)
+        XCTAssertEqual(MathDocumentEvaluator.format(-1e20), "-100000000000000000000")
+    }
+
+    func testBothPlatformsShareOneUnitTable() {
+        let converter = Converter(rateService: CurrencyRateService(session: .shared, persists: false))
+        XCTAssertEqual(converter.convert("2 h to min"), "120 min")
+        XCTAssertEqual(converter.convert("1 t to kg"), "1000 kg")
+        XCTAssertEqual(converter.convert("1 cl to ml"), "10 ml")
+        XCTAssertEqual(converter.convert("1 tbsp to tsp"), "3 tsp")
+        XCTAssertEqual(converter.convert("1 st to kg"), "6.3503 kg")
+        XCTAssertEqual(converter.convert("1 m³ to l"), "1000 l")
+        XCTAssertEqual(converter.convert("1 cup to ml"), "236.5882 ml", "tasse américaine, comme Android")
+        XCTAssertEqual(converter.convert("1 lb to kg"), "0.4536 kg")
+        XCTAssertEqual(converter.convert("30 c to f"), "86 °F")
+    }
+
+    func testAmbiguousInIsReadAsInchesBeforeTo() {
+        let converter = Converter(rateService: CurrencyRateService(session: .shared, persists: false))
+        XCTAssertEqual(converter.convert("10 in to cm"), "25.4 cm")
+        XCTAssertEqual(converter.convert("10 cm in in"), "3.937 in")
+        XCTAssertEqual(converter.convert("10 km + 5 km to mi"), nil, "le calcul se fait au niveau du document")
+        let lines = MathDocumentEvaluator(converter: converter)
+            .transformed(content: "math\n10 km + 5 km to mi =").components(separatedBy: "\n")
+        XCTAssertEqual(lines[1], "10 km + 5 km to mi = 9.3206 mi")
     }
 }

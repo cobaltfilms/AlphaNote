@@ -1,0 +1,470 @@
+{
+  "comment": "Tri à faire (NoteOrganizer, grouping triage) : sections attendues pour chaque jeu de notes, dans l'ordre reçu. Lu par OrganizerTests.swift (Mac, iOS) et NoteOrganizerTest.kt (Android) : mêmes règles partout. Jamais proposée : une note épinglée, sécurisée, portant une pièce jointe ou un rappel à venir. Doublon : même titre, même mode et même texte en entier, première ligne, thème et rappels compris (casse, accents et espaces ignorés) qu'une note plus ancienne, qui reste dans « Le reste ». Lien seul : moins de 40 caractères hors liens. 'created' : secondes depuis 1970 ; 'now' et 'zone' : l'instant et le fuseau du calcul (rappels).",
+  "now": "2026-12-21T12:00:00Z",
+  "zone": "UTC",
+  "cases": [
+    {
+      "name": "une pièce jointe n'est jamais proposée",
+      "notes": [
+        {
+          "uuid": "n1",
+          "content": "Façade https://maps.example/xyz\n![image](att:p.jpg)",
+          "created": 1700000000
+        },
+        {
+          "uuid": "n2",
+          "content": "timer\ncountdown 5:00\n![audio](att:a.m4a)",
+          "created": 1700000000
+        },
+        {
+          "uuid": "n3",
+          "content": "ZR701G87\n![image](att:c.jpg)",
+          "created": 1700000000
+        },
+        {
+          "uuid": "n4",
+          "content": "https://example.org",
+          "created": 1700000000
+        }
+      ],
+      "sections": [
+        {
+          "title": "Liens seuls",
+          "notes": [
+            "n4"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "n1",
+            "n2",
+            "n3"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "une note avec pièce jointe n'est ni un doublon ni l'original d'un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Devis peinture salon\nDeux couches, blanc cassé, plafond compris.",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "Devis peinture salon\nDeux couches, blanc cassé, plafond compris.\n![image](att:d.jpg)",
+          "created": 200
+        },
+        {
+          "uuid": "c",
+          "content": "Fiche de lecture\nUn roman sur la mer et les phares du nord.\n![image](att:e.jpg)",
+          "created": 300
+        },
+        {
+          "uuid": "d",
+          "content": "Fiche de lecture\nUn roman sur la mer et les phares du nord.",
+          "created": 400
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même en-tête, suite différente : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Compte rendu réunion hebdo équipe post-production — présents : Marie, Luc, Sam — ordre du jour : planning, budget, livraisons\nDécision : on livre lundi.",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "Compte rendu réunion hebdo équipe post-production — présents : Marie, Luc, Sam — ordre du jour : planning, budget, livraisons\nDécision : report de deux semaines.",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "copie à la casse et aux espaces près : la plus ancienne reste",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Recette de la dinde aux marrons, version de mamie",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "recette de la  DINDE aux marrons, version de mamie",
+          "created": 200
+        },
+        {
+          "uuid": "c",
+          "content": "Tout autre chose, sans aucun rapport avec la dinde",
+          "created": 300
+        }
+      ],
+      "sections": [
+        {
+          "title": "Doublons probables",
+          "notes": [
+            "b"
+          ]
+        },
+        {
+          "title": "Une seule ligne",
+          "notes": [
+            "c"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "a"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "trois copies d'une ligne : l'original n'est proposé nulle part",
+      "notes": [
+        {
+          "uuid": "x",
+          "content": "Code portail résidence : 4589B, merci",
+          "created": 100
+        },
+        {
+          "uuid": "y",
+          "content": "Code portail résidence : 4589B, merci",
+          "created": 200
+        },
+        {
+          "uuid": "z",
+          "content": "Code portail résidence : 4589B, merci",
+          "created": 300
+        }
+      ],
+      "sections": [
+        {
+          "title": "Doublons probables",
+          "notes": [
+            "y",
+            "z"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "x"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même texte, titres différents : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Ordre du jour\nbudget, planning et livraisons de la semaine",
+          "created": 100,
+          "title": "Lundi"
+        },
+        {
+          "uuid": "b",
+          "content": "Ordre du jour\nbudget, planning et livraisons de la semaine",
+          "created": 200,
+          "title": "Mardi"
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rappel à venir, rappel passé, texte qui commence par « Rappel »",
+      "notes": [
+        {
+          "uuid": "r1",
+          "content": "Appeler l'assureur\nrappel 2026-12-22 09:00 : notification",
+          "created": 1700000000
+        },
+        {
+          "uuid": "r2",
+          "content": "Appeler le garage\nrappel 2026-12-01 09:00 : notification",
+          "created": 1700000000
+        },
+        {
+          "uuid": "r3",
+          "content": "Rappel des consignes de sécurité sur le plateau : casque obligatoire, pas de câble au sol, sorties dégagées, extincteurs vérifiés chaque matin.",
+          "created": 1700000000
+        }
+      ],
+      "sections": [
+        {
+          "title": "Une seule ligne",
+          "notes": [
+            "r2"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "r1",
+            "r3"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "lien seul ou texte autour d'un lien",
+      "notes": [
+        {
+          "uuid": "l1",
+          "content": "À lire https://example.org/article",
+          "created": 1700000000
+        },
+        {
+          "uuid": "l2",
+          "content": "Billet Bruxelles–Paris 12/01 7h13, voiture 4 place 61, réf QX7P2L, échange possible jusqu'au 10 : https://www.example.org/billet",
+          "created": 1700000000
+        }
+      ],
+      "sections": [
+        {
+          "title": "Liens seuls",
+          "notes": [
+            "l1"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "l2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "début rempli d'espaces, suite différente : même résultat sur Mac et Android",
+      "notes": [
+        {
+          "uuid": "p1",
+          "content": "Planning tournage                                                                                                                                                                                                                                                                                                                                                                                                      jour 1 : plateau A, décor salon",
+          "created": 100
+        },
+        {
+          "uuid": "p2",
+          "content": "Planning tournage                                                                                                                                                                                                                                                                                                                                                                                                      jour 1 : plateau B, décor cuisine",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "p1",
+            "p2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "minuteur, épinglée, sécurisée",
+      "notes": [
+        {
+          "uuid": "t",
+          "content": "timer\ncountdown 5:00",
+          "created": 1700000000
+        },
+        {
+          "uuid": "p",
+          "content": "ZR701G87",
+          "created": 1700000000,
+          "pinned": true
+        },
+        {
+          "uuid": "v",
+          "content": "vault\nsecret",
+          "created": 1700000000
+        }
+      ],
+      "sections": [
+        {
+          "title": "Minuteurs",
+          "notes": [
+            "t"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "p",
+            "v"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même liste, libellés différents : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "list: Courses lundi\npain\nlait\noeufs\nbeurre\nfarine",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "list: Courses samedi\npain\nlait\noeufs\nbeurre\nfarine",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "mêmes formules, libellés différents : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "math: Budget 2025\nloyer = 800\ncourses = 300\ntotal = loyer + courses",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "math: Budget 2026\nloyer = 800\ncourses = 300\ntotal = loyer + courses",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même texte, thèmes différents : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Idées de menu pour la semaine\nlundi soupe, mardi gratin, mercredi poisson\nthème : Cuisine",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "Idées de menu pour la semaine\nlundi soupe, mardi gratin, mercredi poisson\nthème : Voyage",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même texte, rappels passés différents : pas un doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "Appeler le garage pour la révision\nrappel 2026-11-02 09:00 : notification",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "Appeler le garage pour la révision\nrappel 2026-12-01 09:00 : notification",
+          "created": 200
+        }
+      ],
+      "sections": [
+        {
+          "title": "Une seule ligne",
+          "notes": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "même libellé, même liste, même thème : doublon",
+      "notes": [
+        {
+          "uuid": "a",
+          "content": "list: Courses lundi\npain\nlait\noeufs\nbeurre\nfarine\nthème : Cuisine",
+          "created": 100
+        },
+        {
+          "uuid": "b",
+          "content": "list: Courses lundi\npain\nlait\noeufs\nbeurre\nfarine\nthème : Cuisine",
+          "created": 200
+        },
+        {
+          "uuid": "c",
+          "content": "math: Budget 2025\nloyer = 800\ncourses = 300\ntotal = loyer + courses",
+          "created": 300
+        },
+        {
+          "uuid": "d",
+          "content": "Math: budget  2025\nloyer = 800\ncourses = 300\ntotal = loyer + courses",
+          "created": 400
+        }
+      ],
+      "sections": [
+        {
+          "title": "Doublons probables",
+          "notes": [
+            "b",
+            "d"
+          ]
+        },
+        {
+          "title": "Le reste",
+          "notes": [
+            "a",
+            "c"
+          ]
+        }
+      ]
+    }
+  ]
+}

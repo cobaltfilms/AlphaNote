@@ -107,6 +107,13 @@ android {
     }
 }
 
+// Les tests lisent les vecteurs communs aux plateformes (docs/vectors) : changer un
+// vecteur doit relancer les tests, pas les laisser « à jour ».
+tasks.withType<Test>().configureEach {
+    inputs.files(fileTree(rootProject.projectDir.parentFile.resolve("docs/vectors")))
+        .withPropertyName("sharedVectors")
+}
+
 // Un APK/AAB de release n'est produit, signé ou installé qu'avec la clé de
 // release : jamais de repli silencieux sur la clé de debug, jamais d'APK non
 // signé pris pour une release. Les tests (testReleaseUnitTest, lint) passent.

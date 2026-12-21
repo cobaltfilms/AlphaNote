@@ -1,0 +1,22 @@
+{
+  "comment": "Cases du mode liste (EditorTextRules.isListItem et toggledListLine sur Mac et iOS, EditorDecorations.isListItem et toggleItem sur Android). Lu par SharedCoreTests.swift et EditorDecorationsTest.kt. 'item' : la ligne a une case ; 'checked' : elle est cochée ; 'toggled' : la ligne après un clic sur sa case. Un rappel, un thème ou une pièce jointe n'a pas de case (le cocher annulait le rappel sans un mot) ; seul un rappel déjà coché par une ancienne version garde sa case, cochée, pour qu'on puisse le décocher. 'trigger' vide : le déclencheur par défaut « /x ».",
+  "cases": [
+    { "name": "élément", "line": "- pain", "trigger": "/x", "item": true, "checked": false, "toggled": "- pain /x" },
+    { "name": "élément coché", "line": "lait /x", "trigger": "/x", "item": true, "checked": true, "toggled": "lait" },
+    { "name": "déclencheur par défaut", "line": "  * beurre /X  ", "trigger": "", "item": true, "checked": true, "toggled": "  * beurre" },
+    { "name": "texte qui commence par rappel", "line": "rappel demain matin", "trigger": "/x", "item": true, "checked": false, "toggled": "rappel demain matin /x" },
+    { "name": "rappel", "line": "rappel 2026-12-21 09:00 : notification", "trigger": "/x", "item": false },
+    { "name": "rappel à deux natures", "line": "  Rappel 2026-12-21 09:00 : notification, sonnerie", "trigger": "/x", "item": false },
+    { "name": "rappel déjà coché", "line": "rappel 2026-12-21 09:00 : notification /x", "trigger": "/x", "item": true, "checked": true, "toggled": "rappel 2026-12-21 09:00 : notification" },
+    { "name": "rappel coché, deux natures", "line": "  Rappel 2026-12-21 09:00 : notification, sonnerie /x  ", "trigger": "/x", "item": true, "checked": true, "toggled": "  Rappel 2026-12-21 09:00 : notification, sonnerie" },
+    { "name": "rappel coché, déclencheur par défaut", "line": "rappel 2026-12-21 09:00 : vibration /x", "trigger": "", "item": true, "checked": true, "toggled": "rappel 2026-12-21 09:00 : vibration" },
+    { "name": "rappel coché, autre déclencheur", "line": "rappel 2026-12-21 09:00 : notification fait", "trigger": "fait", "item": true, "checked": true, "toggled": "rappel 2026-12-21 09:00 : notification" },
+    { "name": "rappel, déclencheur d'un autre réglage", "line": "rappel 2026-12-21 09:00 : notification /x", "trigger": "fait", "item": false },
+    { "name": "thème", "line": "thème : Maison", "trigger": "/x", "item": false },
+    { "name": "pièce jointe", "line": "![image](att:a.jpg)", "trigger": "/x", "item": false },
+    { "name": "titre", "line": "# Rayon frais", "trigger": "/x", "item": false },
+    { "name": "commentaire", "line": "// à vérifier /x", "trigger": "/x", "item": false },
+    { "name": "en-tête", "line": "list: Courses", "firstLine": true, "trigger": "/x", "item": false },
+    { "name": "ligne vide", "line": "  \t", "trigger": "/x", "item": false }
+  ]
+}

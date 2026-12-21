@@ -23,13 +23,24 @@ struct NoteListView: View {
     @State private var searchQuery = ""
     @State private var commandDraft = ""
     @State private var isRouting = false
+    /// Demande en cours : Échap ou ✕ l'annulent.
+    @State private var routeTask: Task<Void, Never>?
+    /// Dictée abandonnée (✕, Échap, note vocale) : son texte, même arrivé en
+    /// retard, n'est ni affiché ni envoyé.
+    @State private var dictationCancelled = false
+    @State private var dictationError: SpeechRecognizerError?
+    /// Note vocale en cours, dans le registre du NoteStore (`beginVoiceNote`).
+    @State private var voiceSession: UUID?
+    /// Fin de note vocale en cours (arrêt, transcription, ajout) : ⌘Q l'attend.
+    @State private var voiceFinish: Task<Void, Never>?
     @State private var renamingNote: Note?
     @State private var reminderNote: Note?
     @State private var renameDraft = ""
-    @State private var showMicPermissionAlert = false
     @State private var confirmDelete: Note?
     @AppStorage(NoteGrouping.storageKey) private var groupingRaw = NoteGrouping.recent.rawValue
-    @State private var confirmJEV = false
+    /// Nombre de notes et serveur, calculés au clic sur « Ranger avec JEV… »
+    /// (pas à chaque rendu : ni lecture du trousseau ni parcours des notes).
+    @State private var jevPrompt: JEVPrompt?
     @State private var bulkDelete: [Note] = []
     @State private var themingNote: Note?
     @State private var collapsedThemes: Set<String> = []
@@ -46,13 +57,27 @@ struct NoteListView: View {
             .animation(.spring(response: 0.28, dampingFraction: 0.86), value: isSidebarVisible)
             .animation(.spring(response: 0.24, dampingFraction: 0.9), value: isCommandVisible)
             .animation(.easeInOut(duration: 0.2), value: store.toast)
-            .onAppear { store.loadNotes() }
+            .onAppear {
+                store.loadNotes()
+                // Micro arrêté seul (appel, micro débranché) : on garde ce qui a été capté.
+                voiceRecorder.onInterrupted = { finishVoiceNote(interrupted: true) }
+                // Après la mise à jour du protocole Wi-Fi : les anciens appairages
+                // ont été effacés. Dit une fois, ici, sans ouvrir les Réglages.
+                if UserDefaults.standard.bool(forKey: LANSyncServer.enabledKey), LANSyncServer.shared.pairing.takeRepairingNotice() {
+                    store.showToast(LANPairing.repairingNotice, symbol: "lock.shield", duration: 12)
+                }
+            }
             .modifier(NotificationHandlers(view: self))
+            // La barre de lecture suit la note affichée : une autre note, plus de lecture.
+            .onChange(of: store.currentNote?.uuid) { _, _ in voicePlayer.stop() }
             .onChange(of: speechRecognizer.transcript) { _, newValue in
-                if !newValue.isEmpty { commandDraft = newValue }
+                if !newValue.isEmpty, !dictationCancelled { commandDraft = newValue }
             }
             .onChange(of: speechRecognizer.isListening) { _, listening in
-                if !listening, !commandDraft.isEmpty, !isRouting { submitCommand() }
+                if AIStore.shouldSubmitDictation(isListening: listening, draft: commandDraft,
+                                                 isRouting: isRouting, cancelled: dictationCancelled) {
+                    submitCommand()
+                }
             }
             .sheet(item: $renamingNote) { note in renameSheet(for: note) }
             .sheet(item: $reminderNote) { note in
@@ -70,11 +95,12 @@ struct NoteListView: View {
                     onCancel: { themingNote = nil }
                 )
             }
-            .alert("Ranger avec JEV ?", isPresented: $confirmJEV) {
+            .alert("Ranger avec JEV ?", isPresented: Binding(get: { jevPrompt != nil }, set: { if !$0 { jevPrompt = nil } }),
+                   presenting: jevPrompt) { _ in
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("Le titre et le début de \(store.jevCandidateCount) note(s) sans thème seront envoyés à \(store.jevServerName ?? "ton serveur JEV"), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
+            } message: { prompt in
+                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -86,17 +112,25 @@ struct NoteListView: View {
                 Button("Supprimer", role: .destructive) { store.deleteNote(note) }
                 Button("Annuler", role: .cancel) {}
             } message: { note in
-                Text("« \(displayTitle(note)) » sera supprimée. Les notes vides se suppriment sans confirmation.")
+                Text(store.isRecordingVoiceNote(in: note.uuid)
+                     ? "« \(displayTitle(note)) » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
+                     : "« \(displayTitle(note)) » sera supprimée. Les notes vides se suppriment sans confirmation.")
             }
-            .alert("Reconnaissance vocale", isPresented: $showMicPermissionAlert) {
-                Button("Ouvrir les Réglages Système") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                        NSWorkspace.shared.open(url)
+            .alert("Reconnaissance vocale", isPresented: Binding(get: { dictationError != nil }, set: { if !$0 { dictationError = nil } }),
+                   presenting: dictationError) { error in
+                // Seul un refus d'accès se règle dans Confidentialité.
+                if case .notAuthorized = error {
+                    Button("Ouvrir les Réglages Système") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition") {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
+                    Button("Annuler", role: .cancel) {}
+                } else {
+                    Button("OK", role: .cancel) {}
                 }
-                Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("AlphaNote a besoin du microphone et de la reconnaissance vocale. Activez-les dans Réglages Système › Confidentialité.")
+            } message: { error in
+                Text(Self.dictationMessage(error))
             }
     }
 
@@ -132,7 +166,7 @@ struct NoteListView: View {
             VStack(spacing: 0) {
                 topBar
                 if voiceRecorder.isRecording {
-                    VoiceRecordingBanner(recorder: voiceRecorder, onStop: finishVoiceNote, onCancel: { voiceRecorder.cancel() })
+                    VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
                 }
                 editorArea
                 if let note = store.currentNote, !note.isVault {
@@ -180,6 +214,7 @@ struct NoteListView: View {
                 .onReceive(center.publisher(for: .alphaNoteSetMode)) { notification in view.setMode(notification.object as? NoteMode) }
                 .onReceive(center.publisher(for: .alphaNoteDidSync)) { _ in view.store.flushPendingSaves(); view.store.loadNotes() }
                 .onReceive(center.publisher(for: .alphaNoteWindowWillHide)) { _ in view.windowWillHide() }
+                .onReceive(center.publisher(for: .alphaNoteEscape)) { _ in view.handleEscape() }
         }
     }
 
@@ -194,8 +229,8 @@ struct NoteListView: View {
 
     fileprivate func archiveCurrent() {
         guard let note = store.currentNote else { return }
-        store.archiveNote(note)
-        store.showToast("Note archivée", symbol: "archivebox")
+        let stoppedTimer = store.archiveNote(note)
+        store.showToast(NoteStore.archivedToast(count: 1, stoppedTimers: stoppedTimer ? 1 : 0), symbol: "archivebox")
     }
 
     fileprivate func deleteCurrent() {
@@ -215,40 +250,86 @@ struct NoteListView: View {
             finishVoiceNote()
             return
         }
+        guard !voiceRecorder.isStarting else { return }
         guard let note = store.currentNote else { return }
         guard !note.isVault else {
             store.showToast("Pas de note vocale dans une note sécurisée : l'audio ne serait pas chiffré.", symbol: "lock.fill")
             return
         }
-        if speechRecognizer.isListening { speechRecognizer.stopListening() }
+        // Le minuteur remplace le texte à l'écran : la transcription n'y serait pas visible.
+        guard note.keyword != "timer" else {
+            store.showToast("Pas de note vocale dans un minuteur : le texte transcrit n'y serait pas visible.", symbol: "timer")
+            return
+        }
+        abandonDictation()
         voicePlayer.stop()
+        // Inscrite avant le départ : aucun nettoyage ne supprime la note,
+        // même vide, tant que l'enregistrement n'y est pas ajouté.
+        let session = store.beginVoiceNote(noteUUID: note.uuid) { [voiceRecorder, store] in
+            voiceRecorder.cancel()
+            store.showToast("Note supprimée : l'enregistrement en cours est abandonné.", symbol: "mic.slash")
+        }
+        voiceSession = session
         Task {
-            if await !voiceRecorder.start(noteUUID: note.uuid) {
+            if await voiceRecorder.start(noteUUID: note.uuid) {
+                // ⌘Q pendant l'enregistrement : il est terminé et ajouté avant
+                // de quitter. Posée seulement une fois parti : un départ raté
+                // (l'enregistrement précédent se termine encore) ne retire pas
+                // la garde de celui-là.
+                QuitDuringVoiceNote.arm(for: session) { await finishVoiceNoteBeforeQuit() }
+            } else {
+                store.endVoiceNote(session)
+                if voiceSession == session { voiceSession = nil }
                 store.showToast(voiceRecorder.error ?? "Enregistrement impossible.", symbol: "mic.slash")
             }
         }
     }
 
     /// L'enregistrement rejoint la note où il a commencé, même si une autre
-    /// note est affichée entre-temps.
-    private func finishVoiceNote() {
-        Task {
+    /// note est affichée entre-temps ; le toast dit ce qui a été gardé.
+    @discardableResult
+    private func finishVoiceNote(interrupted: Bool = false) -> Task<Void, Never>? {
+        if let voiceFinish { return voiceFinish }
+        guard voiceRecorder.isRecording else { return nil }
+        let session = voiceSession
+        voiceSession = nil
+        let task = Task {
+            defer {
+                store.endVoiceNote(session)
+                voiceFinish = nil
+                QuitDuringVoiceNote.disarm(session)
+            }
             guard let result = await voiceRecorder.stop() else {
                 store.showToast("Enregistrement trop court : rien n'a été gardé.", symbol: "mic.slash")
                 return
             }
-            store.addVoiceNote(result)
-            store.showToast(
-                result.transcript.isEmpty
-                    ? "Note vocale ajoutée, sans transcription (aucune parole reconnue)."
-                    : "Note vocale ajoutée et transcrite.",
-                symbol: "waveform"
-            )
+            let outcome = store.addVoiceNote(result)
+            let kept = outcome == .added || outcome == .revived || outcome == .revivedAudioLost
+            store.showToast(NoteStore.voiceNoteMessage(outcome, transcript: result.transcript,
+                                                       issue: voiceRecorder.transcriptionIssue, interrupted: interrupted),
+                            symbol: kept ? "waveform" : "mic.slash")
         }
+        voiceFinish = task
+        return task
+    }
+
+    /// ⌘Q pendant une note vocale : la termine, ou attend la fin déjà lancée.
+    private func finishVoiceNoteBeforeQuit() async {
+        await finishVoiceNote()?.value
+    }
+
+    /// « Annuler » dans la bannière : rien n'est gardé, c'est voulu.
+    private func cancelVoiceNote() {
+        voiceRecorder.cancel()
+        store.endVoiceNote(voiceSession)
+        QuitDuringVoiceNote.disarm(voiceSession)
+        voiceSession = nil
     }
 
     fileprivate func windowWillHide() {
         store.flushPendingSaves()
+        // Une lecture ne continue pas, fenêtre cachée, sans rien pour l'arrêter.
+        voicePlayer.stop()
         if autoCleanup { store.deleteEmptyNotes() }
         closeOverlays()
     }
@@ -272,8 +353,8 @@ struct NoteListView: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(Palette.accentColor)
                     }
-                    NoteTitleField(note: note, font: .system(size: 12, weight: .medium)) { title in
-                        store.renameNote(note, to: title)
+                    NoteTitleField(note: note, font: .system(size: 12, weight: .medium)) { edited, title in
+                        store.renameNote(edited, to: title)
                     }
                     .foregroundStyle(Palette.secondaryColor)
                     .frame(maxWidth: 260, alignment: .leading)
@@ -346,7 +427,14 @@ struct NoteListView: View {
         guard var fresh = Note.fetchByUUID(note.uuid), !fresh.isVault else { return }
         fresh.content = Reminders.withReminder(fresh.content, at: at, kinds: kinds)
         store.updateNote(fresh)
-        store.showToast("Rappel ajouté : \(Reminders.formatter().string(from: at))", symbol: "bell")
+        let stamp = Reminders.formatter().string(from: at)
+        store.showToast("Rappel ajouté : \(stamp)", symbol: "bell")
+        ReminderScheduler.shared.checkPermission { allowed in
+            guard allowed == false else { return }
+            store.showToast("Rappel ajouté (\(stamp)), mais les notifications d'AlphaNote sont refusées : "
+                            + "autorise-les dans Réglages Système › Notifications, sinon il ne s'affichera pas.",
+                            symbol: "bell.slash", duration: 12)
+        }
     }
 
     private func noteMenu(for note: Note) -> some View {
@@ -361,11 +449,15 @@ struct NoteListView: View {
             if !note.isVault { Button { themingNote = note } label: { Label("Thème…", systemImage: "tag") } }
             Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
             Button { copyNote(note) } label: { Label("Copier le contenu", systemImage: "doc.on.doc") }
+                .disabled(store.plaintext(of: note) == nil)
             if note.isVault, vault.isUnlocked {
                 Button { vault.lockNow() } label: { Label("Verrouiller le coffre", systemImage: "lock") }
             }
             Divider()
-            Button { store.archiveNote(note); store.showToast("Note archivée", symbol: "archivebox") } label: {
+            Button {
+                let stoppedTimer = store.archiveNote(note)
+                store.showToast(NoteStore.archivedToast(count: 1, stoppedTimers: stoppedTimer ? 1 : 0), symbol: "archivebox")
+            } label: {
                 Label("Archiver", systemImage: "archivebox")
             }
             Button(role: .destructive) { requestDelete(note) } label: { Label("Supprimer", systemImage: "trash") }
@@ -385,17 +477,19 @@ struct NoteListView: View {
     private var editorArea: some View {
         if let note = store.currentNote {
             ZStack {
-                if note.keyword == "timer" {
+                switch Self.editorKind(for: note, vaultUnlocked: vault.isUnlocked, unopenable: store.isUnopenable(note)) {
+                case .timer:
                     timerView(for: note)
                         .id(note.uuid)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if note.isVault, !vault.isUnlocked {
+                case .vaultLock:
                     // Note sécurisée, coffre fermé (ou pas encore de mot de
-                    // passe : la note attend en mémoire d'être chiffrée).
+                    // passe : la note attend en mémoire d'être chiffrée), ou
+                    // chiffrée avec un autre mot de passe maître.
                     VaultLockView(title: note.effectiveTitle)
                         .environmentObject(store)
                         .id(note.uuid)
-                } else {
+                case .editor:
                     NoteEditorView(
                         text: contentBinding(for: note),
                         mode: NoteMode(rawValue: note.keyword) ?? .plain,
@@ -418,10 +512,21 @@ struct NoteListView: View {
         }
     }
 
+    enum EditorKind: Equatable { case timer, vaultLock, editor }
+
+    /// Ce qui occupe la zone d'édition. Le coffre d'abord : une note
+    /// sécurisée dont la première ligne est « timer » reste fermée tant que le
+    /// coffre l'est (même ordre qu'iOS et Android).
+    static func editorKind(for note: Note, vaultUnlocked: Bool, unopenable: Bool) -> EditorKind {
+        if note.isVault, !vaultUnlocked || unopenable { return .vaultLock }
+        if note.keyword == "timer" { return .timer }
+        return .editor
+    }
+
     private func timerView(for note: Note) -> TimerNoteView {
         let parameters = store.timerParameters(for: note)
         let session = TimerRegistry.shared.session(for: note.uuid, defaultMode: parameters.mode, defaultSeconds: parameters.seconds)
-        return TimerNoteView(session: session) { mode, seconds in
+        return TimerNoteView(session: session, noteSetting: parameters) { mode, seconds in
             store.updateTimerLine(noteID: note.id, mode: mode, seconds: seconds)
         }
     }
@@ -429,18 +534,20 @@ struct NoteListView: View {
     private func contentBinding(for note: Note) -> Binding<String> {
         Binding(
             get: {
-                // Les lignes de notes vocales ne s'affichent pas dans le texte
-                // (barre de lecture sous l'éditeur).
+                // Les lignes de pièces jointes ne s'affichent pas dans le texte,
+                // comme sur iPhone et Android : notes vocales en barre de lecture
+                // sous l'éditeur ; images (ajoutées sur un téléphone) gardées telles
+                // quelles, ni modifiables ni cochables par erreur ici.
                 guard let id = note.id, let current = store.notes.first(where: { $0.id == id }) else {
-                    return NoteAttachments.textHidingAudio(store.plaintext(of: note) ?? "")
+                    return NoteAttachments.visibleText(store.plaintext(of: note) ?? "")
                 }
                 // Note sécurisée : déchiffrée pour l'affichage seulement.
-                return NoteAttachments.textHidingAudio(store.plaintext(of: current) ?? "")
+                return NoteAttachments.visibleText(store.plaintext(of: current) ?? "")
             },
             set: { typed in
                 guard let id = note.id, var current = store.notes.first(where: { $0.id == id }),
                       let stored = store.plaintext(of: current) else { return }
-                let newValue = NoteAttachments.withAudio(typed, content: stored)
+                let newValue = NoteAttachments.withImages(typed, content: stored)
                 guard stored != newValue else { return }
                 current.content = newValue
                 store.edit(current)
@@ -461,7 +568,6 @@ struct NoteListView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($isCommandFocused)
-                .disabled(isRouting)
                 .onSubmit(submitCommand)
                 .onExitCommand { closeCommandField() }
 
@@ -482,7 +588,10 @@ struct NoteListView: View {
                     if speechRecognizer.isListening {
                         speechRecognizer.stopListening()
                     } else {
-                        do { try await speechRecognizer.startListening() } catch { showMicPermissionAlert = true }
+                        dictationCancelled = false
+                        // startListening() ne lève pas : les échecs arrivent par `error`.
+                        try? await speechRecognizer.startListening()
+                        if let error = speechRecognizer.error { dictationError = error }
                     }
                 }
             } label: {
@@ -500,6 +609,7 @@ struct NoteListView: View {
                     .foregroundStyle(Palette.secondaryColor.opacity(0.7))
             }
             .buttonStyle(.plain)
+            .help(isRouting ? "Annuler la demande (Échap)" : "Fermer (Échap)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -515,16 +625,53 @@ struct NoteListView: View {
         .onAppear { DispatchQueue.main.async { isCommandFocused = true } }
     }
 
+    /// Une demande appliquée ferme le champ ; sinon la demande y reste, pour
+    /// la corriger, et le message dit pourquoi rien n'a été écrit.
     private func submitCommand() {
         guard !isRouting else { return }
         let question = commandDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { closeCommandField(); return }
-        Task {
-            isRouting = true
-            await store.routeQuestion(question)
+        isRouting = true
+        routeTask = Task {
+            let result = await store.routeQuestion(question)
+            guard !Task.isCancelled, result != .cancelled else { return }
             isRouting = false
-            commandDraft = ""
-            closeCommandField()
+            routeTask = nil
+            if result == .applied {
+                commandDraft = ""
+                closeCommandField()
+            }
+        }
+    }
+
+    /// Échap ou ✕ pendant l'attente : la demande n'écrira rien.
+    private func cancelRouting() {
+        guard isRouting else { return }
+        routeTask?.cancel()
+        routeTask = nil
+        store.cancelRouting()
+        isRouting = false
+    }
+
+    /// Dictée abandonnée : ni affichée ni envoyée, même si la reconnaissance
+    /// rend son texte après coup.
+    private func abandonDictation() {
+        guard speechRecognizer.isListening else { return }
+        dictationCancelled = true
+        commandDraft = ""
+        speechRecognizer.cancelListening()
+    }
+
+    static func dictationMessage(_ error: SpeechRecognizerError) -> String {
+        switch error {
+        case .notAuthorized:
+            return "AlphaNote a besoin du microphone et de la reconnaissance vocale. Active-les dans Réglages Système › Confidentialité et sécurité."
+        case .audioEngineFailedToStart:
+            return "Impossible d'accéder au microphone : aucun micro n'est disponible ou il est déjà utilisé. Vérifie l'entrée dans Réglages Système › Son."
+        case .notAvailable:
+            return "La reconnaissance vocale n'est pas disponible pour le moment (langue non prise en charge ou service indisponible)."
+        default:
+            return error.errorDescription ?? "La dictée a échoué."
         }
     }
 
@@ -533,7 +680,8 @@ struct NoteListView: View {
     }
 
     private func closeCommandField() {
-        if speechRecognizer.isListening { speechRecognizer.stopListening() }
+        abandonDictation()
+        cancelRouting()
         isCommandVisible = false
         refocusEditor()
     }
@@ -571,7 +719,7 @@ struct NoteListView: View {
                     }
                     .pickerStyle(.inline)
                     Divider()
-                    Button { confirmJEV = true } label: { Label("Ranger avec JEV…", systemImage: "sparkles") }
+                    Button { askToClassifyWithJEV() } label: { Label("Ranger avec JEV…", systemImage: "sparkles") }
                         .disabled(store.classification != nil)
                 } label: {
                     Image(systemName: grouping == .recent ? "line.3.horizontal.decrease" : grouping.symbol)
@@ -619,7 +767,12 @@ struct NoteListView: View {
                             if !pinned.isEmpty { sectionHeader("Notes", systemImage: nil) }
                             ForEach(others, id: \.id) { note in noteRow(note, archived: false) }
                         }
-                        if filteredNotes.isEmpty {
+                        let nearby = nearbyNotes
+                        if !nearby.isEmpty {
+                            sectionHeader("Notes proches", systemImage: "text.magnifyingglass")
+                            ForEach(nearby, id: \.id) { note in noteRow(note, archived: false) }
+                        }
+                        if filteredNotes.isEmpty && nearby.isEmpty {
                             Text(searchQuery.isEmpty ? "Aucune note" : "Aucun résultat")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Palette.secondaryColor)
@@ -737,7 +890,7 @@ struct NoteListView: View {
     private var orderedSidebarNotes: [Note] {
         let pinned = filteredNotes.filter(\.isPinned)
         let others = filteredNotes.filter { !$0.isPinned }
-        guard isGrouped else { return pinned + others }
+        guard isGrouped else { return pinned + others + nearbyNotes }
         return pinned + groupedSections(of: others)
             .filter { !collapsedThemes.contains(collapseKey($0.title)) }
             .flatMap(\.notes)
@@ -774,8 +927,8 @@ struct NoteListView: View {
             if grouping == .triage, title != NoteOrganizer.keepTitle {
                 Menu {
                     Button("Archiver ces \(notes.count) notes") {
-                        store.archiveNotes(notes)
-                        store.showToast("\(notes.count) note(s) archivée(s)", symbol: "archivebox")
+                        let stoppedTimers = store.archiveNotes(notes)
+                        store.showToast(NoteStore.archivedToast(count: notes.count, stoppedTimers: stoppedTimers), symbol: "archivebox")
                     }
                     Button("Supprimer ces \(notes.count) notes…", role: .destructive) { bulkDelete = notes }
                 } label: {
@@ -864,7 +1017,12 @@ struct NoteListView: View {
             if archived {
                 Button("Désarchiver") { store.unarchiveNote(note) }
             } else {
-                Button("Archiver") { store.archiveNote(note) }
+                Button("Archiver") {
+                    // Sans toast d'habitude ; un minuteur arrêté avec la note est dit.
+                    if store.archiveNote(note) {
+                        store.showToast(NoteStore.archivedToast(count: 1, stoppedTimers: 1), symbol: "archivebox")
+                    }
+                }
             }
             Divider()
             Button("Supprimer", role: .destructive) { requestDelete(note) }
@@ -879,10 +1037,26 @@ struct NoteListView: View {
         let textMatches = store.notes.filter {
             ($0.isVault ? $0.effectiveTitle : $0.content).lowercased().contains(lower) || $0.title.lowercased().contains(lower)
         }
-        let semanticIDs = Set(store.semanticSearchResults.map(\.note.uuid))
-        let textIDs = Set(textMatches.map(\.uuid))
-        let semanticOnly = store.notes.filter { semanticIDs.contains($0.uuid) && !textIDs.contains($0.uuid) }
-        return textMatches + semanticOnly
+        return textMatches
+    }
+
+    /// Notes qui partagent un mot avec la recherche (accents et pluriel
+    /// ignorés) sans contenir le texte tapé : à part, sous « Notes proches ».
+    private var nearbyNotes: [Note] {
+        guard !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let textIDs = Set(filteredNotes.map(\.uuid))
+        let live = Dictionary(store.notes.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
+        return store.semanticSearchResults.compactMap { live[$0.note.uuid] }.filter { !textIDs.contains($0.uuid) && !$0.isVault }
+    }
+
+    /// Rien à envoyer sans IA ni adresse : on le dit tout de suite, au lieu de
+    /// demander une confirmation pour refuser ensuite.
+    private func askToClassifyWithJEV() {
+        guard store.canClassifyWithJEV else {
+            store.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.", symbol: "exclamationmark.triangle")
+            return
+        }
+        jevPrompt = JEVPrompt(count: store.jevCandidateCount, server: store.jevServerName ?? "ton serveur JEV")
     }
 
     fileprivate func toggleSidebar() {
@@ -901,11 +1075,12 @@ struct NoteListView: View {
     /// Le volet est un état persistant, pas une superposition : seuls le champ
     /// ⌘K et la dictée se ferment ici.
     fileprivate func closeOverlays() {
-        if speechRecognizer.isListening { speechRecognizer.stopListening() }
+        abandonDictation()
+        cancelRouting()
         isCommandVisible = false
     }
 
-    private func handleEscape() {
+    fileprivate func handleEscape() {
         if isCommandVisible {
             closeCommandField()
         } else {
@@ -941,19 +1116,22 @@ struct NoteListView: View {
                     Image(systemName: toast.symbol)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Palette.accentColor)
+                    // Message entier : un diagnostic coupé ne se relit nulle part.
                     Text(toast.text)
                         .font(.system(size: 12))
                         .foregroundStyle(Palette.textColor)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 520, alignment: .leading)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .background(
-                    Capsule(style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(Palette.fieldColor)
                         .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
                 )
-                .overlay(Capsule(style: .continuous).stroke(Palette.lineColor, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Palette.lineColor, lineWidth: 1))
+                .padding(.horizontal, 16)
                 .padding(.bottom, 16)
                 .onTapGesture { store.toast = nil }
             }
@@ -982,8 +1160,10 @@ struct NoteListView: View {
         renamingNote = note
     }
 
+    /// Une note vide (ni texte, ni titre, ni épingle, ni note vocale en cours)
+    /// part sans confirmation ; les autres la demandent.
     fileprivate func requestDelete(_ note: Note) {
-        if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if store.isDisposable(note) {
             store.deleteNote(note)
         } else {
             confirmDelete = note
@@ -991,11 +1171,13 @@ struct NoteListView: View {
     }
 
     private func copyNote(_ note: Note) {
-        NSPasteboard.general.clearContents()
+        // Note sécurisée fermée : rien n'est copié, et le presse-papiers garde
+        // ce qu'il contenait.
         guard let text = store.plaintext(of: note) else {
             store.showToast("Ouvre le coffre pour copier cette note.", symbol: "lock.fill")
             return
         }
+        NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         store.showToast("Contenu copié", symbol: "doc.on.doc")
     }
@@ -1052,10 +1234,7 @@ private struct TrackpadSwipeMonitorView: NSViewRepresentable {
         var onSwipeRight: () -> Void
         private weak var view: NSView?
         private var monitor: Any?
-        private var accumulated: CGFloat = 0
-        private var didTrigger = false
-        private let threshold: CGFloat = 110
-        private let dominance: CGFloat = 1.4
+        private var tracker = SwipeGestureTracker()
 
         init(onSwipeLeft: @escaping () -> Void, onSwipeRight: @escaping () -> Void) {
             self.onSwipeLeft = onSwipeLeft
@@ -1075,33 +1254,50 @@ private struct TrackpadSwipeMonitorView: NSViewRepresentable {
 
         func detach() {
             if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
-            reset()
+            tracker = SwipeGestureTracker()
         }
 
         private func handle(_ event: NSEvent) {
             guard let hostWindow = view?.window, event.window === hostWindow else { return }
-            if event.phase == .began { reset() }
-
-            let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
-            let ended = event.phase == .ended || event.phase == .cancelled
-                || event.momentumPhase == .ended || event.momentumPhase == .cancelled
-
-            guard abs(dx) > 0.5, abs(dx) > abs(dy) * dominance else {
-                if ended { reset() }
-                return
+            switch tracker.handle(phase: event.phase, momentumPhase: event.momentumPhase,
+                                  precise: event.hasPreciseScrollingDeltas,
+                                  dx: event.scrollingDeltaX, dy: event.scrollingDeltaY) {
+            case .right?: onSwipeRight()
+            case .left?: onSwipeLeft()
+            case nil: break
             }
-            accumulated += dx
-            if !didTrigger, abs(accumulated) >= threshold {
-                didTrigger = true
-                accumulated > 0 ? onSwipeRight() : onSwipeLeft()
-            }
-            if ended { reset() }
         }
+    }
+}
 
-        private func reset() {
-            accumulated = 0
-            didTrigger = false
-        }
+/// Swipe horizontal à deux doigts : une note par geste.
+struct SwipeGestureTracker {
+    enum Direction: Equatable { case left, right }
+
+    static let threshold: CGFloat = 110
+    static let dominance: CGFloat = 1.4
+    private var accumulated: CGFloat = 0
+    private var didTrigger = false
+
+    /// Un événement de défilement de la fenêtre ; rend le swipe reconnu.
+    /// Seuls comptent les doigts posés sur le trackpad (ou la Magic Mouse) :
+    /// l'inertie qui suit le geste et les molettes de souris (sans phase, sans
+    /// fin) ne changent jamais de note. Un geste ne change qu'une note : le
+    /// compte repart au geste suivant, pas à la fin de celui-ci.
+    mutating func handle(phase: NSEvent.Phase, momentumPhase: NSEvent.Phase, precise: Bool,
+                         dx: CGFloat, dy: CGFloat) -> Direction? {
+        guard precise, momentumPhase.isEmpty, !phase.isEmpty else { return nil }
+        if phase.contains(.began) || phase.contains(.mayBegin) { reset() }
+        guard abs(dx) > 0.5, abs(dx) > abs(dy) * Self.dominance else { return nil }
+        accumulated += dx
+        guard !didTrigger, abs(accumulated) >= Self.threshold else { return nil }
+        didTrigger = true
+        return accumulated > 0 ? .right : .left
+    }
+
+    private mutating func reset() {
+        accumulated = 0
+        didTrigger = false
     }
 }
 
@@ -1121,4 +1317,10 @@ extension Notification.Name {
     static let alphaNoteOpenHelpCenter = Notification.Name("alphaNoteOpenHelpCenter")
     static let alphaNoteCheckForUpdates = Notification.Name("alphaNoteCheckForUpdates")
     static let alphaNoteOpenSettings = Notification.Name("alphaNoteOpenSettings")
+}
+
+/// Ce que « Ranger avec JEV ? » annonce : calculé au clic, pas à chaque rendu.
+private struct JEVPrompt {
+    let count: Int
+    let server: String
 }

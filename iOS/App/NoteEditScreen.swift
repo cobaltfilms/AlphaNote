@@ -9,6 +9,7 @@ struct NoteEditScreen: View {
     @EnvironmentObject private var store: NoteStore
     @ObservedObject private var vault = VaultKeyring.shared
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @AppStorage(AppSettings.fontSizeKey) private var fontSize = 17.0
     @AppStorage(AppSettings.listCheckTriggerKey) private var checkTrigger = "/x"
     @AppStorage(AppSettings.confirmDeleteKey) private var confirmDelete = true
@@ -24,6 +25,12 @@ struct NoteEditScreen: View {
     @State private var theming: Note?
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
     @StateObject private var voicePlayer = VoiceNotePlayer()
+    /// Note vocale en cours, dans le registre du NoteStore (`beginVoiceNote`).
+    @State private var voiceSession: UUID?
+    /// Fin de note vocale en cours (arrêt, transcription, ajout).
+    @State private var voiceFinish: Task<Void, Never>?
+    /// Augmente au départ d'une note vocale : la barre abandonne sa dictée.
+    @State private var abandonDictation = 0
 
     var body: some View {
         Group {
@@ -64,6 +71,10 @@ struct NoteEditScreen: View {
                 if let note = deleting { delete(note) }
                 deleting = nil
             }
+        } message: {
+            if let note = deleting, store.isRecordingVoiceNote(in: note.uuid) {
+                Text("La note vocale en cours d'enregistrement sera abandonnée.")
+            }
         }
         .sheet(item: $sharing) { content in
             ActivityView(items: content.items).presentationDetents([.medium, .large])
@@ -84,19 +95,29 @@ struct NoteEditScreen: View {
             )
             .presentationDetents([.medium, .large])
         }
+        // Supprimée ou archivée sur un autre appareil (synchro) : retour à la
+        // liste, qui le dit, plutôt qu'une autre note sous le curseur.
+        .onChange(of: store.openNoteRemovedElsewhere) { _, _ in dismiss() }
+        // La barre de lecture suit la note affichée : une autre note, plus de lecture.
+        .onChange(of: store.currentNote?.uuid) { _, _ in voicePlayer.stop() }
+        // Micro arrêté seul (appel, micro débranché) : on garde ce qui a été capté.
+        .onAppear { voiceRecorder.onInterrupted = { finishVoiceNote(interrupted: true) } }
         .onDisappear {
             store.flushPendingSaves()
             voicePlayer.stop()
             // Quitter l'écran termine la note vocale : elle n'est pas perdue.
             if voiceRecorder.isRecording { finishVoiceNote() }
+            // L'écran parti, plus rien à prévenir (et pas de cycle enregistreur → écran).
+            voiceRecorder.onInterrupted = nil
         }
     }
 
     @ViewBuilder
     private func content(for note: Note) -> some View {
         let mode = NoteMode(rawValue: note.keyword) ?? .plain
-        if note.isVault, !vault.isUnlocked {
-            // Coffre fermé (ou pas encore de mot de passe maître).
+        if note.isVault, !vault.isUnlocked || store.isUnopenable(note) {
+            // Coffre fermé (ou pas encore de mot de passe maître), ou note
+            // chiffrée avec un autre mot de passe maître (lecture seule).
             VaultLockView(title: note.effectiveTitle)
         } else {
             editor(for: note, mode: mode)
@@ -106,21 +127,48 @@ struct NoteEditScreen: View {
     @ViewBuilder
     private func editor(for note: Note, mode: NoteMode) -> some View {
         VStack(spacing: 0) {
-            NoteTitleField(note: note, font: .title3.weight(.semibold)) { title in
-                store.renameNote(note, to: title)
+            NoteTitleField(note: note, font: .title3.weight(.semibold)) { edited, title in
+                store.renameNote(edited, to: title)
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 4)
             if voiceRecorder.isRecording {
-                VoiceRecordingBanner(recorder: voiceRecorder, onStop: finishVoiceNote, onCancel: { voiceRecorder.cancel() })
+                VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
             }
-            if mode == .timer {
-                timerView(for: note)
-                    .padding(.vertical, 12)
-                Divider()
+            // iPhone en paysage (hauteur compacte) : le minuteur à gauche, la note à
+            // droite, chacun sur toute la hauteur ; sinon l'un sous l'autre. Le même
+            // conteneur dans les deux cas : tourner l'appareil garde l'éditeur (son
+            // historique, le clavier).
+            let sideBySide = mode == .timer && verticalSizeClass == .compact
+            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                if mode == .timer {
+                    // Le minuteur (cadran de 220 pt, préréglages, boutons) fait plus de
+                    // 500 pt. Là où il tient (iPad, iPhone en portrait) il prend sa
+                    // hauteur naturelle et l'éditeur garde le reste ; sinon (paysage,
+                    // petit écran) il défile, au lieu de pousser ses boutons sous
+                    // l'éditeur. La hauteur naturelle (fixedSize) est nécessaire : la vue
+                    // du minuteur est souple (maxHeight infini) et, prioritaire, elle
+                    // prendrait tout. La priorité fait juger « ça tient » sur l'espace
+                    // restant, pas sur la moitié. L'éditeur garde un minimum (plus bas).
+                    ViewThatFits(in: .vertical) {
+                        timerView(for: note)
+                            .padding(.vertical, 12)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ScrollView { timerView(for: note).padding(.vertical, 12) }
+                    }
+                    .frame(maxWidth: sideBySide ? 400 : .infinity)
+                    .layoutPriority(1)
+                    Divider()
+                }
+                NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused)
+                    // Sous un minuteur qui défile, le texte de la note reste visible (3 lignes).
+                    .frame(minHeight: mode == .timer && !sideBySide ? 72 : nil)
+                    // Un éditeur (et son historique d'annulation) par note : annuler ne
+                    // peut pas écrire la frappe d'une autre note dans celle-ci.
+                    .id(note.uuid)
             }
-            NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused)
             let images = note.isVault ? [] : NoteAttachments.imageNames(in: note.content)
             if !images.isEmpty {
                 ImageStrip(noteUUID: note.uuid, names: images) { name in
@@ -136,7 +184,7 @@ struct NoteEditScreen: View {
             }
             // Une note sécurisée ne passe jamais par l'IA : pas de barre.
             if !note.isVault {
-                CommandBar()
+                CommandBar(abandonDictation: abandonDictation)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Palette.windowColor)
@@ -147,7 +195,9 @@ struct NoteEditScreen: View {
     private func timerView(for note: Note) -> some View {
         let parameters = store.timerParameters(for: note)
         let session = TimerRegistry.shared.session(for: note.uuid, defaultMode: parameters.mode, defaultSeconds: parameters.seconds)
-        return TimerNoteView(session: session) { mode, seconds in
+        // Espacements resserrés : le minuteur tient en portrait sur iPhone, et en
+        // paysage sur iPad, avec quelques lignes de la note.
+        return TimerNoteView(session: session, noteSetting: parameters, compact: true) { mode, seconds in
             store.updateTimerLine(noteID: note.id, mode: mode, seconds: seconds)
         }
         .id(note.uuid)
@@ -257,12 +307,17 @@ struct NoteEditScreen: View {
         }
         Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
         Button {
-            store.archiveNote(note)
+            // Sans toast d'habitude ; un minuteur arrêté avec la note est dit
+            // (le toast s'affiche sur la liste, une fois l'éditeur fermé).
+            if store.archiveNote(note) {
+                store.showToast(NoteStore.archivedToast(count: 1, stoppedTimers: 1), symbol: "archivebox")
+            }
             dismiss()
         } label: { Label("Archiver", systemImage: "archivebox") }
         Divider()
         Button(role: .destructive) {
-            if confirmDelete, !note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Vide (ni texte, ni titre, ni épingle, ni note vocale en cours) : sans confirmation.
+            if confirmDelete, !store.isDisposable(note) {
                 deleting = note
             } else {
                 delete(note)
@@ -285,32 +340,63 @@ struct NoteEditScreen: View {
             finishVoiceNote()
             return
         }
-        guard let note = store.currentNote, !note.isVault else { return }
+        guard !voiceRecorder.isStarting else { return }
+        guard let note = store.currentNote, !note.isVault, note.keyword != "timer" else { return }
         voicePlayer.stop()
+        // Dictée en cours dans la barre : abandonnée, rien n'est envoyé.
+        abandonDictation += 1
         editorFocused = false
         hideKeyboard()
+        // Inscrite avant le départ : aucun nettoyage ne supprime la note,
+        // même vide, tant que l'enregistrement n'y est pas ajouté.
+        let recorder = voiceRecorder
+        let store = self.store
+        let session = store.beginVoiceNote(noteUUID: note.uuid) {
+            recorder.cancel()
+            store.showToast("Note supprimée : l'enregistrement en cours est abandonné.", symbol: "mic.slash")
+        }
+        voiceSession = session
         Task {
-            if await !voiceRecorder.start(noteUUID: note.uuid) {
-                store.showToast(voiceRecorder.error ?? "Enregistrement impossible.", symbol: "mic.slash")
+            if await !recorder.start(noteUUID: note.uuid) {
+                store.endVoiceNote(session)
+                if voiceSession == session { voiceSession = nil }
+                store.showToast(recorder.error ?? "Enregistrement impossible.", symbol: "mic.slash")
             }
         }
     }
 
-    private func finishVoiceNote() {
+    /// L'enregistrement rejoint la note où il a commencé (l'écran a pu se
+    /// fermer entre-temps) ; le toast dit ce qui a été gardé.
+    private func finishVoiceNote(interrupted: Bool = false) {
+        // Une seule fin par enregistrement (Terminer, puis fermeture de l'écran) :
+        // la seconde disait « trop court » d'un enregistrement bel et bien gardé.
+        guard voiceFinish == nil, voiceRecorder.isRecording else { return }
         let recorder = voiceRecorder
-        Task {
+        let store = self.store
+        let session = voiceSession
+        voiceSession = nil
+        voiceFinish = Task {
+            defer {
+                store.endVoiceNote(session)
+                voiceFinish = nil
+            }
             guard let result = await recorder.stop() else {
                 store.showToast("Enregistrement trop court : rien n'a été gardé.", symbol: "mic.slash")
                 return
             }
-            store.addVoiceNote(result)
-            store.showToast(
-                result.transcript.isEmpty
-                    ? "Note vocale ajoutée, sans transcription (aucune parole reconnue)."
-                    : "Note vocale ajoutée et transcrite.",
-                symbol: "waveform"
-            )
+            let outcome = store.addVoiceNote(result)
+            let kept = outcome == .added || outcome == .revived || outcome == .revivedAudioLost
+            store.showToast(NoteStore.voiceNoteMessage(outcome, transcript: result.transcript,
+                                                       issue: recorder.transcriptionIssue, interrupted: interrupted),
+                            symbol: kept ? "waveform" : "mic.slash")
         }
+    }
+
+    /// « Annuler » dans la bannière : rien n'est gardé, c'est voulu.
+    private func cancelVoiceNote() {
+        voiceRecorder.cancel()
+        store.endVoiceNote(voiceSession)
+        voiceSession = nil
     }
 
     // MARK: - Images
@@ -331,10 +417,7 @@ struct NoteEditScreen: View {
 
     private func removeImage(_ ref: AttachmentRef) {
         guard var note = store.currentNote, note.uuid == ref.noteUUID else { return }
-        note.content = note.content
-            .components(separatedBy: "\n")
-            .filter { !($0.contains("(att:\(ref.name))") && NoteAttachments.isImageLine($0)) }
-            .joined(separator: "\n")
+        note.content = NoteAttachments.removingReference(ref.name, from: note.content)
         store.updateNote(note)
         NoteAttachments.remove(noteUUID: ref.noteUUID, name: ref.name)
     }

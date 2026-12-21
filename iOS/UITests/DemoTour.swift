@@ -11,10 +11,16 @@ final class DemoTour: XCTestCase {
         }
         continueAfterFailure = true
         app = XCUIApplication()
+        // Serveur JEV de la démo : TEST_RUNNER_ALPHANOTE_TEST_JEV_URL=http://hôte:8096
+        // (sans lui, la barre de commande retombe sur le modèle embarqué).
+        let jevURL = ProcessInfo.processInfo.environment["ALPHANOTE_TEST_JEV_URL"] ?? ""
+        // Le dossier doit exister : un dossier choisi absent n'est jamais recréé.
+        let dbDir = NSTemporaryDirectory() + "alphanote-demo-" + UUID().uuidString
+        try? FileManager.default.createDirectory(atPath: dbDir, withIntermediateDirectories: true)
         app.launchArguments = [
-            "-databaseLocation", NSTemporaryDirectory() + "alphanote-demo-" + UUID().uuidString,
+            "-databaseLocation", dbDir,
             "-syncEnabled", "0",
-            "-aiEnabled", "1", "-jevURL", "http://100.95.198.127:8096", "-aiFormulaDraftEnabled", "1"
+            "-aiEnabled", "1", "-jevURL", jevURL, "-aiFormulaDraftEnabled", "1"
         ]
         // Pas de -theme / -colorTheme ici : un argument de lancement masquerait
         // le choix fait dans les Réglages. scripts/ios.sh remet l'apparence à zéro.

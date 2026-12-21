@@ -53,28 +53,63 @@ struct HelpCenterView: View {
     }
 }
 
-private struct HelpMarkdownView: View {
+struct HelpMarkdownView: View {
     let markdown: String
 
-    private enum RowKind {
+    enum RowKind: Equatable {
         case h1
         case h2
+        case h3
         case bullet
         case numbered(String)
         case body
+        case code
         case empty
+
+        /// Une ligne ordinaire qui suit peut la continuer.
+        var continues: Bool {
+            switch self {
+            case .bullet, .numbered, .body: return true
+            case .h1, .h2, .h3, .code, .empty: return false
+            }
+        }
     }
 
-    private struct Row: Identifiable {
+    struct Row: Identifiable {
         let id = UUID()
         let kind: RowKind
         let text: String
     }
 
-    private var rows: [Row] {
-        markdown
-            .components(separatedBy: .newlines)
-            .map(parseRow)
+    private var rows: [Row] { Self.rows(from: markdown) }
+
+    /// Une ligne par rangée, sauf les lignes qui continuent la précédente
+    /// (le guide est coupé à 80 colonnes) : elles rejoignent son paragraphe,
+    /// puce ou numéro. Un titre n'a qu'une ligne ; deux espaces en fin de
+    /// ligne forcent le retour à la ligne, comme en Markdown.
+    static func rows(from markdown: String) -> [Row] {
+        var rows: [Row] = []
+        var previousEndsWithBreak = false
+        var inCodeBlock = false
+        for rawLine in markdown.components(separatedBy: .newlines) {
+            // Bloc ``` : chaque ligne telle quelle, en police fixe.
+            if rawLine.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                inCodeBlock.toggle()
+                continue
+            }
+            if inCodeBlock {
+                rows.append(Row(kind: .code, text: rawLine))
+                continue
+            }
+            let row = parseRow(rawLine)
+            defer { previousEndsWithBreak = rawLine.hasSuffix("  ") }
+            if row.kind == .body, !previousEndsWithBreak, let last = rows.last, last.kind.continues {
+                rows[rows.count - 1] = Row(kind: last.kind, text: last.text + " " + row.text)
+            } else {
+                rows.append(row)
+            }
+        }
+        return rows
     }
 
     var body: some View {
@@ -100,6 +135,11 @@ private struct HelpMarkdownView: View {
                 .font(.system(size: 21, weight: .semibold))
                 .padding(.top, 8)
                 .padding(.bottom, 3)
+        case .h3:
+            formattedText(row.text)
+                .font(.system(size: 17, weight: .semibold))
+                .padding(.top, 6)
+                .padding(.bottom, 2)
         case .bullet:
             HStack(alignment: .top, spacing: 8) {
                 Text("•")
@@ -120,13 +160,16 @@ private struct HelpMarkdownView: View {
             formattedText(row.text)
                 .font(.system(size: 15))
                 .lineSpacing(3)
+        case .code:
+            Text(row.text)
+                .font(.system(size: 14, design: .monospaced))
         case .empty:
             Color.clear
                 .frame(height: 6)
         }
     }
 
-    private func parseRow(_ rawLine: String) -> Row {
+    private static func parseRow(_ rawLine: String) -> Row {
         let line = rawLine.trimmingCharacters(in: .whitespaces)
         if line.isEmpty {
             return Row(kind: .empty, text: "")
@@ -140,6 +183,10 @@ private struct HelpMarkdownView: View {
             return Row(kind: .h2, text: String(line.dropFirst(3)))
         }
 
+        if line.hasPrefix("### ") {
+            return Row(kind: .h3, text: String(line.dropFirst(4)))
+        }
+
         if line.hasPrefix("- ") {
             return Row(kind: .bullet, text: String(line.dropFirst(2)))
         }
@@ -151,7 +198,7 @@ private struct HelpMarkdownView: View {
         return Row(kind: .body, text: line)
     }
 
-    private func parseNumberedLine(_ line: String) -> Row? {
+    private static func parseNumberedLine(_ line: String) -> Row? {
         let pattern = #"^(\d+\.)\s+(.+)$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(
@@ -174,7 +221,7 @@ private struct HelpMarkdownView: View {
     }
 }
 
-private enum HelpSection: String, CaseIterable, Identifiable {
+enum HelpSection: String, CaseIterable, Identifiable {
     case quickStart
     case shortcuts
     case noteModes
@@ -257,12 +304,13 @@ private enum HelpSection: String, CaseIterable, Identifiable {
             - `⌥⌘L` : afficher / masquer le volet des notes
             - `⇧⌘F` : rechercher dans les notes
             - `⌘K` : demande en langage naturel
-            - `⌥⌘1` … `⌥⌘5` : mode Texte, Math, Liste, Code, Minuteur
+            - `⌥⌘R` : note vocale (enregistrer, puis terminer)
+            - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre
             - `⇧⌘L` (réglable) : convertir la note en liste
             - `⌥⌘P` : épingler / désépingler
             - `⌥⌘E` : archiver
             - `⌥⌘⌫` : supprimer
-            - `⌘F` : rechercher dans la note
+            - `⌘F` : rechercher dans la note (`⌘G` / `⇧⌘G` : suivant / précédent, `⌥⌘F` : remplacer)
             - `⌘,` : réglages · `⇧⌘H` : cette aide
             """
         case .noteModes:
@@ -288,7 +336,7 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             ## `list`
 
-            - Chaque ligne est un élément ; cliquez la case en marge pour cocher.
+            - Chaque ligne est un élément ; cliquez la case en marge pour cocher. Un rappel, la ligne de thème et une image n'ont pas de case.
             - `# Titre` pour une section, `// texte` pour un commentaire.
             - Entrée après une ligne commençant par `- ` continue la puce.
             - Une ligne cochée porte le déclencheur (par défaut `/x`), réglable dans Apparence.
@@ -312,7 +360,7 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             1. Ouvrez **Réglages › Synchronisation**.
             2. Activez « Synchroniser via Nextcloud ».
-            3. Saisissez l'URL du serveur, l'utilisateur et un mot de passe d'application.
+            3. Saisissez l'URL du serveur (en `https://` : `http://` est refusé), l'utilisateur et un mot de passe d'application.
             4. « Tester la connexion ».
 
             ## Fonctionnement
@@ -325,8 +373,14 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             ## Sécurité
 
-            - Le mot de passe est dans le trousseau macOS, jamais dans la base.
+            - Le mot de passe est dans le trousseau macOS, jamais dans la base. Il y est gardé dès que la synchro est activée, que le champ est validé ou que la page est quittée.
             - Les versions publiées après la 0.6.2 sont signées Developer ID et notarisées ; un build local reste ad hoc, change d'identité à chaque build, et macOS redemande alors l'accès au trousseau.
+
+            # Synchronisation Wi-Fi
+
+            - **Réglages › Synchronisation › Réseau local** : activez, puis « Appairer un téléphone » et recopiez le code sur le téléphone (valable 5 minutes, une seule fois).
+            - Les échanges sont chiffrés ; seul le texte des notes passe (pas les pièces jointes).
+            - Après la mise à jour depuis la 0.6.2, les anciens appairages, non chiffrés, sont effacés : appairez de nouveau.
             """
         case .settings:
             return """
@@ -334,9 +388,10 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             ## Général
 
-            - Raccourci global : activé / combinaison (cliquez, puis appuyez).
+            - Raccourci global : activé / combinaison (cliquez, puis appuyez). Une combinaison déjà prise par une autre app est refusée, en rouge sous le champ, et l'ancienne reste active.
             - Toujours au premier plan, Dock, barre des menus.
             - Suppression des notes vides quand la fenêtre se cache.
+            - Minuteur : la sonnerie de fin (▶︎ pour l'écouter).
 
             ## Apparence
 
@@ -354,6 +409,11 @@ private enum HelpSection: String, CaseIterable, Identifiable {
             - Seule exception : en mode math, l'IA peut rédiger une formule à partir d'une demande en mots. Elle est marquée « à vérifier » et désactivable.
             - Un lien de recette devient la liste de ses ingrédients, lue dans la page (sans IA).
 
+            ## Coffre
+
+            - Fermeture automatique (1 minute à 1 heure sans usage), « Verrouiller maintenant ».
+            - « Oublier le mot de passe sur cet appareil » : les notes sécurisées restent chiffrées ; il faudra ressaisir le mot de passe maître.
+
             ## Mises à jour
 
             - Canal appcast, vérification au lancement et à la demande.
@@ -370,7 +430,7 @@ private enum HelpSection: String, CaseIterable, Identifiable {
 
             ## Le raccourci global ne répond pas
 
-            - Vérifiez qu'il est activé dans Réglages › Général et qu'aucune autre app ne l'utilise.
+            - Vérifiez qu'il est activé dans Réglages › Général. Une ligne rouge sous le champ dit si le système refuse la combinaison (déjà prise par une autre app) : choisissez-en une autre.
             - Le raccourci est physique : sur un clavier AZERTY, l'étiquette affichée suit la disposition.
 
             ## La sync échoue
@@ -385,7 +445,8 @@ private enum HelpSection: String, CaseIterable, Identifiable {
             ## Où sont mes données
 
             - Réglages › Avancé affiche le dossier de la base et permet de l'ouvrir dans le Finder.
-            - Si le dossier configuré n'est pas accessible, AlphaNote revient au dossier par défaut et le signale.
+            - Si le dossier choisi n'est pas accessible au lancement (disque pas monté), AlphaNote le dit : « Réessayer » une fois le disque monté, ou utiliser le dossier par défaut pour cette session. Le réglage est gardé ; « Toujours utiliser le dossier par défaut » oublie un dossier qui ne reviendra pas.
+            - Si la base ne s'ouvre pas du tout, AlphaNote le dit aussi, sans toucher au fichier ; en continuant, rien de la session n'est conservé et la synchronisation reste arrêtée.
 
             ## Une note a disparu
 

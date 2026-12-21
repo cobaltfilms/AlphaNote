@@ -33,6 +33,8 @@
 	<string>AlphaNote joint le serveur JEV et Nextcloud sur ton réseau local.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AlphaNote écoute le micro pour la dictée et les notes vocales.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>AlphaNote enregistre dans Photos les images que tu choisis d'exporter.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>AlphaNote ajoute à une note les images que tu choisis.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

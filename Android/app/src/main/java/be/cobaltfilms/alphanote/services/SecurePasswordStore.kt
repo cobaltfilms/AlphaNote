@@ -10,11 +10,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Lecture d'un secret : sa valeur (null s'il n'y en a pas), ou le refus du Keystore. */
+data class SecretRead(val value: String?, val refused: Boolean = false)
+
 /** Un secret gardé à un emplacement ; [SecurePasswordStore] sur le téléphone, en mémoire dans les tests. */
 interface PasswordSlot {
     /** true si le secret est chiffré et enregistré ; false sinon, et rien n'est écrit. */
     fun savePassword(password: String): Boolean
+    /** Le secret, null s'il est absent ou si le Keystore refuse de le lire. */
     fun readPassword(): String?
+    /** Comme [readPassword], mais un refus du Keystore n'est pas confondu avec une absence. */
+    fun readChecked(): SecretRead = SecretRead(readPassword())
     fun clearPassword()
     /** Une copie en clair laissée par AlphaNote ≤ 0.6.2 attend encore d'être chiffrée. */
     fun isUsingFallback(): Boolean
@@ -76,21 +82,23 @@ class SecurePasswordStore internal constructor(
             false
         }
 
-    override fun readPassword(): String? {
+    override fun readPassword(): String? = readChecked().value
+
+    override fun readChecked(): SecretRead {
         val legacy = prefs.getString(fallbackKey, null)
         if (legacy != null) {
-            return LegacyPasswordMigration.migrate(
+            return SecretRead(LegacyPasswordMigration.migrate(
                 legacy,
                 // Écriture synchrone : au retour, la copie en clair a quitté le disque.
                 encrypt = { encryptAndStore(it, synchronous = true) },
                 discard = { prefs.edit().remove(fallbackKey).dropLegacyFlagIfLastClearCopy().commit() }
-            )
+            ))
         }
         return try {
-            readWithKeystore()
+            SecretRead(readWithKeystore())
         } catch (e: Exception) {
             Log.w(TAG, "Keystore read failed", e)
-            null
+            SecretRead(null, refused = true)
         }
     }
 

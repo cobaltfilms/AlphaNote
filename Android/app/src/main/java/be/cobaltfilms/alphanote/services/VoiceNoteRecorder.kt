@@ -69,6 +69,9 @@ class VoiceNoteRecorder(context: Context) {
 
     var isRecording by mutableStateOf(false)
         private set
+    /** Arrêt en cours (fin du fichier, dernier texte) : un nouvel enregistrement attend. */
+    var isStopping by mutableStateOf(false)
+        private set
     /** Début de l'enregistrement, en `SystemClock.elapsedRealtime()`. */
     var startedAt by mutableStateOf<Long?>(null)
         private set
@@ -93,7 +96,7 @@ class VoiceNoteRecorder(context: Context) {
 
     /** Démarre l'enregistrement pour la note. Faux : rien n'a démarré, voir [error]. */
     fun start(noteUuid: String): Boolean {
-        if (isRecording) return false
+        VoiceNoteRules.startRefusal(isRecording, isStopping)?.let { error = it; return false }
         error = null
         transcriptionIssue = null
         transcript = ""
@@ -142,23 +145,30 @@ class VoiceNoteRecorder(context: Context) {
         val transcriber = transcriber
         this.capture = null
         this.transcriber = null
+        // La note et le fichier de cet enregistrement-ci, pris avant l'attente.
+        val noteUuid = noteUuid
+        val audioName = audioName
+        isStopping = true
+        try {
+            // Fin du micro et du m4a d'abord : le fichier ne dépend pas de la transcription.
+            val written = withContext(Dispatchers.IO) { capture.finish() }
+            val text = transcriber?.finish().orEmpty()
+            transcript = text
 
-        // Fin du micro et du m4a d'abord : le fichier ne dépend pas de la transcription.
-        val written = withContext(Dispatchers.IO) { capture.finish() }
-        val text = transcriber?.finish().orEmpty()
-        transcript = text
-
-        val file = NoteAttachments.file(context, noteUuid, audioName)
-        if (!written || file == null || !file.exists() || file.length() == 0L) {
-            file?.delete()
-            error = "L'enregistrement n'a pas pu être écrit : rien n'a été gardé."
-            return null
+            val file = NoteAttachments.file(context, noteUuid, audioName)
+            if (!written || file == null || !file.exists() || file.length() == 0L) {
+                file?.delete()
+                error = "L'enregistrement n'a pas pu être écrit : rien n'a été gardé."
+                return null
+            }
+            if (capture.recordedSeconds < MIN_SECONDS) {
+                file.delete()
+                return null
+            }
+            return VoiceNoteResult(noteUuid, audioName, text.trim(), capture.recordedSeconds)
+        } finally {
+            isStopping = false
         }
-        if (capture.recordedSeconds < MIN_SECONDS) {
-            file.delete()
-            return null
-        }
-        return VoiceNoteResult(noteUuid, audioName, text.trim(), capture.recordedSeconds)
     }
 
     /** Abandonne : le fichier est supprimé, rien n'est ajouté à la note. */
@@ -435,7 +445,8 @@ private class LiveTranscriber(
     private val context: Context,
     private val sampleRate: Int,
     private val onText: (String) -> Unit,
-    private val onIssue: (String) -> Unit,
+    /** Null : le problème signalé (longue pause) est passé. */
+    private val onIssue: (String?) -> Unit,
     private val attach: (PcmPipe?) -> Unit
 ) {
     private data class Attempt(val onDevice: Boolean, val language: String)
@@ -451,6 +462,8 @@ private class LiveTranscriber(
     private var sessionHeard = false
     private var everHeard = false
     private var failuresInARow = 0
+    /** Le bandeau dit « rien d'entendu » ([VoiceNoteRules.SILENCE]). */
+    private var silenceNoticed = false
     private val committed = mutableListOf<String>()
     private var current = ""
     private var waiter: CompletableDeferred<Unit>? = null
@@ -563,6 +576,8 @@ private class LiveTranscriber(
         sessionHeard = true
         everHeard = true
         onText(transcript())
+        // La parole revient après une longue pause : la transcription aussi.
+        if (silenceNoticed) { silenceNoticed = false; onIssue(null) }
     }
 
     /** [error] null : fin normale (résultat, ou fin d'une session continue). */
@@ -581,13 +596,20 @@ private class LiveTranscriber(
             return
         }
         failuresInARow = if (wasEmpty) failuresInARow + 1 else 0
-        if (failuresInARow >= MAX_EMPTY_SESSIONS) {
-            // Huit sessions vides d'affilée : ce reconnaisseur ne répond pas.
-            if (!everHeard && attemptIndex + 1 < attempts.size) nextAttempt() else giveUp()
+        if (failuresInARow == VoiceNoteRules.EMPTY_SESSIONS_BEFORE_NOTICE && !everHeard && attemptIndex + 1 < attempts.size) {
+            // Huit sessions vides d'affilée sans rien jamais entendre : ce
+            // reconnaisseur ne répond peut-être pas, le suivant est essayé.
+            nextAttempt()
             return
         }
-        // Une session vide (silence) : courte pause avant de relancer.
-        main.postDelayed({ startSession() }, if (wasEmpty) 400L else 0L)
+        if (failuresInARow >= VoiceNoteRules.EMPTY_SESSIONS_BEFORE_NOTICE && !silenceNoticed) {
+            // Longue pause : on le dit, et on continue d'essayer, plus espacé,
+            // jusqu'à la fin de l'enregistrement (plus d'abandon).
+            silenceNoticed = true
+            onIssue(VoiceNoteRules.SILENCE)
+        }
+        // Une session vide (silence) : pause avant de relancer, de plus en plus longue.
+        main.postDelayed({ startSession() }, VoiceNoteRules.restartDelayMs(failuresInARow))
     }
 
     private fun nextAttempt() {
@@ -646,7 +668,6 @@ private class LiveTranscriber(
     }
 
     private companion object {
-        const val MAX_EMPTY_SESSIONS = 8
         const val UNAVAILABLE = "Transcription indisponible sur cet appareil : l'audio est enregistré sans texte."
         const val INTERRUPTED = "La transcription s'est interrompue : l'audio continue d'être enregistré."
 

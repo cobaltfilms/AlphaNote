@@ -15,18 +15,42 @@ import UniformTypeIdentifiers
 /// L'UUID de la note et le nom du fichier viennent parfois d'un autre appareil
 /// (synchro) : aucun chemin n'est construit sans `directory` / `fileURL`, qui
 /// refusent (nil) tout ce qui sortirait du dossier `attachments`.
+///
+/// Une pièce jointe de la note, c'est une ligne faite d'une seule référence
+/// (`isImageLine`) : l'éditeur la cache, la galerie la montre, `withImages` la
+/// remet en fin de note, `removingReference` la retire. Une référence écrite au
+/// milieu d'une ligne de texte n'est que du texte ; seul `names(in:)` la compte
+/// encore, pour les fichiers (synchro, copie, suppression). Même règle qu'Android.
 enum NoteAttachments {
     /// Un nom ne commence jamais par un point : « . », « .. » et les fichiers
     /// cachés ne sont pas des pièces jointes (voir `NoteIdentifier`).
     private static let reference = try! NSRegularExpression(pattern: #"!\[[^\]]*\]\(att:([A-Za-z0-9_-][A-Za-z0-9._-]*)\)"#)
     static let maxSide = 1600
+    /// Bords d'une ligne de référence : espaces, tabulations, et le « \r » d'une fin de ligne Windows.
+    private static let lineEdges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\r"))
 
-    /// Noms des images référencées par le texte, dans l'ordre d'apparition.
+    /// Tous les fichiers que le texte cite, même au milieu d'une ligne, dans l'ordre
+    /// d'apparition : pour les fichiers (synchro, copie, suppression), pas pour l'affichage.
     static func names(in content: String) -> [String] {
         let ns = content as NSString
         return reference.matches(in: content, range: NSRange(location: 0, length: ns.length)).map {
             ns.substring(with: $0.range(at: 1))
         }
+    }
+
+    /// Le fichier d'une ligne faite d'une seule référence ; nil pour toute autre ligne.
+    private static func lineReference(_ line: String) -> String? {
+        let trimmed = line.trimmingCharacters(in: lineEdges)
+        let ns = trimmed as NSString
+        guard let match = reference.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+              match.range.location == 0, match.range.length == ns.length else { return nil }
+        return ns.substring(with: match.range(at: 1))
+    }
+
+    /// Pièces jointes de la note (lignes de référence), dans l'ordre, sans doublon.
+    static func attachmentNames(in content: String) -> [String] {
+        var seen = Set<String>()
+        return content.components(separatedBy: "\n").compactMap(lineReference).filter { seen.insert($0).inserted }
     }
 
     /// Extensions des enregistrements (m4a sur Apple et Android, wav en repli).
@@ -38,12 +62,12 @@ enum NoteAttachments {
 
     /// Images seulement, dans l'ordre d'apparition (galeries).
     static func imageNames(in content: String) -> [String] {
-        names(in: content).filter { !isAudio($0) }
+        attachmentNames(in: content).filter { !isAudio($0) }
     }
 
     /// Notes vocales seulement, dans l'ordre d'apparition.
     static func audioNames(in content: String) -> [String] {
-        names(in: content).filter(isAudio)
+        attachmentNames(in: content).filter(isAudio)
     }
 
     static func markdown(_ name: String) -> String {
@@ -55,21 +79,7 @@ enum NoteAttachments {
 
     /// Ligne faite d'une seule référence vers une note vocale.
     static func isAudioLine(_ line: String) -> Bool {
-        guard isImageLine(line) else { return false }
-        return names(in: line).first.map(isAudio) ?? false
-    }
-
-    /// macOS : l'éditeur montre tout sauf les lignes de notes vocales (elles ont
-    /// leur propre barre de lecture). Inverse : `withAudio`.
-    static func textHidingAudio(_ content: String) -> String {
-        content.components(separatedBy: "\n").filter { !isAudioLine($0) }.joined(separator: "\n")
-    }
-
-    /// Contenu stocké : le texte de l'éditeur macOS, puis les notes vocales de `content`.
-    static func withAudio(_ visible: String, content: String) -> String {
-        let refs = audioNames(in: content)
-        guard !refs.isEmpty else { return visible }
-        return visible + "\n" + refs.map(markdown).joined(separator: "\n")
+        lineReference(line).map(isAudio) ?? false
     }
 
     /// Ajoute une note vocale : la transcription rejoint le texte (paragraphe à
@@ -84,16 +94,18 @@ enum NoteAttachments {
         if !spoken.isEmpty {
             body += body.isEmpty ? spoken : "\n\n" + spoken
         }
-        body = NoteThemes.settingTheme(theme, in: body)
-        let refs = names(in: content) + [audioName]
+        // Le thème a déjà été retiré : rien d'autre ne part (une ligne « theme: … » du texte reste).
+        body = NoteThemes.appendingThemeLine(theme, to: body)
+        let refs = attachmentNames(in: content) + [audioName]
         let tail = refs.map(markdown).joined(separator: "\n")
         return body.isEmpty ? tail : body + "\n" + tail
     }
 
-    /// Retire la référence d'une pièce jointe (la ligne entière).
+    /// Retire la référence d'une pièce jointe (la ligne entière). Une ligne de
+    /// texte qui la cite au passage reste : c'est du texte.
     static func removingReference(_ name: String, from content: String) -> String {
         content.components(separatedBy: "\n")
-            .filter { !($0.contains("(att:\(name))") && isImageLine($0)) }
+            .filter { lineReference($0) != name }
             .joined(separator: "\n")
     }
 
@@ -109,29 +121,85 @@ enum NoteAttachments {
         return true
     }
 
-    /// Ligne faite d'une seule pièce jointe (image ou note vocale).
-    static func isImageLine(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        let ns = trimmed as NSString
-        guard let match = reference.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) else { return false }
-        return match.range.location == 0 && match.range.length == ns.length
+    // MARK: Note vocale en cours et suppression reçue
+
+    /// Notes dans lesquelles une note vocale s'enregistre, et suppressions
+    /// reçues par une synchro qui attendent la fin de l'enregistrement. Le
+    /// fichier m4a s'écrit dans le dossier de la note : effacer ce dossier
+    /// pendant l'enregistrement le perdrait. Partagé par toutes les fenêtres
+    /// et les synchros (Nextcloud, Wi-Fi), qui tournent hors du fil principal.
+    /// Même règle qu'Android (NoteAttachments.Recordings).
+    enum Recordings {
+        private static let lock = NSLock()
+        private static var counts: [String: Int] = [:]
+        /// Dossier racine de chaque suppression reportée.
+        private static var deferred: [String: URL] = [:]
+
+        /// Un enregistrement commence dans cette note.
+        static func begin(noteUUID: String) {
+            lock.lock(); defer { lock.unlock() }
+            counts[noteUUID, default: 0] += 1
+        }
+
+        /// Un enregistrement de cette note est fini (ajouté ou abandonné).
+        /// Rend le dossier racine d'une suppression reçue entre-temps, quand
+        /// plus rien ne s'enregistre dans la note : à faire maintenant si la
+        /// note est toujours supprimée.
+        static func end(noteUUID: String) -> URL? {
+            lock.lock(); defer { lock.unlock() }
+            guard let count = counts[noteUUID] else { return nil }
+            if count > 1 {
+                counts[noteUUID] = count - 1
+                return nil
+            }
+            counts[noteUUID] = nil
+            return deferred.removeValue(forKey: noteUUID)
+        }
+
+        static func isRecording(noteUUID: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return counts[noteUUID] != nil
+        }
+
+        /// Suppression reçue par une synchro : les pièces jointes partent, sauf
+        /// pendant un enregistrement dans cette note (reportée à sa fin).
+        /// Vrai si elles sont parties maintenant.
+        @discardableResult
+        static func removeAfterSyncDeletion(noteUUID: String, root: URL) -> Bool {
+            lock.lock()
+            if counts[noteUUID] != nil {
+                deferred[noteUUID] = root
+                lock.unlock()
+                return false
+            }
+            lock.unlock()
+            return removeAll(noteUUID: noteUUID, root: root)
+        }
     }
 
-    /// Texte sans les lignes d'images (pour le partage et l'aperçu).
-    /// Texte montré dans l'éditeur : la note sans ses lignes d'images (elles
-    /// s'affichent à part). Inverse exact de `withImages` tant que les images
-    /// sont en fin de note, ce que `withImages` garantit. Même règle qu'Android.
+    /// Ligne faite d'une seule pièce jointe (image ou note vocale).
+    static func isImageLine(_ line: String) -> Bool {
+        lineReference(line) != nil
+    }
+
+    /// Texte montré dans l'éditeur (macOS, iOS, Android) : la note sans ses
+    /// lignes de pièces jointes (galerie et barres de lecture à part). Inverse
+    /// exact de `withImages` tant que les pièces jointes sont en fin de note, ce
+    /// que `withImages` garantit.
     static func visibleText(_ content: String) -> String {
         content.components(separatedBy: "\n").filter { !isImageLine($0) }.joined(separator: "\n")
     }
 
-    /// Contenu stocké : le texte de l'éditeur, puis les références des images de `content`.
+    /// Contenu stocké : le texte de l'éditeur, puis les pièces jointes de `content`,
+    /// chacune une fois. Une référence citée dans une ligne de texte reste dans
+    /// ce texte : elle n'est pas ajoutée une fois de plus à chaque frappe.
     static func withImages(_ visible: String, content: String) -> String {
-        let refs = names(in: content)
+        let refs = attachmentNames(in: content)
         guard !refs.isEmpty else { return visible }
         return visible + "\n" + refs.map(markdown).joined(separator: "\n")
     }
 
+    /// Texte sans les lignes de pièces jointes (pour le partage et l'aperçu).
     static func textWithoutImages(_ content: String) -> String {
         content.components(separatedBy: "\n")
             .filter { !isImageLine($0) }
@@ -181,6 +249,38 @@ enum NoteAttachments {
             return name
         } catch {
             return nil
+        }
+    }
+
+    /// Copie d'une note : les fichiers que `content` référence passent du dossier
+    /// de `sourceUUID` à celui de `targetUUID` (la copie a son propre UUID, donc
+    /// son propre dossier ; sans cela ses références ne mènent nulle part, et la
+    /// synchro n'envoie rien : absent des deux côtés). Rend le contenu que la
+    /// copie peut garder : sans les lignes de référence dont le fichier n'a pas
+    /// pu être copié (absent ici, jamais téléchargé, erreur disque). Une même
+    /// image citée deux fois n'est copiée qu'une fois.
+    static func copyingAttachments(of content: String, from sourceUUID: String, to targetUUID: String,
+                                   root: URL = rootDirectory) -> String {
+        var tried = Set<String>()
+        var lost: [String] = []
+        for name in names(in: content) where tried.insert(name).inserted {
+            if !copy(name, from: sourceUUID, to: targetUUID, root: root) { lost.append(name) }
+        }
+        return lost.reduce(content) { removingReference($1, from: $0) }
+    }
+
+    private static func copy(_ name: String, from sourceUUID: String, to targetUUID: String, root: URL) -> Bool {
+        guard let source = fileURL(noteUUID: sourceUUID, name: name, root: root),
+              let target = fileURL(noteUUID: targetUUID, name: name, root: root),
+              FileManager.default.fileExists(atPath: source.path) else { return false }
+        do {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.copyItem(at: source, to: target)
+            }
+            return true
+        } catch {
+            return false
         }
     }
 

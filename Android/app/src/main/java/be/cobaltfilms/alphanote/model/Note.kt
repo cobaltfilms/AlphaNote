@@ -47,9 +47,13 @@ data class Note(
      * - Première ligne = "math", "list", "code", "timer" → keyword
      * - Format "keyword: titre" → keyword extrait
      * - Sinon → keyword vide (mode plain)
+     *
+     * Première ligne lue comme sur macOS/iOS (docs/vectors/note-headers.json) :
+     * elle s'arrête à toute fin de ligne (U+2028 compris), sinon « vault » suivi
+     * d'un U+2028, note sécurisée sur le Mac, était écrite en clair ici.
      */
     fun detectKeyword(): String {
-        val rawFirstLine = content.lines().firstOrNull()?.trim() ?: ""
+        val rawFirstLine = trimHeaderSpaces(VaultEnvelope.header(content))
         val firstLine = rawFirstLine.lowercase()
 
         if (knownKeywords.contains(firstLine)) {
@@ -58,7 +62,7 @@ data class Note(
 
         val colonIndex = rawFirstLine.indexOf(':')
         if (colonIndex >= 0) {
-            val possibleKeyword = rawFirstLine.substring(0, colonIndex).trim().lowercase()
+            val possibleKeyword = trimHeaderSpaces(rawFirstLine.substring(0, colonIndex)).lowercase()
             if (knownKeywords.contains(possibleKeyword)) {
                 return possibleKeyword
             }
@@ -70,22 +74,25 @@ data class Note(
     /**
      * Titre effectif : utilise le champ `title` s'il est renseigné,
      * sinon extrait la première ligne significative du contenu.
+     * Lignes et espaces lus comme sur macOS/iOS (docs/vectors/note-headers.json,
+     * « titles ») : une ligne s'arrête aussi à U+2028 ou NEL.
      */
     val effectiveTitle: String
         get() {
-            val explicitTitle = title.trim()
+            val explicitTitle = title.trim(::isAppleWhitespaceOrNewline)
             if (explicitTitle.isNotEmpty()) {
                 return explicitTitle
             }
 
-            val lines = content.lines()
-            val firstNonEmpty = lines.firstOrNull { it.trim().isNotEmpty() }?.trim() ?: return ""
+            val firstNonEmpty = content.split(*APPLE_LINE_TERMINATORS)
+                .map { it.trim(::isAppleWhitespaceOrNewline) }
+                .firstOrNull { it.isNotEmpty() } ?: return ""
 
             val colonIndex = firstNonEmpty.indexOf(':')
             if (colonIndex >= 0) {
-                val possibleKeyword = firstNonEmpty.substring(0, colonIndex).trim().lowercase()
+                val possibleKeyword = trimHeaderSpaces(firstNonEmpty.substring(0, colonIndex)).lowercase()
                 if (knownKeywords.contains(possibleKeyword)) {
-                    val customTitle = firstNonEmpty.substring(colonIndex + 1).trim()
+                    val customTitle = firstNonEmpty.substring(colonIndex + 1).trim(::isAppleWhitespaceOrNewline)
                     return customTitle.ifEmpty { possibleKeyword }
                 }
             }
@@ -93,3 +100,19 @@ data class Note(
             return firstNonEmpty
         }
 }
+
+/** Fins de ligne de CharacterSet.newlines (comme [VaultEnvelope.isLineTerminator]), pour découper le texte. */
+private val APPLE_LINE_TERMINATORS = charArrayOf('\u000A', '\u000B', '\u000C', '\u000D', '\u0085', '\u2028', '\u2029')
+
+/** Espace de CharacterSet.whitespaces côté Apple : tabulation, espaces Unicode Zs (insécable compris) et U+200B. */
+internal fun isAppleWhitespace(c: Char): Boolean =
+    c == '\t' || c == ' ' || c == '\u00A0' || c == '\u1680' || c in '\u2000'..'\u200B' || c == '\u202F' || c == '\u205F' || c == '\u3000'
+
+/** CharacterSet.whitespacesAndNewlines côté Apple (U+001C à U+001F n'en sont pas, NEL en est). */
+internal fun isAppleWhitespaceOrNewline(c: Char): Boolean = isAppleWhitespace(c) || VaultEnvelope.isLineTerminator(c)
+
+/**
+ * Espaces autour de l'en-tête : exactement CharacterSet.whitespaces côté Apple
+ * (tabulation, espaces Unicode Zs dont l'insécable, et U+200B), rien d'autre.
+ */
+private fun trimHeaderSpaces(text: String): String = text.trim(::isAppleWhitespace)

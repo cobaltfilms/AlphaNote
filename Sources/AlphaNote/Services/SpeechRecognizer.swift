@@ -8,6 +8,8 @@ enum SpeechRecognizerError: Error, LocalizedError {
     case notAvailable
     case audioEngineFailedToStart
     case recognitionFailed(String)
+    /// Une note vocale enregistre : la dictée attend qu'elle soit finie (un seul micro).
+    case microphoneBusy
     case unknown
 
     var errorDescription: String? {
@@ -24,6 +26,8 @@ enum SpeechRecognizerError: Error, LocalizedError {
             return "Impossible d'accéder au microphone."
         case .recognitionFailed(let message):
             return "Erreur de reconnaissance: \(message)"
+        case .microphoneBusy:
+            return "Termine d'abord la note vocale : le micro est pris par l'enregistrement."
         case .unknown:
             return "Une erreur inconnue s'est produite."
         }
@@ -41,6 +45,13 @@ final class SpeechRecognizer: ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let audioEngine = AVAudioEngine()
+    /// Le son est pris (`AudioUse`) : rendu à la fin de l'écoute, ou à la
+    /// disparition de la barre qui écoutait.
+    private var audioHold: AudioHold?
+    /// Arrêt à la main en cours : le micro est coupé, le dernier résultat attendu.
+    private var isFinishing = false
+    /// Écoute en cours ; un résultat d'une écoute finie est ignoré.
+    private var session = 0
 
     private var silenceTimer: DispatchSourceTimer?
     private let silenceQueue = DispatchQueue(label: "com.alphanote.speech.silence")
@@ -68,6 +79,12 @@ final class SpeechRecognizer: ObservableObject {
         error = nil
         transcript = ""
 
+        // Un seul micro : la dictée attend la fin d'une note vocale.
+        guard !AudioUse.isRecordingVoiceNote else {
+            error = .microphoneBusy
+            return
+        }
+
         guard await requestAuthorization() else {
             error = .notAuthorized
             return
@@ -78,8 +95,15 @@ final class SpeechRecognizer: ObservableObject {
             return
         }
 
+        guard let hold = AudioHold(.dictation) else {
+            self.error = .audioEngineFailedToStart
+            return
+        }
+        audioHold = hold
+
         recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
         guard let recognitionRequest else {
+            releaseAudio()
             self.error = .unknown
             return
         }
@@ -93,6 +117,8 @@ final class SpeechRecognizer: ObservableObject {
         // Sans micro (ou format nul : sampleRate/canal à 0), installTap lève une
         // exception Objective-C non rattrapable → crash. On coupe court ici.
         guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            self.recognitionRequest = nil
+            releaseAudio()
             error = .audioEngineFailedToStart
             return
         }
@@ -106,48 +132,87 @@ final class SpeechRecognizer: ObservableObject {
         do {
             try audioEngine.start()
         } catch {
+            // Le tap installé ci-dessus doit partir : le prochain essai
+            // planterait dans installTap (un seul tap par bus).
+            inputNode.removeTap(onBus: 0)
+            self.recognitionRequest = nil
+            releaseAudio()
             self.error = .audioEngineFailedToStart
             return
         }
 
         isListening = true
+        session += 1
+        let current = session
         resetSilenceTimer()
 
         recognitionTask = speechRecognizer.recognitionTask(with: recognitionRequest) { [weak self] result, recognitionError in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.session == current else { return }
 
                 if let result {
                     self.transcript = result.bestTranscription.formattedString
-                    self.resetSilenceTimer()
                     if result.isFinal {
-                        self.stopListening()
+                        self.finish()
+                        return
                     }
+                    if !self.isFinishing { self.resetSilenceTimer() }
                 }
 
                 if recognitionError != nil {
-                    self.stopListening()
+                    self.finish()
                 }
             }
         }
     }
 
+    /// Arrêt à la main ou après un silence : le micro se coupe tout de suite,
+    /// mais la reconnaissance a encore 1 s pour rendre les derniers mots
+    /// entendus ; `isListening` ne passe à faux (ce qui envoie la demande)
+    /// qu'ensuite.
     func stopListening() {
-        guard isListening else { return }
-
+        guard isListening, !isFinishing else { return }
+        guard recognitionTask != nil else { finish(); return }
+        isFinishing = true
         silenceTimer?.cancel()
         silenceTimer = nil
-
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        let current = session
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.session == current else { return }
+            self.finish()
+        }
+    }
 
+    /// Abandon (✕, Échap, note vocale) : tout s'arrête tout de suite, et le
+    /// texte qui arriverait encore est ignoré.
+    func cancelListening() {
+        finish()
+    }
+
+    /// Fin de l'écoute : micro, reconnaissance et son rendus, `isListening` à faux.
+    private func finish() {
+        guard isListening else { return }
+        session += 1
+        isFinishing = false
+        silenceTimer?.cancel()
+        silenceTimer = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
-
         recognitionTask?.cancel()
         recognitionTask = nil
-
+        releaseAudio()
         isListening = false
+    }
+
+    private func releaseAudio() {
+        audioHold?.release()
+        audioHold = nil
     }
 
     private func resetSilenceTimer() {
@@ -178,6 +243,13 @@ final class SpeechRecognizer: ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let audioEngine = AVAudioEngine()
+    /// Le son est pris (`AudioUse`) : rendu à la fin de l'écoute, ou à la
+    /// disparition de la barre qui écoutait.
+    private var audioHold: AudioHold?
+    /// Arrêt à la main en cours : le micro est coupé, le dernier résultat attendu.
+    private var isFinishing = false
+    /// Écoute en cours ; un résultat d'une écoute finie est ignoré.
+    private var session = 0
 
     private var silenceTimer: DispatchSourceTimer?
     private let silenceQueue = DispatchQueue(label: "com.alphanote.speech.silence")
@@ -205,6 +277,12 @@ final class SpeechRecognizer: ObservableObject {
         error = nil
         transcript = ""
 
+        // Un seul micro : la dictée attend la fin d'une note vocale.
+        guard !AudioUse.isRecordingVoiceNote else {
+            error = .microphoneBusy
+            return
+        }
+
         guard await requestAuthorization() else {
             error = .notAuthorized
             return
@@ -215,18 +293,16 @@ final class SpeechRecognizer: ObservableObject {
             return
         }
 
-        let audioSession: AVAudioSession
-        do {
-            audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-        } catch {
+        // Catégorie enregistrement, musique baissée ; rendue à la fin de l'écoute.
+        guard let hold = AudioHold(.dictation) else {
             self.error = .audioEngineFailedToStart
             return
         }
+        audioHold = hold
 
         recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
         guard let recognitionRequest else {
+            releaseAudio()
             self.error = .unknown
             return
         }
@@ -240,6 +316,8 @@ final class SpeechRecognizer: ObservableObject {
         // Sans micro (ou format nul : sampleRate/canal à 0), installTap lève une
         // exception Objective-C non rattrapable → crash. On coupe court ici.
         guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            self.recognitionRequest = nil
+            releaseAudio()
             error = .audioEngineFailedToStart
             return
         }
@@ -253,48 +331,87 @@ final class SpeechRecognizer: ObservableObject {
         do {
             try audioEngine.start()
         } catch {
+            // Le tap installé ci-dessus doit partir : le prochain essai
+            // planterait dans installTap (un seul tap par bus).
+            inputNode.removeTap(onBus: 0)
+            self.recognitionRequest = nil
+            releaseAudio()
             self.error = .audioEngineFailedToStart
             return
         }
 
         isListening = true
+        session += 1
+        let current = session
         resetSilenceTimer()
 
         recognitionTask = speechRecognizer.recognitionTask(with: recognitionRequest) { [weak self] result, recognitionError in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.session == current else { return }
 
                 if let result {
                     self.transcript = result.bestTranscription.formattedString
-                    self.resetSilenceTimer()
                     if result.isFinal {
-                        self.stopListening()
+                        self.finish()
+                        return
                     }
+                    if !self.isFinishing { self.resetSilenceTimer() }
                 }
 
                 if recognitionError != nil {
-                    self.stopListening()
+                    self.finish()
                 }
             }
         }
     }
 
+    /// Arrêt à la main ou après un silence : le micro se coupe tout de suite,
+    /// mais la reconnaissance a encore 1 s pour rendre les derniers mots
+    /// entendus ; `isListening` ne passe à faux (ce qui envoie la demande)
+    /// qu'ensuite.
     func stopListening() {
-        guard isListening else { return }
-
+        guard isListening, !isFinishing else { return }
+        guard recognitionTask != nil else { finish(); return }
+        isFinishing = true
         silenceTimer?.cancel()
         silenceTimer = nil
-
         audioEngine.stop()
         audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        let current = session
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.session == current else { return }
+            self.finish()
+        }
+    }
 
+    /// Abandon (✕, Échap, note vocale) : tout s'arrête tout de suite, et le
+    /// texte qui arriverait encore est ignoré.
+    func cancelListening() {
+        finish()
+    }
+
+    /// Fin de l'écoute : micro, reconnaissance et son rendus, `isListening` à faux.
+    private func finish() {
+        guard isListening else { return }
+        session += 1
+        isFinishing = false
+        silenceTimer?.cancel()
+        silenceTimer = nil
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
         recognitionRequest = nil
-
         recognitionTask?.cancel()
         recognitionTask = nil
-
+        releaseAudio()
         isListening = false
+    }
+
+    private func releaseAudio() {
+        audioHold?.release()
+        audioHold = nil
     }
 
     private func resetSilenceTimer() {

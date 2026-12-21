@@ -99,14 +99,20 @@ fun ModeChip(mode: NoteMode, onSelect: (NoteMode) -> Unit, modifier: Modifier = 
     }
 }
 
-/** Demande en langage naturel (équivalent du champ ⌘K). */
+/**
+ * Demande en langage naturel (équivalent du champ ⌘K). Le texte reste dans le
+ * champ après l'envoi : l'écran ferme la barre quand la note a changé, sinon
+ * on peut corriger la demande. ✕ pendant l'attente annule la demande ([onClose]).
+ */
 @Composable
 fun CommandField(
     currentKeyword: String?,
     isRouting: Boolean,
     onSubmit: (String) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Une note vocale tient le micro : deux captures en parallèle, l'une n'aurait que du silence. */
+    micBusy: Boolean = false
 ) {
     val palette = LocalAlphaPalette.current
     var draft by remember { mutableStateOf("") }
@@ -119,7 +125,7 @@ fun CommandField(
     // part toute seule après le silence (comme sur Mac).
     val context = LocalContext.current
     val dictation = remember { VoiceDictation(context) }
-    dictation.onFinished = { text -> if (!isRouting) { onSubmit(text); draft = "" } }
+    dictation.onFinished = { text -> if (!isRouting) { draft = text; onSubmit(text) } }
     DisposableEffect(Unit) { onDispose { dictation.release() } }
     LaunchedEffect(dictation.transcript) { if (dictation.transcript.isNotEmpty()) draft = dictation.transcript }
     LaunchedEffect(dictation.error) { dictation.error?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() } }
@@ -127,9 +133,12 @@ fun CommandField(
         if (granted) dictation.start()
         else Toast.makeText(context, "AlphaNote a besoin du microphone pour la dictée. Autorisez-le dans Réglages › Applis › AlphaNote.", Toast.LENGTH_LONG).show()
     }
+    // Une note vocale démarre pendant la dictée : la dictée est abandonnée (comme sur Mac).
+    LaunchedEffect(micBusy) { if (micBusy && dictation.isListening) { dictation.release(); draft = "" } }
     val toggleDictation = {
         when {
             dictation.isListening -> dictation.stop()
+            micBusy -> Toast.makeText(context, "Termine d'abord la note vocale : le micro est pris par l'enregistrement.", Toast.LENGTH_SHORT).show()
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> dictation.start()
             else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -155,7 +164,7 @@ fun CommandField(
             textStyle = TextStyle(color = palette.text, fontSize = 14.sp),
             cursorBrush = SolidColor(palette.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) { onSubmit(draft); draft = "" } }),
+            keyboardActions = KeyboardActions(onSend = { if (draft.isNotBlank()) onSubmit(draft) }),
             decorationBox = { inner ->
                 if (draft.isEmpty()) Text("« minuteur 25 min », « courses : pain, lait », « 12 km to mi »", color = palette.secondary.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
                 inner()
@@ -182,12 +191,12 @@ fun CommandField(
         if (isRouting) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
         } else {
-            IconButton(onClick = { if (draft.isNotBlank()) { onSubmit(draft); draft = "" } }, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = { if (draft.isNotBlank()) onSubmit(draft) }, modifier = Modifier.size(28.dp)) {
                 Icon(Icons.Default.Send, contentDescription = "Envoyer", tint = palette.accent, modifier = Modifier.size(16.dp))
             }
         }
         IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "Fermer", tint = palette.secondary, modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.Close, contentDescription = if (isRouting) "Annuler la demande" else "Fermer", tint = palette.secondary, modifier = Modifier.size(16.dp))
         }
     }
 }

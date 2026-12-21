@@ -64,7 +64,7 @@ object NoteOrganizer {
         return lines.filter { line ->
             val trimmed = NoteThemes.trimSpaces(line)
             trimmed.isNotEmpty() && !NoteThemes.isThemeLine(line) && !NoteAttachments.isImageLine(line) &&
-                !trimmed.lowercase().startsWith("rappel ")
+                !Reminders.isReminderLine(line)
         }
     }
 
@@ -86,44 +86,83 @@ object NoteOrganizer {
     }
 
     /**
-     * Raison de trier la note, null si elle n'en appelle aucune. Une note
-     * épinglée ou sécurisée n'est jamais proposée au tri. [duplicates] : uuid
-     * des doublons (voir [duplicateUuids]).
+     * Raison de trier la note, null si elle n'en appelle aucune. Jamais
+     * proposée au tri : une note épinglée, sécurisée, portant une pièce jointe
+     * ou un rappel à venir, ni l'original gardé d'un doublon. [duplicates] :
+     * uuid des copies, [originals] : uuid des originaux (voir [duplicates]).
      */
-    fun triageReason(note: Note, duplicates: Set<String>): TriageReason? {
+    fun triageReason(
+        note: Note, duplicates: Set<String>, originals: Set<String> = emptySet(),
+        now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()
+    ): TriageReason? {
         if (note.isPinned || note.isVault) return null
+        if (NoteAttachments.names(note.content).isNotEmpty()) return null
+        if (Reminders.parse(note.content).any { Reminders.instant(it.at, zone) > now }) return null
+        if (note.uuid in originals) return null
         if (note.uuid in duplicates) return TriageReason.DUPLICATE
         return when (shape(note)) {
             NoteShape.TIMER -> TriageReason.TIMER
-            NoteShape.LINK -> TriageReason.LINK
-            NoteShape.ONE_LINE -> if (NoteAttachments.names(note.content).isEmpty()) TriageReason.ONE_LINE else null
+            NoteShape.LINK -> if (isLinkOnly(note)) TriageReason.LINK else null
+            NoteShape.ONE_LINE -> TriageReason.ONE_LINE
             else -> null
         }
     }
 
-    /**
-     * Notes dont le début (120 caractères, casse, accents et espaces ignorés)
-     * répète celui d'une note plus ancienne : la plus ancienne est gardée.
-     */
-    fun duplicateUuids(notes: List<Note>): Set<String> {
-        val seen = HashSet<String>()
-        val duplicates = LinkedHashSet<String>()
-        val ordered = notes.filter { !it.isVault }.sortedWith(compareBy<Note> { it.createdAt }.thenBy { it.uuid })
-        for (note in ordered) {
-            val text = meaningfulLines(note).joinToString(" ")
-            if (!longerThan(text, 20)) continue
-            val folded = NoteThemes.fold(text).split(' ', '\t').filter { it.isNotEmpty() }.joinToString(" ")
-            if (!seen.add(NoteThemes.prefix(folded, 120))) duplicates.add(note.uuid)
-        }
-        return duplicates
+    /** Lien seul : hors liens, il reste moins de [LINK_ONLY_TEXT_LENGTH] caractères. */
+    const val LINK_ONLY_TEXT_LENGTH = 40
+
+    private fun isLinkOnly(note: Note): Boolean {
+        val rest = url.replace(meaningfulLines(note).joinToString(" "), " ")
+        return shorterThan(rest.split(' ', '\t').filter { it.isNotEmpty() }.joinToString(" "), LINK_ONLY_TEXT_LENGTH)
     }
+
+    /** Copies proposées au tri et originaux gardés (la plus ancienne note de chaque groupe). */
+    data class Duplicates(val copies: Set<String> = emptySet(), val originals: Set<String> = emptySet())
+
+    /**
+     * Notes qui répètent une note plus ancienne : même mode, même titre et même
+     * texte en entier, en-tête, thème et rappels compris (casse, accents et
+     * espaces ignorés). La plus
+     * ancienne est gardée. Une note sécurisée ou portant une pièce jointe n'est
+     * jamais comparée.
+     */
+    fun duplicates(notes: List<Note>): Duplicates {
+        val firstByKey = HashMap<String, String>()
+        val copies = LinkedHashSet<String>()
+        val originals = LinkedHashSet<String>()
+        val ordered = notes.filter { !it.isVault && NoteAttachments.names(it.content).isEmpty() }
+            .sortedWith(compareBy<Note> { it.createdAt }.thenBy { it.uuid })
+        for (note in ordered) {
+            if (!longerThan(meaningfulLines(note).joinToString(" "), 20)) continue
+            // Tout le texte, ligne d'en-tête (« list: Courses lundi »), thème et
+            // rappels compris : deux notes qui ne diffèrent que par l'un d'eux
+            // ne sont pas des doublons. Chaque ligne pliée puis resserrée.
+            val lines = note.content.split("\n").map(::folded).filter { it.isNotEmpty() }
+            val key = (listOf(note.keyword, folded(note.title)) + lines).joinToString("\n")
+            val original = firstByKey[key]
+            if (original == null) {
+                firstByKey[key] = note.uuid
+            } else {
+                copies.add(note.uuid)
+                originals.add(original)
+            }
+        }
+        return Duplicates(copies, originals)
+    }
+
+    /** uuid des copies (voir [duplicates]). */
+    fun duplicateUuids(notes: List<Note>): Set<String> = duplicates(notes).copies
+
+    /** Tout le texte plié puis resserré, sans troncature : mêmes règles que côté Apple. */
+    private fun folded(text: String): String = NoteThemes.fold(text).split(' ', '\t').filter { it.isNotEmpty() }.joinToString(" ")
 
     /**
      * Les notes en sections, dans l'ordre reçu à l'intérieur d'une section.
      * [NoteGrouping.RECENT] rend une seule section sans titre.
      */
     fun sections(
-        notes: List<Note>, grouping: NoteGrouping, themes: Map<String, String>, zone: ZoneId = ZoneId.systemDefault()
+        notes: List<Note>, grouping: NoteGrouping, themes: Map<String, String>, zone: ZoneId = ZoneId.systemDefault(),
+        now: Instant = Instant.now()
     ): List<Section> = when (grouping) {
         NoteGrouping.RECENT -> if (notes.isEmpty()) emptyList() else listOf(Section("", notes.map { it.uuid }))
         NoteGrouping.THEME -> NoteThemes.sections(notes.map { it.uuid }, themes).map { Section(it.theme, it.noteUuids) }
@@ -140,11 +179,11 @@ object NoteOrganizer {
             members.keys.sortedDescending().map { key -> Section(monthTitle(key / 12, key % 12 + 1), members[key].orEmpty()) }
         }
         NoteGrouping.TRIAGE -> {
-            val duplicates = duplicateUuids(notes)
+            val found = duplicates(notes)
             val members = HashMap<TriageReason, MutableList<String>>()
             val keep = mutableListOf<String>()
             for (note in notes) {
-                val reason = triageReason(note, duplicates)
+                val reason = triageReason(note, found.copies, found.originals, now, zone)
                 if (reason != null) members.getOrPut(reason) { mutableListOf() }.add(note.uuid) else keep.add(note.uuid)
             }
             val sections = TriageReason.entries.mapNotNull { reason -> members[reason]?.let { Section(reason.title, it) } }

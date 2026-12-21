@@ -1,6 +1,6 @@
 # AlphaNote - Guide Utilisateur Complet
 
-Version du guide : 23 octobre 2026  
+Version du guide : 20 décembre 2026  
 Plateforme : macOS 14+
 
 ## 1. Vue d'ensemble
@@ -41,14 +41,14 @@ ouvre le premier résultat, Échap referme le volet. Clic droit pour les actions
 
 Volets éphémères :
 - **Demande en langage naturel** (`⌘K`) : une phrase, un mode choisi, une action
-  locale (voir §5.6). Dictée possible via le micro.
+  locale (voir §5.9). Dictée possible via le micro.
 - **Toast** en bas : retour des actions (archivée, copiée, mode appliqué…).
 
 ### 3.1 Création et suppression
 
 - `⌥⌘N`, le bouton en haut à droite, ou swiper au-delà de la dernière note.
-- Swiper depuis une note vide la supprime. Les notes vides sont supprimées quand la
-  fenêtre se cache (réglable).
+- Swiper depuis une note vide (ni texte, ni titre, ni épingle) la supprime. Les
+  notes vides sont supprimées quand la fenêtre se cache (réglable).
 - Supprimer une note non vide demande confirmation ; la suppression est logique
   (`soft delete`) pour la synchronisation.
 
@@ -60,10 +60,11 @@ Volets éphémères :
 - `⌥⌘L` : afficher / masquer le volet des notes · `⇧⌘F` : rechercher dans les notes.
 - `⌘K` : demande en langage naturel.
 - `⌥⌘R` : note vocale (enregistrer, puis terminer).
-- `⌥⌘1` … `⌥⌘5` : mode Texte, Math, Liste, Code, Minuteur.
+- `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre.
 - `⇧⌘L` (réglable) : convertir la note en liste.
 - `⌥⌘P` : épingler · `⌥⌘E` : archiver · `⌥⌘⌫` : supprimer.
-- `⌘F` : rechercher dans la note · `⌘,` : réglages · `⇧⌘H` : aide.
+- `⌘F` : rechercher dans la note (`⌘G` / `⇧⌘G` : suivant / précédent, `⌥⌘F` :
+  remplacer) · `⌘,` : réglages · `⇧⌘H` : aide.
 - Swipe horizontal (trackpad) dans l'éditeur.
 
 ## 5. Modes de note
@@ -79,30 +80,53 @@ Aucun mot-clé. Les adresses web sont cliquables.
 
 Activez avec `math` ou `math: Mon titre`.
 
-- Variables : `loyer: 900`. `nom: expr =` affiche aussi le résultat.
-- Résultat inline sur toute ligne terminée par `=`.
+- Variables : `loyer: 900`. `nom: expr =` affiche aussi le résultat ; `x = 5` définit
+  aussi une variable (`x = 7` plus bas la redéfinit, le nombre tapé reste). Une variable
+  garde son unité (`d: 5 km` puis `d + 300 m =`) ; au carré ou au cube, elle change
+  d'unité (`d: 5 m` puis `d² =` donne `25 m²`).
+- Résultat inline sur toute ligne terminée par `=`. Les résultats ont jusqu'à
+  4 décimales (davantage pour un très petit nombre : `1 mg to kg = 0.000001`).
 - Opérateurs `+ - * / ^`, parenthèses, `x` ou `×` pour multiplier, virgule décimale.
-- Fonctions : `sqrt`, `abs`, `round`, `floor`, `ceil`, `ln`, `log`, `log2`, `exp`,
-  `sin`, `cos`, `tan`, `min`, `max` ; factorielle `5!` ; constante `pi`.
-- Pourcentages : `50% of 200 =`, `prix - 15% =`, variables en pourcentage
-  (`tva: 21%` puis `total + tva =` ajoute 21 % de `total`).
-- Unités : `10 kg + 500 g =` (résultat dans la première unité), `12 km to mi =`,
-  `72°F to °C =`. Unités incompatibles : `⚠︎ unités incompatibles`.
-- Devises : `100 USD to EUR =`. Taux BCE (Frankfurter) avec repli, mis en cache
-  une heure. Pendant le chargement, la ligne affiche `…`.
+  Le moins porte sur la puissance (`-2^2 = -4`). Milliers `1 500` ou `1.000,50`,
+  notation scientifique `1e-3`, exposants `²` et `³`.
+- Fonctions : `sqrt`, `abs`, `round` (`round(2.5)` = 3, `round(-2.5)` = -3), `floor`, `ceil`, `ln`,
+  `log`, `log2`, `exp`, `sin`, `cos`, `tan`, `min`, `max` (`max(3,5)` ou `max(3;5)`) ;
+  factorielle `5!` ; constante `pi`.
+- Pourcentages : `50% of 200 =`, `prix - 15% =`, `(10+5)% of 200 =`, variables en
+  pourcentage (`tva: 21%` puis `total + tva =` ajoute 21 % de `total`).
+- Unités : longueurs, surfaces (`m²`, `ha`, `acre`), volumes (`l`, `cl`, `m³`, `gal`,
+  `cup` = tasse américaine, `tbsp`, `tsp`), masses (`µg` à `t`, `lb`, `oz`, `st`),
+  températures (`°C`, `°F`, `K`) et durées (`s`, `min`, `h`) : `10 kg + 500 g =`
+  (résultat dans la première unité), `12 km to mi =`, `10 in to cm =`, `72°F to °C =`.
+  Produits et quotients de grandeurs différentes permis (`8 h * 25 € =`) ; sommes
+  de natures différentes : `⚠︎ unités incompatibles`.
+- Devises : `100 USD to EUR =`. Taux BCE (Frankfurter) complétés par open.er-api.com,
+  mis en cache une heure. Pendant le chargement, la ligne affiche `…` ; une devise
+  qu'aucune source ne cote affiche `⚠︎ taux indisponible`.
 - `//` commence un commentaire. Les mots inconnus sont ignorés (`5 pommes + 3 =`).
-- Si une ligne avec `=` ne peut plus être évaluée, la partie droite est vidée.
+  Une conversion sans unité de départ connue (`5 to cm`, `5 pommes to cm`) n'a pas
+  de résultat, ni une unité inconnue à exposant (`2 m² + 50 dm² =`).
+- Si une ligne avec `=` ne peut plus être évaluée, un ancien résultat est vidé ; un
+  texte écrit à la main après le `=` est conservé.
+- Sur plusieurs appareils, une note reçue s'affiche telle qu'elle est arrivée : ses
+  résultats ne sont recalculés qu'à la prochaine modification faite sur cet appareil
+  (frappe, collage, `⌘K`, passage en math) ou à l'arrivée des taux de change. Deux
+  appareils qui calculent un peu autrement (taux, version de l'app) ne se réécrivent
+  donc pas l'un l'autre.
 
 ### 5.3 `list`
 
 Activez avec `list` ou `list: Courses`.
 
 - Chaque ligne non vide est un élément ; cliquez la case en marge pour cocher.
+  Un rappel, la ligne de thème et une image n'ont pas de case.
 - Une ligne cochée se termine par le déclencheur (défaut `/x`, réglable).
 - `# Titre`, `## Sous-titre` pour les sections ; `// texte` pour un commentaire.
 - Entrée après une ligne commençant par `- ` continue la puce ; Entrée sur une puce
   vide la retire.
-- `⇧⌘L` convertit n'importe quelle note (les virgules deviennent des lignes).
+- `⇧⌘L` convertit n'importe quelle note : les virgules deviennent des lignes, sauf
+  dans un nombre (`1,5 kg`) et sur une puce, un rappel, un thème ou une image.
+  Lignes vides et retraits restent ; une note déjà en liste garde ses lignes.
 
 ### 5.4 `code`
 
@@ -116,13 +140,24 @@ Activez avec `timer` ou `timer: focus`, ou via `⌘K` (« minuteur 25 min »).
   et en secondes (pas de 5 s).
 - Alarme : sonne à une heure donnée (ligne `alarm 07:30`), demain si l'heure
   est passée. « réveille-moi à 7h30 » ou « alarme à 14h » la crée déjà armée.
-- Le minuteur continue si vous changez de note ou cachez la fenêtre, et est
-  restauré au redémarrage.
+- Le minuteur continue si vous changez de note ou cachez la fenêtre. Au
+  lancement suivant, un minuteur ou une alarme en marche reprend, même si sa
+  note n'est pas ouverte. Celui qui est arrivé au bout pendant qu'AlphaNote
+  était fermée ne sonne pas après coup : le Mac le signale une fois (« … s'est
+  terminé à 07:30 pendant qu'AlphaNote était fermée ») ; le téléphone l'a fait
+  sonner par une notification, et s'il était éteint à ce moment, une
+  notification le dit au redémarrage.
+- Archiver la note ou la passer dans un autre mode arrête son minuteur, et le
+  toast le dit. Un minuteur à l'arrêt reprend le réglage de la note changé sur
+  un autre appareil.
 - Sonnerie au choix dans Réglages › Général › Minuteur : dix sonneries
   (Minuterie, Cloche, Téléphone, Réveil, Alerte, Montre, Sonar, Cristal, Bois,
   Pulsation) ou Verre (macOS) ; ▶︎ pour écouter.
 - À la fin : sonnerie en boucle jusqu'à « Arrêter la sonnerie », icône du Dock
-  qui rebondit.
+  qui rebondit. Un Mac en veille ne sonne pas : la sonnerie part à son réveil.
+- Sur le téléphone, app fermée, c'est une notification qui sonne : les
+  notifications d'AlphaNote doivent être autorisées (sur Android, un message
+  sous le cadran le rappelle, avec le chemin des réglages).
 - Espace démarre / met en pause.
 - « minuteur 25 min » depuis une note vide la transforme en minuteur ; depuis
   une note qui a du texte, un nouveau minuteur est créé et ouvert.
@@ -156,7 +191,12 @@ transcrit en même temps.
   « Terminer » ajoute la note vocale à la note, « Annuler » jette tout.
 - La transcription devient du texte ordinaire de la note (modifiable,
   cherchable, synchronisé). L'enregistrement s'écoute dans la barre sous
-  l'éditeur ; le supprimer laisse le texte.
+  l'éditeur ; le supprimer (après confirmation) laisse le texte.
+- Un enregistrement n'est jamais jeté sans le dire : il rejoint la note où il a
+  commencé, même vide et même si une autre note est affichée entre-temps ;
+  quitter l'app le termine d'abord. Le message de fin dit ce qui a été gardé.
+  La dictée de la barre de commande attend la fin de la note vocale (un seul
+  micro).
 - La transcription utilise la reconnaissance vocale du système, sur l'appareil
   quand la langue le permet, sinon par les serveurs d'Apple (ou de Google sur
   Android). Si elle est refusée ou indisponible, l'audio est gardé quand même
@@ -176,6 +216,8 @@ comment la liste est découpée. Les sections se replient.
 - **Par date** : l'ordre habituel.
 - **Par rayon** : le thème de chaque note. Écris `thème : Cuisine` sur une
   ligne (ou menu de la note › « Thème… ») : c'est du texte, il se synchronise.
+  La dernière ligne de ce genre compte ; changer ou retirer le thème ne touche
+  qu'à elle (et à ses répétitions), les autres lignes restent.
   Une note sans cette ligne reçoit un rayon **proposé**, calculé sur l'appareil
   (aucune IA, aucun réseau) : par ressemblance avec les notes déjà rangées,
   puis d'après le vocabulaire de cinq rayons (Informatique, Image & son,
@@ -186,10 +228,12 @@ comment la liste est découpée. Les sections se replient.
   minuteurs. Calcul local.
 - **Par mois de création**.
 - **Tri à faire** : ce qui est probablement à archiver ou à supprimer —
-  doublons probables (même début ; la plus ancienne est gardée), minuteurs,
-  liens seuls, notes d'une seule ligne. Le menu « … » d'une section archive
-  ou supprime (après confirmation) toute la section. Une note épinglée,
-  sécurisée ou portant une pièce jointe n'y figure jamais.
+  doublons probables (même titre et même texte en entier, première ligne,
+  thème et rappels compris, à la casse, aux accents et aux espaces près ; la
+  plus ancienne est gardée, dans « Le reste »), minuteurs,
+  liens seuls (presque rien d'autre que le lien), notes d'une seule ligne.
+  Le menu « … » d'une section archive ou supprime (après confirmation) toute la section. Une note épinglée,
+  sécurisée, portant une pièce jointe ou un rappel à venir n'y figure jamais.
 
 **Ranger avec JEV** (même menu) : à ta demande seulement, le titre et le début
 de chaque note sans thème sont envoyés à ton serveur JEV, qui choisit un rayon
@@ -208,33 +252,119 @@ ignorées. Relancer l'import complète les notes déjà importées, sans doublon
 Une phrase est **classée** dans un mode, puis une action locale est appliquée.
 L'IA ne rédige qu'une chose : une formule, en mode math.
 
-- `math` : l'expression est notée dans la note, calculée par la note. Une
-  demande en mots (« aire d'un cercle de rayon 3 », « mensualité d'un prêt de
-  200 000 € à 3 % sur 20 ans ») devient une formule rédigée par l'IA (une
-  dizaine de secondes), marquée « formule proposée par l'IA, à vérifier ».
-  Désactivable dans Réglages › IA.
-- `list` : les éléments (virgules) deviennent une liste cochable. Un lien de
-  recette devient la liste de ses ingrédients (lue dans la page, sans IA).
-- `timer` : crée une note minuteur / chrono / alarme (« sonne à 18h15 »).
-- `code` : passe la note en mode code.
-- `plain` : rien n'est appliqué.
+- `math` : l'expression est notée dans la note, calculée par la note
+  (« 12 * 8 », « 3 x 12 », « 100 USD to EUR » : le résultat s'affiche dès que
+  les taux sont chargés). Une demande en mots (« aire d'un cercle de rayon 3 »,
+  « mensualité d'un prêt de 200 000 € à 3 % sur 20 ans ») devient une formule
+  rédigée par l'IA (une dizaine de secondes), marquée « formule proposée par
+  l'IA, à vérifier ». L'IA n'invente pas de donnée : s'il en manque une
+  (« combien de temps pour rembourser 5000 € » ne dit pas combien par mois),
+  rien n'est écrit et la barre dit ce qui manque. Une formule qui contient un
+  nombre absent de la demande est refusée, sauf les petits entiers, les
+  puissances de dix et les conversions courantes (60, 24, 1000…), que l'IA peut
+  ajouter ; une demande qui écrit un nombre en lettres n'est pas contrôlée. Le
+  sens de la formule n'est jamais vérifié : relis-la. Désactivable dans
+  Réglages › IA.
+- `list` : les éléments (« courses : pain, lait », « ajoute du beurre et des
+  œufs ») s'ajoutent à la liste ouverte. Une note de texte n'est jamais
+  remplacée : la liste va dans une nouvelle note. « Transforme cette note en
+  liste » (ou « en liste ») convertit la note entière, chaque ligne gardée. Un
+  lien de recette donne la liste de ses ingrédients (lue dans la page, sans IA).
+- `timer` : crée une note minuteur / chrono / alarme (« minuteur 1h30 »,
+  « sonne à 18h15 »). Un rappel daté (« rappelle-moi d'appeler le dentiste
+  demain à 9h », « rappel le 24 décembre à 18h : acheter du pain ») devient une
+  ligne de rappel ordinaire (`rappel 2026-12-24 18:00 : notification, sonnerie`)
+  sous le texte de la tâche, dans la note si elle est vide, sinon dans une
+  nouvelle note. Une alarme sans jour (« mets une alarme à 7h ») reste une
+  alarme armée ; avec un jour (« alarme demain à 7h »), elle devient un rappel
+  daté. « Soir » ne compte que dit avec le jour ou l'heure (« demain soir à
+  8h », « 8h du soir ») : dans la tâche (« préparer le dîner de ce soir »), il
+  ne change pas l'heure. Une date qu'AlphaNote ne sait pas lire (« la semaine
+  prochaine ») n'est pas devinée : rien n'est programmé et la barre dit
+  pourquoi. Un rappel ou une alarme qui se répète (« tous les lundis »,
+  « chaque matin », « toutes les 2 heures ») n'est pas pris en charge : rien
+  n'est programmé, plutôt qu'un seul rappel qui ferait manquer les suivants,
+  et la barre cite les mots en cause. Seule l'échéance compte : une répétition
+  qui fait partie de la tâche, après les deux-points (« rappel demain à 9h :
+  planning de chaque semaine ») ou après un nom (« le planning de chaque
+  semaine »), ne bloque pas le rappel.
+- `code` : passe la note en mode code, quand la demande parle de la note
+  (« passe cette note en code ») ou que la note est vide. AlphaNote n'écrit
+  pas de code : « écris une fonction… » laisse la note telle quelle.
+- `plain` : rien n'est appliqué, et la barre le dit.
 
-Pendant la saisie, une pastille `MODE ?` montre la prévision par mots-clés. Après
-envoi, le toast indique `Mode X via JEV` ou `via mots-clés`, et la raison si le
-serveur JEV n'a pas répondu.
+Qui classe : le serveur JEV s'il est configuré (Réglages › IA) ; sans lui, ou
+s'il ne répond pas, le modèle local de l'appareil ; en dernier recours, les
+mots-clés. Le toast dit `Mode X via JEV`, `via modèle local` ou `via
+mots-clés`, avec la raison quand le serveur JEV n'a pas répondu, quelle que
+soit la source qui a pris le relais. Un serveur injoignable est laissé de côté
+deux minutes, pour ne pas faire attendre chaque demande (« Tester le serveur »
+le réessaie aussitôt).
 
-La recherche du volet des notes combine filtre texte et similarité sémantique
-locale (embeddings hash-64, aucun réseau).
+Pendant la saisie, une pastille `MODE ?` montre la prévision par mots-clés (Mac
+et Android).
+
+Le résultat va toujours à la note d'où la demande est partie, et ce qui y a été
+tapé pendant l'attente est gardé. Échap ou ✕ pendant l'attente annule la
+demande : rien n'est écrit, même si la réponse arrive ensuite. Quand rien n'est
+écrit (rien de reconnu, donnée manquante, formule refusée), la demande reste
+dans la barre pour être corrigée, et le message reste affiché le temps de le
+lire.
+
+La recherche du volet des notes montre d'abord les notes qui contiennent le
+texte tapé, puis, sous « Notes proches », celles qui partagent un mot avec la
+recherche (pluriel et accents ignorés), classées par similarité locale (aucun
+réseau). Sans rien de proche : « Aucun résultat ».
+
+### 5.10 Rappels
+
+Un rappel est une ligne de la note :
+
+```
+rappel 2026-12-24 18:00 : notification, sonnerie
+```
+
+- Date `AAAA-MM-JJ`, heure `HH:MM` sur 24 h, puis les natures :
+  `notification`, `sonnerie`, `vibration`. Une date ou une heure qui n'existe
+  pas (`2026-02-30`, `24:00`) est ignorée, sur tous les appareils.
+- Pour l'ajouter : « Rappel… » dans le menu de la note (Mac, Android), ou une
+  demande ⌘K (« rappelle-moi d'appeler le dentiste demain à 9h », voir §5.9).
+  Effacer la ligne annule le rappel. Une note sécurisée n'a pas de rappel.
+- La notification porte le titre de la note et l'heure, et s'affiche même si
+  AlphaNote est fermée. Sur Android, un rappel dont l'heure passe pendant que
+  le téléphone est éteint est signalé une fois, sans sonnerie, au redémarrage.
+- Chaque appareil programme ses propres alertes à partir du texte de la note :
+  un rappel écrit sur le Mac sonne aussi sur le téléphone après la
+  synchronisation, et un rappel effacé ou une note supprimée ailleurs ne sonne
+  plus.
+- Sonnerie : sur Android, celle choisie pour les minuteurs ; sur Mac et
+  iPhone, celle-ci quand AlphaNote est ouverte, sinon le son de notification
+  du système. Vibration : Android seulement (le Mac et l'iPhone l'ignorent).
+- Changement d'heure : une heure sautée au passage à l'heure d'été (02:30)
+  sonne une heure plus tard (03:30) ; une heure vécue deux fois au passage à
+  l'heure d'hiver sonne la première fois. En voyage, le rappel suit l'heure
+  locale du nouveau fuseau.
+- Les notifications d'AlphaNote doivent être autorisées (Réglages Système ›
+  Notifications sur le Mac ; demandé au premier rappel sur Android) : si elles
+  sont refusées, un message le dit quand le rappel est ajouté. Android 12 :
+  sans l'accès « Alarmes et rappels », le rappel peut arriver avec quelques
+  minutes de retard.
+- iPhone : les rappels des notes (écrits ici ou sur un autre appareil)
+  s'affichent ; le menu « Rappel… » n'y existe pas encore.
 
 ## 6. Réglages
 
 ### 6.1 Général
 
 - Raccourci global : activé, combinaison (cliquez le champ puis appuyez).
-  Le raccourci est physique : l'étiquette suit la disposition du clavier.
+  Le raccourci est physique : l'étiquette suit la disposition du clavier. Une
+  combinaison déjà prise par une autre app est refusée (ligne rouge sous le
+  champ) et l'ancienne reste active. Sans modificateur, seules les touches F1 à
+  F20 sont acceptées.
 - Toujours au premier plan.
 - Afficher dans le Dock / dans la barre des menus (l'un des deux reste actif).
 - Supprimer les notes vides à la fermeture.
+- Minuteur : sonnerie de fin (voir §5.5).
 
 ### 6.2 Apparence
 
@@ -246,7 +376,10 @@ locale (embeddings hash-64, aucun réseau).
 ### 6.3 Synchronisation
 
 - Nextcloud : activation, serveur, utilisateur, mot de passe d'application,
-  intervalle, test, sync manuelle.
+  intervalle, test, sync manuelle. Le mot de passe tapé est gardé dans le
+  trousseau dès que la synchro est activée, que le champ est validé (Entrée)
+  ou que la page est quittée.
+- Réseau local : synchro Wi-Fi directe avec un téléphone (voir 7.3).
 - Imports : Nextcloud Notes (dossier .md/.txt) et Apple Notes.
 
 ### 6.4 IA
@@ -258,15 +391,30 @@ locale (embeddings hash-64, aucun réseau).
   facultatif).
 - Rédaction de formules : Apple Intelligence sur l'appareil quand il est
   disponible (Mac M1 ou plus récent, iPhone 15 Pro ou plus récent), sinon le
-  serveur JEV s'il est configuré.
-- URL du serveur, délai, test.
+  serveur JEV s'il est configuré. Avec les deux, « Rédiger d'abord avec »
+  choisit lequel essaie en premier ; l'autre sert de secours. Par défaut,
+  Apple Intelligence : la demande reste sur l'appareil. Sur Android, seul le
+  serveur JEV rédige.
+- URL du serveur, délai. « Tester le serveur » envoie une demande dont la
+  réponse est connue (« minuteur 5 minutes » doit donner `timer`) ; « Tester
+  une formule » fait rédiger une formule par le serveur (7 à 20 s). Les deux
+  testent ce qui est saisi, même pas encore enregistré.
 - Jeton d'accès (ID et secret) : pour un serveur publié derrière Cloudflare Access
   (ex. `https://jev.cobaltfilms.be`), joignable sans VPN. Le secret reste dans le
   trousseau. Vide pour un serveur du réseau local ou de Tailscale.
-- Transparence : le schéma exact envoyé est affiché (un champ `mode`, enum).
-- Sans serveur, AlphaNote reste sur les mots-clés et l'écran le dit.
+- Transparence : le schéma exact envoyé est affiché (un champ `mode`, enum),
+  ainsi que les instructions du rangement par rayon et celles des formules.
+- « Moteurs en service » dit qui classe et qui rédige vraiment : sans URL, même
+  avec le serveur activé, c'est le modèle local (« Modèle local (aucune URL) »).
 
-### 6.5 Mises à jour
+### 6.5 Coffre
+
+- Fermeture automatique après 1 minute à 1 heure sans usage ; « Verrouiller
+  maintenant ».
+- « Oublier le mot de passe sur cet appareil » : les notes sécurisées restent
+  chiffrées, il faudra ressaisir le mot de passe maître pour les lire ici.
+
+### 6.6 Mises à jour
 
 - Appcast (par défaut `appcast.json` du dépôt GitHub d'AlphaNote), vérifié au
   lancement et à la demande.
@@ -280,24 +428,47 @@ locale (embeddings hash-64, aucun réseau).
   Les versions jusqu'à la 0.6.2 n'avaient pas cette vérification : elles
   installaient la mise à jour sans contrôler sa signature.
 
-### 6.6 Avancé
+### 6.7 Avancé
 
 - Dossier de la base : affichage, déplacement (copie + relance), Finder.
-- Export JSON (toutes les notes actives) et Markdown (un fichier par note).
+- Export JSON (toutes les notes actives, au format de la synchronisation) et Markdown (un fichier par note, dans un nouveau dossier « AlphaNote export <date> » : un fichier existant n'est jamais remplacé).
 
 ## 7. Synchronisation Nextcloud
 
 ### 7.1 Pré-requis
 
-- URL Nextcloud (HTTPS recommandé), identifiant, mot de passe d'application.
+- URL Nextcloud en `https://` (une adresse `http://` est refusée, sauf
+  `localhost`), identifiant, mot de passe d'application.
 
 ### 7.2 Détails techniques
 
-- Dossier distant `AlphaNote/notes/` + `manifest.json` ; un JSON par UUID.
+- Dossier distant `AlphaNote/notes/`, un JSON par UUID (le `manifest.json`
+  écrit à côté n'est lu par aucune app : il sert à qui parcourt le dossier).
 - Sync toutes les N minutes, 30 s après une modification locale, et au lancement.
+- Sur iPhone, iOS suspend l'app peu après sa sortie : une modification en attente part alors tout de suite, dans le temps qu'iOS accorde (une trentaine de secondes) ; sinon elle part au retour dans l'app.
 - Les notes distantes dont l'ETag n'a pas changé ne sont pas re-téléchargées.
 - Conflit : `updatedAt` le plus récent gagne, puis `lastModifiedByDeviceId`.
 - Suppressions propagées ; tombstones purgés après 30 jours.
+- Une note sécurisée ne part que chiffrée : si son texte ne l'est pas encore
+  (coffre fermé), elle reste sur l'appareil et l'état de la synchro le dit.
+
+### 7.3 Synchronisation Wi-Fi avec un téléphone
+
+- Sur le Mac : Réglages › Synchronisation › Réseau local, « Synchroniser sur
+  le réseau local ». La ligne d'état dit si le Mac est annoncé sur le Wi-Fi ;
+  si macOS a refusé l'accès au réseau local, autorisez AlphaNote dans
+  Réglages Système › Confidentialité et sécurité › Réseau local.
+- « Appairer un téléphone » affiche un code de 16 caractères, valable
+  5 minutes et une seule fois ; à recopier sur le téléphone (Réglages › Mac
+  sur le Wi-Fi). Après 5 codes faux, il est annulé : générez-en un nouveau.
+- Ensuite, le téléphone synchronise au lancement, toutes les 2 minutes et
+  après une modification, tant que les deux appareils sont sur le même réseau.
+- **Après la mise à jour depuis la 0.6.2** : l'ancienne synchro Wi-Fi n'était
+  pas chiffrée ; ses appairages sont effacés des deux côtés. Appairez de
+  nouveau (AlphaNote à jour sur le Mac et sur le téléphone). Le Mac le dit une
+  fois dans la fenêtre des notes, le téléphone une fois dans sa liste.
+- Limites : le texte des notes seulement (les images et notes vocales passent
+  par Nextcloud) ; « Retirer » dans les réglages du Mac révoque un téléphone.
 
 ## 8. Données, stockage, sécurité
 
@@ -314,12 +485,27 @@ locale (embeddings hash-64, aucun réseau).
 
 ## 9. Dépannage
 
-- **Raccourci muet** : vérifiez Réglages › Général ; une autre app peut l'utiliser.
+- **Raccourci muet** : vérifiez Réglages › Général ; une ligne rouge sous le
+  champ dit si une autre app utilise déjà la combinaison.
 - **Sync en erreur** : « Tester la connexion » ; vérifiez le WebDAV
   (`remote.php/dav/files/<utilisateur>/`).
+- **« Nextcloud doit être en https:// »** : depuis la version qui suit la
+  0.6.2, une adresse `http://` est refusée (le mot de passe d'application et
+  les notes circuleraient en clair). Activez HTTPS sur le serveur (certificat
+  Let's Encrypt, ou le proxy de votre box), puis saisissez l'adresse en
+  `https://`.
+- **Le téléphone ne trouve plus le Mac** : vérifiez la ligne d'état sous
+  « Synchroniser sur le réseau local » ; après la mise à jour depuis la 0.6.2,
+  appairez de nouveau (voir 7.3).
 - **Devise `…`** : taux en cours de chargement, ou pas de réseau.
 - **Base introuvable** : Réglages › Avancé › Afficher dans le Finder. Si le dossier
-  configuré est inaccessible, AlphaNote revient au dossier par défaut et l'indique.
+  choisi est inaccessible au lancement (disque pas encore monté), AlphaNote le
+  dit : « Réessayer » une fois le disque monté, ou le dossier par défaut pour
+  cette session seulement (le réglage est gardé). Un dossier qui ne reviendra
+  pas s'oublie avec « Toujours utiliser le dossier par défaut ». Pendant ce
+  repli, les rappels et minuteurs des autres notes ne sont pas retirés. Si la base ne s'ouvre pas du
+  tout, AlphaNote le dit aussi sans toucher au fichier ; en continuant, rien de
+  la session n'est conservé et la synchronisation reste arrêtée.
 - **Note disparue** : volet des notes › Archives ; notes vides supprimées à la
   fermeture (réglable).
 
