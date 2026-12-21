@@ -21,12 +21,7 @@
 ### Global Hotkey
 - ⌥A (Option+A) toggles the note window from any app
 - Configurable in Settings
-- Uses NSEvent global and local monitors
-
-### Smart Paste
-- Paste images → trigger OCR via Apple Vision framework
-- Extracted text replaces or appends to note content
-- Offline, on-device processing
+- Carbon `RegisterEventHotKey` (system-wide, no Accessibility permission); a combination already taken by another app is refused, shown in Settings, and the previous one stays active
 
 ### Keyword Modes
 
@@ -42,11 +37,6 @@
 - Parse expressions like `10 km to mi`, `72 kg to lbs`, `100°F to °C`
 - Currency via Frankfurter / open.er-api (no key), fetched asynchronously, 1-hour cache; the note shows `…` until rates arrive
 - Parse `10 USD to JPY` style input
-
-### OCR
-- Apple Vision framework for on-device text recognition
-- Triggered by pasting image data into a note
-- Completely offline
 
 ### Search & Replace
 - Quick search across all notes
@@ -78,6 +68,11 @@ be turned into a formula **written by the model** (`FormulaDraftFeature`,
 ~10 s, but the no-thinking answers were wrong on simple cases). Guardrails:
 - the formula is kept only if every word is a known function, `pi` or a
   variable it defines, and the note actually computes the last line;
+- no invented data (2026-11-21, after a made-up monthly payment produced a
+  well-computed wrong answer): every number must come from the request or be
+  a universal conversion/constant (`KnownNumbers`), and when a value is
+  missing the model answers `{"manque": "…"}` — nothing is written and the
+  status line names what is missing;
 - it is written under a `// … formule proposée par l'IA (modèle), à vérifier`
   comment, and the status line says so;
 - only the request is sent, never note content; Settings → AI shows the exact
@@ -105,19 +100,29 @@ failure. This replaced the recipe part of the removed remote-context module.
   (`math | list | timer | code | plain`).
 
 **How routing works**
-1. If enabled and a JEV server is configured, `JEVClient.decider` posts to
-   `POST /v1/decision` with a one-field enum schema (`mode`) whose per-mode
-   descriptions do the heavy lifting.
+1. If enabled and a JEV server is configured (URL set), `JEVClient.decider`
+   posts to `POST /v1/decision` with a one-field enum schema (`mode`) whose
+   per-mode descriptions do the heavy lifting.
 2. A valid answer routes via **JEV**.
-3. Any failure — server unreachable, incomplete answer, rejected schema, no
-   mode chosen — falls back **frankly** to the deterministic
-   `KeywordIntentRouter`, and the failure reason is carried on the decision.
+3. Without a server, or on any failure — server unreachable, incomplete answer,
+   rejected schema, no mode chosen — the on-device classifier
+   (`LocalModeClassifier`) decides when it is confident enough (≥ 0.45), via
+   **modèle local**; otherwise the deterministic `KeywordIntentRouter` decides,
+   via **mots-clés**. The server failure reason is carried on the decision
+   whichever source answered. An unreachable server is skipped for two minutes
+   (`JEVReachability`), so each request does not wait for the timeout again.
+4. Deterministic local code then acts on the note of the request, re-read when
+   the result is written; a text note is never overwritten (lists go to a new
+   note), and a request can be cancelled (Esc / ✕) before anything is written.
 
 **Transparency (non-negotiable)**
-- Every decision carries its `source` (`JEV` or `mots-clés`); the UI badge shows
-  `MODE · source` and the status line names the JEV failure when it fell back.
-- Settings → AI shows the exact schema sent to the server and a "Tester le
-  serveur" probe. Nothing is silent.
+- Every decision carries its `source` (`JEV`, `modèle local` or `mots-clés`);
+  the toast says `Mode X via source — what was done`, and names the JEV failure
+  when another source answered. While typing, a `MODE ?` pill shows the keyword
+  guess (Mac and Android).
+- Settings → AI shows the exact schemas sent to the server, the engines really
+  in use, and two probes on the typed settings: "Tester le serveur" (a decision
+  with a known answer) and "Tester une formule". Nothing is silent.
 - Confidence scores are never used on their own to decide; an incomplete answer
   is a failure, not a half-success.
 
@@ -133,7 +138,6 @@ entire embedded local runtime (MLX / GGUF / llama.cpp, registry, diagnostics).
 - **Math Parser**: Custom recursive-descent parser (safe for untrusted input, NOT NSExpression)
 - **Collections**: swift-collections (OrderedCollections) for deterministic note ordering
 - **Currency API**: Frankfurter (ECB) with open.er-api.com fallback, async, 1-hour cache (`CurrencyRateService`); never blocks the editor
-- **OCR**: Apple Vision VNRecognizeTextRequest (offline)
 
 ### Database Schema (v1)
 
@@ -158,7 +162,7 @@ entire embedded local runtime (MLX / GGUF / llama.cpp, registry, diagnostics).
 ### Project Structure
 ```
 Sources/AlphaNote/
-├── AlphaNoteApp.swift          # @main entry, menus, AppDelegate (hotkey, status item, theme, window levels)
+├── AlphaNoteApp.swift          # @main entry (AppKit lifecycle, no SwiftUI scene), AppDelegate (hotkey, status item, theme, window levels)
 ├── Database/
 │   └── DatabaseManager.swift   # GRDB singleton, migrations, safe fallback + relocation
 ├── Models/
@@ -169,11 +173,13 @@ Sources/AlphaNote/
 │   ├── NoteStore.swift         # notes, debounced saves, modes, toast
 │   └── AIStore.swift           # JEV routing → deterministic local action
 ├── UI/
+│   ├── MainMenu.swift              # Menu bar (AppKit), Notes commands and shortcuts
 │   ├── NoteWindowController.swift  # Floating window, frame autosave, Esc
 │   ├── NoteListView.swift          # Main view: top bar, editor, overlay sidebar, ⌘K, toast
 │   ├── Editor/NoteEditorView.swift # ONE NSTextView for plain/math/list/code (decoration only)
 │   ├── NoteViews/TimerNoteView.swift
-│   ├── SettingsView.swift          # General, Apparence, Sync, IA, Mises à jour, Avancé
+│   ├── SettingsView.swift          # Panes: Général, Apparence, Sync, IA, Coffre, Mises à jour, Avancé
+│   ├── Settings/SettingsWindowController.swift  # Settings window, built on demand (never at launch)
 │   ├── Settings/HotkeyRecorderView.swift
 │   └── Theme/AlphaNoteTheme.swift  # « Encre & or » palette
 ├── Evaluation/
@@ -204,14 +210,14 @@ Sources/AlphaNote/
 - [x] Global hotkey (⌥A)
 - [x] Status bar icon
 - [x] Swipe navigation between notes
-- [x] Settings (4 tabs)
+- [x] Settings window (Général, Apparence, Synchronisation, IA, Coffre, Mises à jour, Avancé)
 
 ### Phase 2 — Polish (2026-10-23 : single-editor rewrite)
 - [x] Smooth animations and transitions (overlay sidebar, ⌘K field, toast)
-- [x] Keyboard shortcuts within notes (modes ⌥⌘1-5, pin, archive, delete, prev/next)
+- [x] Keyboard shortcuts within notes (modes ⌥⌘1-6, pin, archive, delete, prev/next)
 - [x] Search across notes (text + local semantic, ⇧⌘F)
 - [x] Find within note (⌘F find bar)
-- [ ] Smart paste with OCR (Apple Vision)
+- [ ] Smart paste with OCR (Apple Vision) — not built yet: paste an image, recognise its text on the device with `VNRecognizeTextRequest` (offline), insert the text into the note. Nothing in the code does this today (no Vision call, no image paste handler); Android would need its own on-device recogniser, a decision to take separately (no proprietary dependency in a GPL-3.0-only app).
 - [x] Note pinning UI
 - [x] Theme support (light/dark/auto, applied app-wide)
 - [x] Custom font size
@@ -252,7 +258,7 @@ Sources/AlphaNote/
 - [x] Checklist mode
 - [x] Code editor mode
 - [x] Timer modes (stopwatch, countdown, alarm)
-- [x] Settings (general, appearance, sync, AI, updates, advanced)
+- [x] Settings (general, appearance, sync, AI, vault, updates, advanced)
 - [ ] OCR paste (Phase 2)
 - [x] Search (Phase 2)
 - [ ] Replace (Phase 2)

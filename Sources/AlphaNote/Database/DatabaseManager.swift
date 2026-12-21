@@ -12,10 +12,54 @@ final class DatabaseManager {
     ]
 
     private var dbQueue: DatabaseQueue?
+    private let defaults: UserDefaults
+    /// Dossier par défaut de la base (un dossier temporaire dans les tests).
+    private let defaultDirectory: URL
 
-    /// Message affiché dans Réglages › Avancé si l'emplacement configuré n'a pas
-    /// pu être ouvert (AlphaNote retombe alors sur le dossier par défaut).
-    private(set) var setupErrorMessage: String?
+    /// Ce qui n'a pas pu s'ouvrir au lancement. Nil : la base choisie est ouverte.
+    enum SetupProblem: Equatable {
+        /// Le dossier choisi ne s'ouvre pas (disque ou partage pas encore
+        /// monté…) : la base du dossier par défaut sert pour cette session
+        /// seulement. Le réglage est gardé pour le lancement suivant.
+        case usingDefaultFolder(configured: URL)
+        /// Aucune base ne s'ouvre (fichier abîmé, droits…) : base vide en
+        /// mémoire, rien de la session n'est gardé. Le fichier n'est pas touché.
+        case temporary(file: URL)
+    }
+
+    /// Dit au lancement (alerte) et dans Réglages › Avancé.
+    private(set) var setupProblem: SetupProblem?
+
+    /// Fichier réellement ouvert. Nil : base en mémoire (ou pas encore ouverte).
+    private(set) var openedFileURL: URL?
+
+    /// La base est une base de secours en mémoire : ni synchro, ni Wi-Fi, ni
+    /// rappels ou minuteurs recalculés d'après elle (elle est vide, ce qui
+    /// effacerait ceux des vraies notes).
+    var isTemporary: Bool {
+        if case .temporary = setupProblem { return true }
+        return false
+    }
+
+    /// La base ouverte est celle que l'utilisateur a choisie. Faux pendant un
+    /// repli (dossier par défaut ou base en mémoire) : ses notes ne sont pas
+    /// toutes les vraies notes, alors rien n'est retiré d'après elle (rappels
+    /// en attente, minuteurs en marche des notes absentes).
+    var isChosenDatabaseOpen: Bool {
+        setupProblem == nil
+    }
+
+    /// Message affiché dans Réglages › Avancé.
+    var setupErrorMessage: String? {
+        switch setupProblem {
+        case nil:
+            return nil
+        case let .usingDefaultFolder(configured):
+            return "Impossible d'ouvrir la base dans « \(configured.path) ». Pour cette session, AlphaNote utilise le dossier par défaut ; le dossier choisi resservira au prochain lancement."
+        case let .temporary(file):
+            return "Impossible d'ouvrir la base de données « \(file.path) » (le fichier n'a pas été modifié) : les notes de cette session ne seront pas conservées, et la synchronisation est arrêtée."
+        }
+    }
 
     /// Notes renumérotées à l'ouverture parce que leur UUID n'était pas valide
     /// (voir `quarantineInvalidNoteUUIDs`). Vide en temps normal.
@@ -30,16 +74,20 @@ final class DatabaseManager {
 
     static let quarantineStateKey = "quarantinedNoteUUIDs"
 
+    /// Le fichier de la base : celui qui est ouvert, sinon celui du dossier
+    /// choisi (base en mémoire : le fichier qui n'a pas pu s'ouvrir).
     var databaseFileURL: URL {
-        databaseDirectoryURL.appendingPathComponent(Self.defaultDatabaseFilename)
+        openedFileURL ?? databaseDirectoryURL.appendingPathComponent(Self.defaultDatabaseFilename)
     }
 
+    /// Dossier choisi dans Réglages › Avancé, sinon le dossier par défaut. Il
+    /// n'est jamais créé ici : un dossier choisi absent (disque pas monté,
+    /// dossier cloud pas encore là) ne doit pas être remplacé par un dossier vide.
     var databaseDirectoryURL: URL {
-        let storedPath = UserDefaults.standard.string(forKey: Self.databaseLocationUserDefaultsKey)
-        let resolvedPath = Self.resolveDatabaseDirectoryPath(storedPath)
-        let directoryURL = URL(fileURLWithPath: resolvedPath, isDirectory: true)
-        try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-        return directoryURL
+        let storedPath = defaults.string(forKey: Self.databaseLocationUserDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedPath = storedPath.isEmpty ? defaultDirectory.path : (storedPath as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: resolvedPath, isDirectory: true)
     }
 
     static func defaultDatabaseDirectoryPath() -> String {
@@ -53,36 +101,69 @@ final class DatabaseManager {
         return (candidate as NSString).expandingTildeInPath
     }
 
-    private init() {}
+    private init() {
+        defaults = .standard
+        defaultDirectory = URL(fileURLWithPath: Self.defaultDatabaseDirectoryPath(), isDirectory: true)
+    }
+
+    /// Tests : un gestionnaire à part, avec ses propres réglages et son propre
+    /// dossier par défaut (temporaire). Jamais la base de l'utilisateur.
+    init(defaults: UserDefaults, defaultDirectory: URL) {
+        self.defaults = defaults
+        self.defaultDirectory = defaultDirectory
+    }
 
     // MARK: - Ouverture
 
     func setup() {
         if dbQueue != nil { return }
 
-        let preferredURL = resolvedDatabaseFileURL()
+        let configuredDirectory = databaseDirectoryURL
+        let isDefault = configuredDirectory.standardizedFileURL == defaultDirectory.standardizedFileURL
+        if isDefault {
+            try? FileManager.default.createDirectory(at: defaultDirectory, withIntermediateDirectories: true)
+        }
+        let preferredURL = configuredDirectory.appendingPathComponent(Self.defaultDatabaseFilename)
+        Self.migrateLegacyDatabaseFileIfNeeded(to: preferredURL, isDefaultDirectory: isDefault)
         if let queue = openQueue(at: preferredURL) {
-            dbQueue = queue
+            use(queue, file: preferredURL)
             return
         }
 
-        // Repli : dossier par défaut, sans toucher à la base existante.
-        let defaultDirectory = URL(fileURLWithPath: Self.defaultDatabaseDirectoryPath(), isDirectory: true)
+        // Repli : dossier par défaut, pour cette session seulement. Le réglage
+        // est gardé : au lancement suivant (disque monté), le dossier choisi
+        // resservira. Rien n'est touché dans le dossier choisi.
         try? FileManager.default.createDirectory(at: defaultDirectory, withIntermediateDirectories: true)
         let fallbackURL = defaultDirectory.appendingPathComponent(Self.defaultDatabaseFilename)
         if fallbackURL.standardizedFileURL != preferredURL.standardizedFileURL, let queue = openQueue(at: fallbackURL) {
-            setupErrorMessage = "Impossible d'ouvrir la base dans « \(preferredURL.deletingLastPathComponent().path) ». AlphaNote utilise le dossier par défaut."
-            UserDefaults.standard.removeObject(forKey: Self.databaseLocationUserDefaultsKey)
-            dbQueue = queue
+            setupProblem = .usingDefaultFolder(configured: configuredDirectory)
+            use(queue, file: fallbackURL)
             return
         }
 
-        // Dernier recours : base en mémoire, pour que l'app démarre quand même.
-        setupErrorMessage = "Impossible d'ouvrir la base de données : les notes de cette session ne seront pas conservées."
+        // Dernier recours : base vide en mémoire, pour que l'app démarre quand
+        // même. Le fichier qui ne s'ouvre pas n'est ni renommé ni réécrit.
+        setupProblem = .temporary(file: preferredURL)
+        openedFileURL = nil
         if let queue = try? DatabaseQueue() {
             dbQueue = queue
             try? migrate(queue)
         }
+    }
+
+    private func use(_ queue: DatabaseQueue, file: URL) {
+        dbQueue = queue
+        openedFileURL = file
+    }
+
+    /// « Réessayer » de l'alerte du lancement (disque monté, fichier mis de
+    /// côté) : à n'appeler qu'avant toute lecture de notes.
+    func retrySetup() {
+        dbQueue = nil
+        openedFileURL = nil
+        setupProblem = nil
+        quarantinedNotes = []
+        setup()
     }
 
     // MARK: - Quarantaine des identifiants invalides
@@ -162,11 +243,21 @@ final class DatabaseManager {
     }
 
     /// Tests : base vierge en mémoire, jamais le fichier de l'utilisateur.
-    func useInMemoryDatabaseForTesting() throws {
+    /// `unopenedFile` : comme au lancement quand ce fichier ne s'ouvre pas
+    /// (base de secours, `isTemporary`).
+    func useInMemoryDatabaseForTesting(unopenedFile: URL? = nil) throws {
+        try useInMemoryDatabaseForTesting(setupProblem: unopenedFile.map { .temporary(file: $0) })
+    }
+
+    /// Tests : base vierge en mémoire, comme au lancement avec ce problème
+    /// (`.usingDefaultFolder` : repli sur le dossier par défaut).
+    func useInMemoryDatabaseForTesting(setupProblem problem: SetupProblem?) throws {
         let queue = try DatabaseQueue()
         try migrate(queue)
         quarantinedNotes = []
         dbQueue = queue
+        openedFileURL = nil
+        setupProblem = problem
     }
 
     /// Tests : rejoue la quarantaine sur la base ouverte.
@@ -186,11 +277,27 @@ final class DatabaseManager {
     /// Copie la base (après checkpoint WAL) dans `directory` et mémorise ce
     /// dossier. L'app doit être relancée ensuite ; l'ancien fichier est conservé.
     func relocateDatabase(to directory: URL) throws {
+        // Base de secours en mémoire : rien à copier (le fichier ne s'ouvre pas).
+        guard !isTemporary else { throw DatabaseRelocationError.noOpenDatabase }
         let fm = FileManager.default
-        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(Self.defaultDatabaseFilename)
+        // Repli sur le dossier par défaut et le dossier choisi est revenu (disque
+        // monté) avec sa base : la remplacer par celle du repli la mettrait de
+        // côté. Il suffit de relancer AlphaNote pour la rouvrir.
+        if case let .usingDefaultFolder(configured) = setupProblem,
+           directory.standardizedFileURL == configured.standardizedFileURL,
+           fm.fileExists(atPath: destination.path) {
+            throw DatabaseRelocationError.chosenFolderIsBack
+        }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let source = databaseFileURL
-        guard destination.standardizedFileURL != source.standardizedFileURL else { return }
+        guard destination.standardizedFileURL != source.standardizedFileURL else {
+            // La base ouverte est déjà là : ce dossier devient le dossier
+            // choisi. Pendant un repli, choisir le dossier par défaut oublie
+            // ainsi un dossier qui ne reviendra pas (NAS retiré…).
+            rememberDatabaseFolder(directory)
+            return
+        }
 
         if let dbQueue {
             _ = try dbQueue.writeWithoutTransaction { db in
@@ -202,7 +309,29 @@ final class DatabaseManager {
             try fm.moveItem(at: destination, to: backup)
         }
         try fm.copyItem(at: source, to: destination)
-        UserDefaults.standard.set(directory.path, forKey: Self.databaseLocationUserDefaultsKey)
+        rememberDatabaseFolder(directory)
+    }
+
+    /// « Toujours utiliser le dossier par défaut » (alerte du lancement) :
+    /// oublie le dossier choisi. La base ouverte pendant le repli devient la
+    /// base choisie.
+    func forgetChosenFolder() {
+        rememberDatabaseFolder(defaultDirectory)
+    }
+
+    /// Mémorise le dossier de la base (le dossier par défaut : plus de réglage).
+    private func rememberDatabaseFolder(_ directory: URL) {
+        let isDefault = directory.standardizedFileURL == defaultDirectory.standardizedFileURL
+        if isDefault {
+            defaults.removeObject(forKey: Self.databaseLocationUserDefaultsKey)
+        } else {
+            defaults.set(directory.path, forKey: Self.databaseLocationUserDefaultsKey)
+        }
+        // Le repli se servait déjà de la base du dossier par défaut : c'est
+        // désormais la base choisie.
+        if isDefault, case .usingDefaultFolder = setupProblem {
+            setupProblem = nil
+        }
     }
 
     // MARK: - Migrations
@@ -273,18 +402,20 @@ final class DatabaseManager {
 
     // MARK: - Anciens noms de fichier
 
-    private func resolvedDatabaseFileURL() -> URL {
-        let canonicalURL = databaseDirectoryURL.appendingPathComponent(Self.defaultDatabaseFilename)
-        migrateLegacyDatabaseFileIfNeeded(to: canonicalURL)
-        return canonicalURL
-    }
-
-    private func migrateLegacyDatabaseFileIfNeeded(to canonicalURL: URL) {
+    /// Une base d'un ancien nom (versions précédentes) reprend le nom actuel.
+    /// Rien n'est supprimé : une petite base actuelle remplacée par une
+    /// ancienne bien plus grosse est mise de côté en `.sqlite.bak`, et chaque
+    /// base garde son journal (-wal, -shm) : un journal laissé à côté d'une
+    /// autre base la corromprait. « note.sqlite », nom trop courant, n'est
+    /// repris que dans le dossier par défaut d'AlphaNote (dans un dossier
+    /// choisi, ce peut être la base d'une autre app).
+    static func migrateLegacyDatabaseFileIfNeeded(to canonicalURL: URL, isDefaultDirectory: Bool, now: Date = Date()) {
         let fm = FileManager.default
         let directory = canonicalURL.deletingLastPathComponent()
-        let legacyCandidates = Self.legacyDatabaseFilenames
+        let legacyCandidates = legacyDatabaseFilenames
+            .filter { isDefaultDirectory || $0 != "note.sqlite" }
             .map { directory.appendingPathComponent($0) }
-            .filter { fm.fileExists(atPath: $0.path) }
+            .filter { fm.fileExists(atPath: $0.path) && !isSameFile($0, canonicalURL) }
 
         guard let sourceURL = latestModifiedFileURL(from: legacyCandidates) else { return }
 
@@ -293,26 +424,47 @@ final class DatabaseManager {
             let legacySize = fileSize(at: sourceURL)
             let shouldReplaceCanonical = canonicalSize < 131_072 && legacySize > 262_144 && legacySize > canonicalSize * 4
             guard shouldReplaceCanonical else { return }
+            let backup = directory.appendingPathComponent("alphanote-\(Int(now.timeIntervalSince1970)).sqlite.bak")
             do {
-                try fm.removeItem(at: canonicalURL)
+                try moveDatabaseFiles(from: canonicalURL, to: backup)
             } catch {
-                print("[DatabaseManager] Cannot replace small canonical DB: \(error.localizedDescription)")
+                print("[DatabaseManager] Cannot set aside small canonical DB: \(error.localizedDescription)")
                 return
             }
         }
 
         do {
-            try fm.moveItem(at: sourceURL, to: canonicalURL)
+            try moveDatabaseFiles(from: sourceURL, to: canonicalURL)
         } catch {
-            do {
-                try fm.copyItem(at: sourceURL, to: canonicalURL)
-            } catch {
-                print("[DatabaseManager] Legacy DB migration failed: \(error.localizedDescription)")
-            }
+            print("[DatabaseManager] Legacy DB migration failed: \(error.localizedDescription)")
         }
     }
 
-    private func latestModifiedFileURL(from urls: [URL]) -> URL? {
+    /// Sur un volume insensible à la casse, « AlphaNote.sqlite » est le
+    /// fichier actuel lui-même.
+    private static func isSameFile(_ a: URL, _ b: URL) -> Bool {
+        let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        guard let first = try? a.resourceValues(forKeys: key).fileResourceIdentifier,
+              let second = try? b.resourceValues(forKeys: key).fileResourceIdentifier else { return false }
+        return first.isEqual(second)
+    }
+
+    private static let journalSuffixes = ["-wal", "-shm"]
+
+    /// Déplace une base et ses fichiers de journal. Refuse si un journal
+    /// attend déjà à la destination (il appartiendrait à une autre base).
+    private static func moveDatabaseFiles(from source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        for suffix in journalSuffixes where fm.fileExists(atPath: destination.path + suffix) {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        try fm.moveItem(at: source, to: destination)
+        for suffix in journalSuffixes where fm.fileExists(atPath: source.path + suffix) {
+            try fm.moveItem(at: URL(fileURLWithPath: source.path + suffix), to: URL(fileURLWithPath: destination.path + suffix))
+        }
+    }
+
+    private static func latestModifiedFileURL(from urls: [URL]) -> URL? {
         var latest: (url: URL, date: Date)?
         for url in urls {
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
@@ -323,7 +475,21 @@ final class DatabaseManager {
         return latest?.url
     }
 
-    private func fileSize(at url: URL) -> Int64 {
+    private static func fileSize(at url: URL) -> Int64 {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+    }
+}
+
+enum DatabaseRelocationError: LocalizedError {
+    case noOpenDatabase
+    case chosenFolderIsBack
+
+    var errorDescription: String? {
+        switch self {
+        case .noOpenDatabase:
+            return "La base de données n'a pas pu être ouverte : il n'y a rien à déplacer. Corrigez d'abord le problème, puis relancez AlphaNote."
+        case .chosenFolderIsBack:
+            return "Ce dossier est de nouveau accessible et contient déjà une base : relancez AlphaNote pour la rouvrir. Rien n'a été copié."
+        }
     }
 }

@@ -5,11 +5,20 @@ extension Notification.Name {
     static let alphaNoteWindowWillHide = Notification.Name("alphaNoteWindowWillHide")
     static let alphaNoteWindowDidShow = Notification.Name("alphaNoteWindowDidShow")
     static let alphaNoteHideWindow = Notification.Name("alphaNoteHideWindow")
+    /// Échap dans la fenêtre de notes, hors de l'éditeur (minuteur, coffre
+    /// fermé, titre, liste) : la vue des notes décide (⌘K d'abord, puis cacher).
+    static let alphaNoteEscape = Notification.Name("alphaNoteEscape")
 }
 
-private final class NoteWindow: NSWindow {
+final class NoteWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    /// Échap que rien n'a pris avant la fenêtre (minuteur, coffre fermé,
+    /// titre…) : l'éditeur, le champ ⌘K et la recherche le prennent eux-mêmes.
+    override func cancelOperation(_ sender: Any?) {
+        NotificationCenter.default.post(name: .alphaNoteEscape, object: self)
+    }
 }
 
 /// La fenêtre-bloc-notes : flottante (réglage « toujours au premier plan »),
@@ -22,8 +31,14 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate {
     private static let sidebarWidth: CGFloat = 260
     private static let minimumNoteWidth: CGFloat = 400
     private static let defaultWidth: CGFloat = 680
+    /// Délai après lequel un fondu (0,16 s au plus) est tenu pour terminé.
+    private static let fadeDeadline: TimeInterval = 0.4
     private var hostingView: NSHostingView<NoteListView>!
     private var isHiding = false
+    private var isDemoted = false
+    /// Numéro de la dernière demande d'affichage ou de masquage : une fin de
+    /// fondu ou un délai de garde d'une demande plus ancienne ne fait rien.
+    private var transition = 0
 
     init() {
         let window = NoteWindow(
@@ -63,10 +78,23 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate {
 
     var isVisible: Bool { window?.isVisible == true }
 
+    /// La fenêtre de notes est celle sur laquelle on travaille : à l'écran,
+    /// fenêtre principale de l'app, sans feuille ouverte. Les commandes du
+    /// menu « Notes » n'agissent que dans ce cas.
+    var isInFront: Bool {
+        guard let window else { return false }
+        return window.isVisible && !isHiding && window.isMainWindow && window.attachedSheet == nil
+    }
+
+    /// Niveau de la fenêtre : flottante si « toujours au premier plan », sauf
+    /// tant qu'une autre fenêtre d'AlphaNote (Réglages, Aide, Mises à jour)
+    /// est active. Rappelée à chaque changement de réglage : elle ne doit pas
+    /// repasser devant la fenêtre des Réglages pendant qu'on y coche une case.
     func applyLevel() {
         guard let window else { return }
         let onTop = UserDefaults.standard.object(forKey: Self.alwaysOnTopKey) as? Bool ?? true
-        window.level = onTop ? .floating : .normal
+        let wanted: NSWindow.Level = onTop && !isDemoted ? .floating : .normal
+        if window.level != wanted { window.level = wanted }
     }
 
     /// Largeur minimale selon le volet des notes : ouvert, la fenêtre s'élargit
@@ -86,25 +114,50 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate {
         window.setFrame(frame, display: true, animate: window.isVisible)
     }
 
-    /// Passe temporairement au niveau normal (quand Réglages ou l'Aide est au
-    /// premier plan) pour ne pas les recouvrir.
+    /// Passe au niveau normal tant que Réglages, l'Aide ou la fenêtre des
+    /// mises à jour est active, pour ne pas les recouvrir.
     func demote() {
-        window?.level = .normal
+        isDemoted = true
+        applyLevel()
+    }
+
+    /// La fenêtre de notes redevient active : elle reprend son niveau.
+    func promote() {
+        isDemoted = false
+        applyLevel()
     }
 
     func showWindow() {
         guard let window else { return }
+        // Toute demande d'affichage annule un masquage en cours : sa fin de
+        // fondu (ou son délai de garde) ne doit plus retirer la fenêtre.
+        transition += 1
+        let current = transition
+        isHiding = false
         applyLevel()
         window.backgroundColor = Palette.window
 
+        // Cachée par Échap ou le raccourci, l'app a rendu la main (NSApp.hide).
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         NSApp.activate(ignoringOtherApps: true)
-        window.alphaValue = 0
+        // Réduite dans le Dock (⌘M, bouton jaune) : elle en ressort.
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if !window.isVisible { window.alphaValue = 0 }
         window.makeKeyAndOrderFront(nil)
         window.makeMain()
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
-            window.animator().alphaValue = 1
+        // Déjà affichée et opaque : pas de fondu à rejouer.
+        if window.alphaValue < 1 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                window.animator().alphaValue = 1
+            }
+            // Le fondu ne doit jamais laisser la fenêtre invisible : s'il ne se
+            // joue pas (écran en veille, app pas encore au premier plan), on le termine.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.fadeDeadline) { [weak self, weak window] in
+                guard let self, let window, self.transition == current, window.isVisible else { return }
+                window.alphaValue = 1
+            }
         }
 
         DispatchQueue.main.async { [weak self] in
@@ -115,28 +168,65 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate {
 
     func hideWindow() {
         guard let window, window.isVisible, !isHiding else { return }
+        transition += 1
+        let current = transition
         isHiding = true
         NotificationCenter.default.post(name: .alphaNoteWindowWillHide, object: nil)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.12
             window.animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            window.orderOut(nil)
-            window.alphaValue = 1
-            self?.isHiding = false
+            self?.finishHiding(current)
+        }
+        // Même garde-fou qu'à l'affichage : sans fin de fondu, la fenêtre
+        // resterait à l'écran et ne pourrait plus jamais être cachée.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.fadeDeadline) { [weak self] in
+            self?.finishHiding(current)
         }
     }
 
+    /// Fin d'un masquage — sans effet si la fenêtre a été redemandée entre-temps.
+    private func finishHiding(_ generation: Int) {
+        guard generation == transition, isHiding, let window else { return }
+        window.orderOut(nil)
+        window.alphaValue = 1
+        isHiding = false
+        // Rendre la main à l'app d'avant : sans fenêtre, AlphaNote restait au
+        // premier plan et la frappe suivante n'allait nulle part. Pas si une
+        // autre fenêtre d'AlphaNote reste à l'écran (Réglages, Aide, Mises à jour).
+        if NSApp.isActive, !Self.keepsAppActive(NSApp.windows, besides: window) {
+            NSApp.hide(nil)
+        }
+    }
+
+    /// Une autre fenêtre d'AlphaNote reste-t-elle à l'écran, de celles qu'on
+    /// utilise (pas l'icône de la barre des menus ni une bulle d'aide) ?
+    static func keepsAppActive(_ windows: [NSWindow], besides noteWindow: NSWindow) -> Bool {
+        windows.contains { $0 !== noteWindow && $0.isVisible && $0.canBecomeKey }
+    }
+
     func toggle() {
-        if isVisible, window?.isKeyWindow == true {
+        switch Self.toggleAction(isVisible: isVisible, isHiding: isHiding, isKey: window?.isKeyWindow == true) {
+        case .hide:
             hideWindow()
-        } else if isVisible {
+        case .show:
+            showWindow()
+        case .bringToFront:
+            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
             NSApp.activate(ignoringOtherApps: true)
+            if window?.isMiniaturized == true { window?.deminiaturize(nil) }
             window?.makeKeyAndOrderFront(nil)
             focusEditor()
-        } else {
-            showWindow()
         }
+    }
+
+    enum ToggleAction: Equatable { case show, hide, bringToFront }
+
+    /// Ce que fait le raccourci global. Pendant le fondu de masquage la
+    /// fenêtre compte comme cachée : un second appui la ramène (il était ignoré).
+    static func toggleAction(isVisible: Bool, isHiding: Bool, isKey: Bool) -> ToggleAction {
+        if isHiding || !isVisible { return .show }
+        return isKey ? .hide : .bringToFront
     }
 
     func focusEditor() {
