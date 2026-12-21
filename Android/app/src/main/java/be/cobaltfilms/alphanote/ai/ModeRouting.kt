@@ -105,9 +105,10 @@ object KeywordIntentRouter {
     fun isMathRequest(question: String, noteKeyword: String?): Boolean {
         if (noteKeyword.orEmpty().lowercase() == "math") return true
         val query = normalized(question)
-        val markers = listOf("math", "calcule", "calcul", "combien", "pourcentage", "reduction", "equation", "convertis", "conversion")
-        if (markers.any { query.contains(it) }) return true
-        if (Regex("\\d+\\s*[+\\-*/^]\\s*\\d+").containsMatchIn(query)) return true
+        // Mots entiers : « Mathilde » n'est pas un calcul.
+        if (MATH_MARKERS.containsMatchIn(query)) return true
+        // « 3 x 12 », « 3 × 12 » : x entre deux nombres multiplie.
+        if (Regex("\\d+\\s*[+\\-*/^x×÷]\\s*\\d+").containsMatchIn(query)) return true
         if (Regex("\\d+\\s*[a-zA-Z°\"'²³]+\\s*(?:to|in|en)\\s*[a-zA-Z°\"'²³]+").containsMatchIn(query)) return true
         return false
     }
@@ -115,19 +116,25 @@ object KeywordIntentRouter {
     fun isListRequest(question: String, noteKeyword: String?): Boolean {
         if (noteKeyword.orEmpty().lowercase() == "list") return true
         val query = normalized(question)
-        val markers = listOf("todo", "to-do", "checklist", "liste", "courses", "ingredients", "taches")
-        if (markers.any { query.contains(it) }) return true
+        // Mots entiers : « journaliste », « moustaches » ne sont pas des listes.
+        if (LIST_MARKERS.containsMatchIn(query)) return true
         return question.split(",").map { it.trim() }.count { it.isNotEmpty() } >= 3
     }
+
+    /** Mots d'appel, en mots entiers (texte sans accents ni majuscules). Mêmes listes que KeywordIntentRouter.swift. */
+    val MATH_MARKERS = Regex("""(?<![\p{L}])(?:maths?|calcul|calcule|calculer|calcules|combien|pourcentages?|reductions?|equations?|convertis|convertir|conversions?)(?![\p{L}])""")
+    val LIST_MARKERS = Regex("""(?<![\p{L}])(?:todo|to-do|checklists?|check-list|listes?|courses|ingredients|taches)(?![\p{L}])""")
+    val TIMER_MARKERS = Regex("""(?<![\p{L}])(?:timers?|minuteurs?|chrono|chronometre|countdown|stopwatch|alarmes?|alarm|reveil|reveille|reveiller|wake)(?![\p{L}])""")
 
     fun isTimerRequest(question: String, noteKeyword: String?): Boolean {
         if (noteKeyword.orEmpty().lowercase() == "timer") return true
         val query = normalized(question)
-        val markers = listOf("timer", "minuteur", "chrono", "countdown", "stopwatch", "alarme", "alarm", "reveil")
-        if (markers.any { query.contains(it) }) return true
+        // Mots entiers : « chronologie », « réveillon » ne sont pas des minuteurs.
+        if (TIMER_MARKERS.containsMatchIn(query)) return true
         // « à 7h30 », « vers 14:15 », « at 7 pm » : une heure, donc une alarme.
         if (Regex("\\b(a|vers|pour|at)\\s+(\\d{1,2}\\s*(h|:)\\s*\\d{0,2}\\b|\\d{1,2}\\s*(am|pm)\\b)").containsMatchIn(query)) return true
-        val patterns = listOf(Regex("\\d+\\s*(min|minute|mn)\\b"), Regex("\\d+\\s*(sec|secondes?)\\b"), Regex("\\d+\\s*(h|heure|hour)s?\\b"))
+        // Pluriels compris : « dans 20 minutes » était lu « 20 m in utes ».
+        val patterns = listOf(Regex("\\d+\\s*(mins?|minutes?|mn)\\b"), Regex("\\d+\\s*(secs?|secondes?|seconds?)\\b"), Regex("\\d+\\s*(h|heure|hour)s?\\b"))
         return patterns.any { it.containsMatchIn(query) }
     }
 

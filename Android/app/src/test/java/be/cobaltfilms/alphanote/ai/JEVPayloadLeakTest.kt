@@ -20,8 +20,8 @@ import org.junit.Test
  * aucun réseau. Mêmes cas que JEVPayloadLeakTests.swift (macOS, iOS).
  *
  * La barre ne part pas depuis une note sécurisée : NoteViewModel.routeQuestion
- * s'arrête avant ModeRoutingFeature (note.isVault ou currentIsVault), et
- * n'envoie que la demande tapée (trimmed) à ModeRoutingFeature.route.
+ * s'arrête avant CommandBarPlanner (note.isVault ou currentIsVault), et
+ * n'envoie que la demande tapée (trimmed), seulement si aucune règle ne la reconnaît.
  */
 class JEVPayloadLeakTest {
     private val config = JEVConfig("http://jev.local:8096", 1000)
@@ -98,13 +98,21 @@ class JEVPayloadLeakTest {
 
     // ---- Barre de commande ----
 
+    /**
+     * Une demande non reconnue, réglage « Envoyer à JEV les demandes non
+     * reconnues » activé : seule la demande part. Une demande reconnue par une
+     * règle ne part pas du tout (décision 1).
+     */
     @Test fun barRequestSendsOnlyTheQuestion() = runBlocking {
         val transport = Recording(JSONObject().put("mode", "timer"))
-        val decision = ModeRoutingFeature.route("  minuteur 5 minutes ", "", config, transport)
-        assertEquals(RouteSource.JEV, decision.source)
+        val now = java.time.LocalDateTime.of(2030, 12, 20, 8, 0)
+        CommandBarPlanner.plan("  minuteur 5 minutes ", now, config, transport) { null }
+        assertTrue(transport.requests.isEmpty())
+        val plan = CommandBarPlanner.plan("  sortir le linge ", now, config, transport) { null } as BarPlan.Inbox
+        assertEquals(RouteSource.JEV, plan.suggestion?.source)
         assertEquals(listOf("/v1/decision"), transport.requests.map { it.path })
         assertDecisionBody(transport.requests[0].body, ModeRoutingFeature.instructions, "mode")
-        assertEquals(listOf("minuteur 5 minutes"), contexts(transport.requests[0]))
+        assertEquals(listOf("sortir le linge"), contexts(transport.requests[0]))
     }
 
     @Test fun formulaRequestSendsOnlyTheQuestion() = runBlocking {

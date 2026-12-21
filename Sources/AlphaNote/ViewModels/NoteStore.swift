@@ -6,6 +6,27 @@ struct Toast: Equatable, Identifiable {
     let id = UUID()
     let text: String
     let symbol: String
+    /// Boutons du message (barre ⌘K : « Annuler », « Appliquer : … »).
+    var actions: [ToastAction] = []
+}
+
+/// Bouton d'un toast : ce qu'il fait est dans `NoteStore.perform(_:)`.
+/// Chaque bouton porte l'identifiant de l'action pour laquelle il s'est
+/// affiché : un vieux toast ne défait pas une action plus récente.
+enum ToastAction: Equatable, Hashable {
+    /// Défait la dernière action de la barre ⌘K.
+    case undoBarAction(UUID)
+    /// Applique le mode suggéré, puis retire la demande de la Boîte de réception.
+    case applySuggestion(NoteMode, UUID)
+
+    var label: String {
+        switch self {
+        case .undoBarAction: return "Annuler"
+        case let .applySuggestion(mode, _): return "Appliquer : \(mode.label)"
+        }
+    }
+
+    var isUndo: Bool { if case .undoBarAction = self { return true } else { return false } }
 }
 
 @MainActor
@@ -163,6 +184,16 @@ final class NoteStore: ObservableObject {
         return true
     }
 
+    /// Note créée sans quitter la note ouverte (Boîte de réception de la barre ⌘K).
+    @discardableResult
+    func createNoteKeepingSelection(content: String) -> Note? {
+        let created = Note.create(Note(content: content, position: nextPosition()))
+        guard created.id != nil else { return nil }
+        SyncEngine.shared.notifyLocalChange()
+        reloadNotes(selecting: currentNote?.id)
+        return created
+    }
+
     private func nextPosition() -> Int {
         ((notes + archivedNotes).map(\.position).max() ?? -1) + 1
     }
@@ -209,6 +240,7 @@ final class NoteStore: ObservableObject {
     func edit(_ note: Note) {
         var updated = note
         updated.detectKeyword()
+        forgetBarActionIfVault(updated)
         updated.updatedAt = Date()
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: false) else {
@@ -235,6 +267,7 @@ final class NoteStore: ObservableObject {
     func updateNote(_ note: Note, unseal: Bool = false) {
         var updated = note
         updated.detectKeyword()
+        forgetBarActionIfVault(updated)
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: unseal) else {
             // Le texte attend le coffre ; titre, épingle et archive sont
@@ -910,11 +943,16 @@ final class NoteStore: ObservableObject {
         setMode(.list, for: note)
     }
 
+    /// Une note qui passe au coffre : l'annulation de la barre ne garde pas son texte en clair.
+    private func forgetBarActionIfVault(_ note: Note) {
+        if note.isVault, let id = note.id { aiStore.forgetAction(touching: id) }
+    }
+
     // MARK: - Toast
 
-    func showToast(_ text: String, symbol: String = "info.circle", duration: TimeInterval = 4) {
+    func showToast(_ text: String, symbol: String = "info.circle", duration: TimeInterval = 4, actions: [ToastAction] = []) {
         toastTask?.cancel()
-        toast = Toast(text: text, symbol: symbol)
+        toast = Toast(text: text, symbol: symbol, actions: actions)
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -930,11 +968,55 @@ final class NoteStore: ObservableObject {
         flushPendingSaves()
         aiStatusMessage = nil
         let result = await aiStore.routeQuestion(question)
-        guard result != .cancelled, let message = aiStatusMessage else { return result }
-        let failed = result == .unchanged || lastRoute?.echec != nil
-        showToast(message, symbol: Self.routeSymbol(lastRoute), duration: Self.toastDuration(for: message, failure: failed))
+        showRouteToast(result)
         return result
     }
+
+    /// Le message de la demande, avec « Annuler » (et « Appliquer : … » pour
+    /// une suggestion) pendant 10 s au moins quand une note a été écrite.
+    private func showRouteToast(_ result: AIStore.RouteResult) {
+        guard result != .cancelled, let message = aiStatusMessage else { return }
+        let failed = result == .unchanged || lastRoute?.echec != nil
+        let actions = result == .applied ? Self.toastActions(for: aiStore.lastAction) : []
+        var duration = Self.toastDuration(for: message, failure: failed)
+        if !actions.isEmpty { duration = max(duration, Self.undoToastDuration) }
+        let symbol = aiStore.lastAction?.wentToInbox == true && result == .applied ? "tray.and.arrow.down" : Self.routeSymbol(lastRoute)
+        showToast(message, symbol: symbol, duration: duration, actions: actions)
+    }
+
+    /// Le temps d'annuler une action de la barre.
+    nonisolated static let undoToastDuration: TimeInterval = 10
+
+    nonisolated static func toastActions(for action: AIStore.BarAction?) -> [ToastAction] {
+        guard let action else { return [] }
+        return (action.suggestion.map { [.applySuggestion($0.mode, action.id)] } ?? []) + [.undoBarAction(action.id)]
+    }
+
+    /// Un bouton de toast (ou l'article de menu « Annuler l'action de la barre »).
+    func perform(_ action: ToastAction) async {
+        toastTask?.cancel()
+        toast = nil
+        switch action {
+        case let .undoBarAction(id):
+            undoBarAction(expected: id)
+        case let .applySuggestion(_, id):
+            // Une demande en cours : le bouton est ignoré.
+            guard !isAIProcessing else { return }
+            flushPendingSaves()
+            aiStatusMessage = nil
+            let result = await aiStore.applySuggestion(expected: id)
+            showRouteToast(result)
+        }
+    }
+
+    /// Défait la dernière action de la barre ⌘K, si ses notes n'ont pas changé depuis.
+    /// `expected` : l'action du toast ; sans lui (menu), la dernière.
+    func undoBarAction(expected: UUID? = nil) {
+        let message = aiStore.undoLastAction(expected: expected)
+        showToast(message, symbol: "arrow.uturn.backward", duration: Self.toastDuration(for: message, failure: false))
+    }
+
+    var canUndoBarAction: Bool { aiStore.lastAction != nil }
 
     /// Échap ou ✕ pendant une demande : elle n'écrira rien.
     func cancelRouting() {

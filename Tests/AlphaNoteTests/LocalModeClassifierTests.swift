@@ -45,7 +45,7 @@ final class LocalModeClassifierTests: XCTestCase {
     /// Sans serveur JEV, la décision vient du modèle local, plus des mots-clés.
     func testRoutingWithoutServerUsesLocalModel() async {
         UserDefaults.standard.set(false, forKey: AISettingsKeys.enabled)
-        let decision = await ModeRoutingFeature().route(question: "lance un chrono pour la course", noteKeyword: nil)
+        let decision = await ModeRoutingFeature().route(question: "lance un chrono pour la course", noteKeyword: nil, config: nil)
         XCTAssertEqual(decision.mode, .timer)
         XCTAssertEqual(decision.source, .local)
     }

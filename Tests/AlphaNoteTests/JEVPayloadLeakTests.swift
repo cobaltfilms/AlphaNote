@@ -57,7 +57,8 @@ final class JEVPayloadLeakTests: XCTestCase {
 
     override func tearDown() async throws {
         let defaults = UserDefaults.standard
-        for key in [AISettingsKeys.enabled, AISettingsKeys.jevURL, AISettingsKeys.formulaDraftEnabled, AISettingsKeys.formulaEngine] {
+        for key in [AISettingsKeys.enabled, AISettingsKeys.jevURL, AISettingsKeys.formulaDraftEnabled, AISettingsKeys.formulaEngine,
+                    AISettingsKeys.sendUnrecognisedToJEV] {
             defaults.removeObject(forKey: key)
         }
         JEVReachability.forget()
@@ -141,7 +142,7 @@ final class JEVPayloadLeakTests: XCTestCase {
         let transport = RecordingTransport(decision: ["mode": "math"])
         store.aiStore = AIStore(noteStore: store, formulas: FormulaDraftFeature(onDevice: .unavailable), transport: transport)
 
-        await store.aiStore.routeQuestion("aire d'un carré de côté 2")
+        await store.aiStore.routeQuestion("calcule l'aire d'un carré de côté 2")
 
         XCTAssertEqual(store.lastRoute?.mode, .math, "la rédaction de la formule est bien tentée")
         XCTAssertEqual(reads.value, 1, "une lecture du trousseau par demande")
@@ -149,27 +150,54 @@ final class JEVPayloadLeakTests: XCTestCase {
         XCTAssertTrue(store.aiStatusMessage?.contains(JEVAccessToken.readRefusedMessage) == true, "\(store.aiStatusMessage ?? "")")
 
         // La demande suivante relit (un refus n'est jamais gardé).
-        await store.aiStore.routeQuestion("aire d'un carré de côté 3")
+        await store.aiStore.routeQuestion("calcule l'aire d'un carré de côté 3")
         XCTAssertEqual(reads.value, 2)
     }
 
-    /// Seule la demande envoyée part : ni la note ouverte, ni le texte tapé pas
-    /// encore enregistré, ni les autres notes.
+    /// Seule la demande envoyée part, et seulement une demande non reconnue
+    /// avec le réglage « Envoyer à JEV les demandes non reconnues » : ni la
+    /// note ouverte, ni le texte tapé pas encore enregistré, ni les autres
+    /// notes, ni la Boîte de réception.
     func testBarRequestSendsOnlyTheSubmittedQuestion() async throws {
+        UserDefaults.standard.set(true, forKey: AISettingsKeys.sendUnrecognisedToJEV)
         for content in privateNotes { _ = store.addNote(content: content) }
+        _ = store.addNote(content: "Boîte de réception\n\nidée secrète INBOX-7")
         var current = try XCTUnwrap(store.addNote(content: "Réunion lundi\nBudget confidentiel"))
         current.content += "\nbrouillon pas encore enregistré QQ-42"
         store.edit(current)
         let transport = RecordingTransport(decision: ["mode": "timer"])
-        store.aiStore = AIStore(noteStore: store, transport: transport)
+        store.aiStore = AIStore(noteStore: store, transport: transport, localClassifier: { _ in nil })
 
-        await store.aiStore.routeQuestion("  minuteur 5 minutes ")
+        await store.aiStore.routeQuestion("  appeler le garagiste ")
 
         let sent = transport.requests
         XCTAssertEqual(sent.map(\.path), ["/v1/decision"])
         assertDecisionBody(sent[0].body, instructions: ModeRoutingFeature.instructions, field: "mode")
-        XCTAssertEqual(contexts(sent[0]), ["minuteur 5 minutes"])
-        assertNothingLeaks(sent, privateWords + ["Réunion lundi", "Budget confidentiel", "QQ-42"])
+        XCTAssertEqual(contexts(sent[0]), ["appeler le garagiste"])
+        assertNothingLeaks(sent, privateWords + ["Réunion lundi", "Budget confidentiel", "QQ-42", "INBOX-7"])
+        XCTAssertEqual(store.aiStore.lastAction?.suggestion, AIStore.Suggestion(mode: .timer, source: .jev))
+    }
+
+    /// Décision 5 : sans le réglage, une demande non reconnue ne part pas.
+    /// Décisions 1 et 15 : une demande reconnue par une règle (un lien seul
+    /// compris) ne part jamais, même avec le réglage.
+    func testRulesAndUnrecognisedRequestsStayOnTheDevice() async throws {
+        _ = try XCTUnwrap(store.addNote(content: "Idées"))
+        let transport = RecordingTransport(decision: ["mode": "list"])
+        store.aiStore = AIStore(noteStore: store, transport: transport, localClassifier: { _ in nil })
+
+        await store.aiStore.routeQuestion("appeler le garagiste")
+        XCTAssertTrue(transport.requests.isEmpty, "réglage désactivé par défaut")
+
+        UserDefaults.standard.set(true, forKey: AISettingsKeys.sendUnrecognisedToJEV)
+        for question in ["minuteur 5 minutes", "courses : pain, lait", "12 km to mi", "passe cette note en code",
+                         "https://cuisine.invalid/tarte"] {
+            store.aiStore = AIStore(noteStore: store, transport: transport, localClassifier: { _ in
+                XCTFail("aucun modèle quand une règle décide : \(question)"); return nil
+            })
+            await store.aiStore.routeQuestion(question)
+            XCTAssertTrue(transport.requests.isEmpty, question)
+        }
     }
 
     /// Depuis une note sécurisée, même la demande ne part pas.
@@ -195,16 +223,15 @@ final class JEVPayloadLeakTests: XCTestCase {
         let transport = RecordingTransport(decision: ["mode": "math"])
         store.aiStore = AIStore(noteStore: store, formulas: FormulaDraftFeature(onDevice: .unavailable), transport: transport)
 
-        let question = "aire d'un carré de côté 2"
+        // Reconnue par la règle des calculs : pas de classement, la formule seule part.
+        let question = "calcule l'aire d'un carré de côté 2"
         await store.aiStore.routeQuestion(question)
 
         let sent = transport.requests
-        XCTAssertEqual(sent.map(\.path), ["/v1/decision", "/v1/chat/completions"])
-        assertDecisionBody(sent[0].body, instructions: ModeRoutingFeature.instructions, field: "mode")
-        XCTAssertEqual(contexts(sent[0]), [question])
-        assertChatBody(sent[1].body, question: question)
-        XCTAssertEqual(sent[1].body["temperature"] as? Int, 0)
-        XCTAssertEqual(sent[1].body["max_tokens"] as? Int, 4_000)
+        XCTAssertEqual(sent.map(\.path), ["/v1/chat/completions"])
+        assertChatBody(sent[0].body, question: question)
+        XCTAssertEqual(sent[0].body["temperature"] as? Int, 0)
+        XCTAssertEqual(sent[0].body["max_tokens"] as? Int, 4_000)
         assertNothingLeaks(sent, privateWords + ["PRIV-88", "chantier"])
     }
 

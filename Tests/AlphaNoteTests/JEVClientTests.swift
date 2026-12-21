@@ -147,7 +147,7 @@ final class JEVClientTests: XCTestCase {
     func testModeRoutingFallsBackToLocalModelWhenJEVUnconfigured() async {
         UserDefaults.standard.set(true, forKey: AISettingsKeys.enabled)
         UserDefaults.standard.removeObject(forKey: AISettingsKeys.jevURL)
-        let decision = await ModeRoutingFeature().route(question: "12 * 8", noteKeyword: nil)
+        let decision = await ModeRoutingFeature().route(question: "12 * 8", noteKeyword: nil, config: JEVClient.config())
         XCTAssertEqual(decision.mode, .math)
         XCTAssertEqual(decision.source, .local)
     }
@@ -233,11 +233,13 @@ final class JEVClientTests: XCTestCase {
 
     // MARK: - Réglages : moteur affiché, test du serveur (ai-18, ai-20)
 
-    /// Interrupteur activé sans URL : c'est le modèle local qui classe, et l'écran le dit.
+    /// Interrupteur activé sans URL : c'est le modèle local qui suggère, et l'écran le dit.
+    /// Avec une URL, JEV ne suggère que si le réglage « demandes non reconnues » est activé.
     func testClassificationEngineNeedsAnURL() {
-        XCTAssertEqual(AISettingsView.classificationEngine(enabled: true, url: " ").name, "Modèle local (aucune URL)")
-        XCTAssertEqual(AISettingsView.classificationEngine(enabled: false, url: "http://test.local").name, "Modèle local")
-        XCTAssertEqual(AISettingsView.classificationEngine(enabled: true, url: "http://test.local").name, "Serveur JEV")
+        XCTAssertEqual(AISettingsView.classificationEngine(enabled: true, url: " ", sendsUnrecognised: true).name, "Modèle local (aucune URL)")
+        XCTAssertEqual(AISettingsView.classificationEngine(enabled: false, url: "http://test.local", sendsUnrecognised: true).name, "Modèle local")
+        XCTAssertEqual(AISettingsView.classificationEngine(enabled: true, url: "http://test.local", sendsUnrecognised: false).name, "Modèle local")
+        XCTAssertEqual(AISettingsView.classificationEngine(enabled: true, url: "http://test.local", sendsUnrecognised: true).name, "Serveur JEV")
     }
 
     func testServerProbeChecksTheReturnedMode() async {

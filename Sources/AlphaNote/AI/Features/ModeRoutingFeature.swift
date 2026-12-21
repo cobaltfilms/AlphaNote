@@ -82,12 +82,8 @@ struct ModeRoutingFeature {
         ["mode": modeField]
     }
 
-    func route(question: String, noteKeyword: String?) async -> ModeDecision {
-        // Configuration lue une seule fois (le secret vient du trousseau).
-        await route(question: question, noteKeyword: noteKeyword,
-                    config: AIFeatureGate.isEnabled ? JEVClient.config() : nil)
-    }
-
+    /// `config` : le serveur JEV, passé explicitement par l'appelant (la barre
+    /// ne le passe que si « Envoyer à JEV les demandes non reconnues » est activé).
     func route(
         question: String,
         noteKeyword: String?,

@@ -57,7 +57,12 @@ import be.cobaltfilms.alphanote.vault.VaultNotes
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import be.cobaltfilms.alphanote.ai.BarToast
+import kotlinx.coroutines.flow.collectLatest
+import be.cobaltfilms.alphanote.ai.BarToastAction
 import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -167,7 +172,21 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.toast.collect { snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Long) } }
+    // Un nouveau message remplace celui affiché : les boutons d'une action plus
+    // ancienne ne restent pas à l'écran (ils seraient de toute façon ignorés).
+    LaunchedEffect(Unit) {
+        viewModel.toast.collectLatest {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(it, duration = SnackbarDuration.Long)
+        }
+    }
+    // Action de la barre : « Annuler » (et « Appliquer : … ») pendant 10 s.
+    LaunchedEffect(Unit) {
+        viewModel.barToast.collectLatest { toast ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            kotlinx.coroutines.withTimeoutOrNull(BarToastAction.DURATION_MS) { snackbarHostState.showSnackbar(BarSnackbar(toast)) }
+        }
+    }
     LaunchedEffect(notificationsRefused) {
         if (!notificationsRefused) return@LaunchedEffect
         val answer = snackbarHostState.showSnackbar(
@@ -274,7 +293,21 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 
     Scaffold(
         containerColor = palette.content,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                val bar = data.visuals as? BarSnackbar
+                if (bar == null) Snackbar(data) else Snackbar(
+                    modifier = Modifier.padding(12.dp),
+                    action = {
+                        Row {
+                            bar.toast.actions.forEach { action ->
+                                TextButton(onClick = { data.dismiss(); viewModel.performBarToastAction(action) }) { Text(action.label) }
+                            }
+                        }
+                    }
+                ) { Text(bar.toast.text) }
+            }
+        },
         bottomBar = {
             Column(modifier = Modifier.imePadding().navigationBarsPadding()) {
                 if (recorder.isRecording) {
@@ -282,7 +315,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 }
                 if (showCommand) {
                     CommandField(
-                        currentKeyword = note?.keyword, isRouting = isRouting,
+                        isRouting = isRouting,
                         // Le micro est pris par la note vocale : pas de dictée en même temps.
                         micBusy = recorder.isRecording || recorder.isStopping,
                         // La barre reste ouverte (indicateur visible) pendant la
@@ -500,4 +533,12 @@ private fun NoteTitleField(note: Note, onRename: (String) -> Unit, draftHolder: 
             inner()
         }
     )
+}
+
+/** Message d'une action de la barre : ses boutons sont dessinés par le SnackbarHost de l'écran. */
+private class BarSnackbar(val toast: BarToast) : SnackbarVisuals {
+    override val message: String get() = toast.text
+    override val actionLabel: String? get() = toast.actions.firstOrNull()?.label
+    override val withDismissAction: Boolean get() = false
+    override val duration: SnackbarDuration get() = SnackbarDuration.Indefinite
 }

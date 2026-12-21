@@ -58,7 +58,6 @@ import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.Timer
-import be.cobaltfilms.alphanote.ai.KeywordIntentRouter
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 
@@ -106,7 +105,6 @@ fun ModeChip(mode: NoteMode, onSelect: (NoteMode) -> Unit, modifier: Modifier = 
  */
 @Composable
 fun CommandField(
-    currentKeyword: String?,
     isRouting: Boolean,
     onSubmit: (String) -> Unit,
     onClose: () -> Unit,
@@ -117,7 +115,8 @@ fun CommandField(
     val palette = LocalAlphaPalette.current
     var draft by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
-    val preview = remember(draft, currentKeyword) { KeywordIntentRouter.classify(draft, currentKeyword) }
+    // La pastille dit ce que fera Entrée : la règle du code (sans pastille, la Boîte de réception).
+    val preview = remember(draft) { be.cobaltfilms.alphanote.ai.CommandRule.match(draft)?.mode ?: NoteMode.PLAIN }
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -170,9 +169,10 @@ fun CommandField(
                 inner()
             }
         )
-        if (draft.isNotBlank() && preview != NoteMode.PLAIN) {
+        if (draft.isNotBlank()) {
+            // Sans règle : la demande ira dans la Boîte de réception.
             Text(
-                "${preview.label} ?",
+                if (preview == NoteMode.PLAIN) "BOÎTE ?" else "${preview.label} ?",
                 color = palette.mode(preview),
                 style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 modifier = Modifier.background(palette.modeBackground(preview), RoundedCornerShape(50)).padding(horizontal = 7.dp, vertical = 3.dp)

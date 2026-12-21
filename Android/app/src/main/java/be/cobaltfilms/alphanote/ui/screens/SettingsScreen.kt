@@ -347,10 +347,10 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             if (page == "ia") SettingsCard("Moteurs en service") {
                 // Comme le routage le fait vraiment : sans URL, le modèle local classe.
                 val classifier = aiSettings.classificationEngine
-                EngineRow("Classement des demandes", classifier.first, classifier.second)
+                EngineRow("Suggestions de mode", classifier.first, classifier.second)
                 val drafter = aiSettings.formulaEngine
                 EngineRow("Rédaction des formules", drafter.first, drafter.second)
-                Text("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale du téléphone (Google, éventuellement en ligne).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                Text("Une demande reconnue par les règles (calcul, liste, minuteur, rappel, lien de recette) ne part vers aucun modèle. Avec le réglage « Envoyer à JEV les demandes non reconnues », la phrase d'une demande non reconnue est envoyée au serveur JEV ; une formule à rédiger lui est envoyée aussi. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale du téléphone (Google, éventuellement en ligne).", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
             }
 
             if (page == "ia") SettingsCard("Rédaction des formules") {
@@ -358,8 +358,9 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
             }
 
             if (page == "ia") SettingsCard("Serveur JEV (facultatif)") {
-                SwitchSetting("Utiliser un serveur JEV", "Pour classer les demandes avec votre propre serveur et rédiger les formules.", aiSettings.enabled, viewModel::setAiEnabled)
+                SwitchSetting("Utiliser un serveur JEV", "Pour rédiger les formules avec votre propre serveur et, si vous le permettez, suggérer un mode.", aiSettings.enabled, viewModel::setAiEnabled)
                 if (aiSettings.enabled) {
+                    SwitchSetting("Envoyer à JEV les demandes non reconnues", "Une demande qu'aucune règle ne reconnaît part vers votre serveur JEV pour suggérer un mode. Sinon, seul le modèle de ce téléphone suggère.", aiSettings.sendUnrecognisedToJev, viewModel::setSendUnrecognisedToJev)
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localJevUrl, onValueChange = { localJevUrl = it }, singleLine = true, label = { Text("URL du serveur") },
                         placeholder = { Text("https://jev.exemple.com") },
                         isError = be.cobaltfilms.alphanote.services.CleartextPolicy.jevRefusal(localJevUrl) != null,

@@ -384,6 +384,27 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
 15. **Un lien seul dans la barre : la règle avant JEV ?** Aujourd'hui JEV répond d'abord,
     et la règle des mots-clés ne sert qu'après lui.
 
+### Réponses de Paul (21 décembre 2026)
+
+1. La règle : **oui**, le code décide ce que fait Entrée.
+2. Le modèle Apple et le classifieur local peuvent **suggérer**.
+3. Formules : **Apple d'abord** par défaut, réglage « Rédiger d'abord avec » gardé.
+4. Un texte non reconnu va dans une note **« Boîte de réception »**.
+5. Un texte non reconnu ne part vers JEV que si un **réglage explicite** le permet.
+6. Dictée : **on garde** l'envoi en fin de parole.
+7. Les mots d'un rappel sur l'écran verrouillé : **derrière un réglage**.
+8. Jour sans heure, « matin », « soir », « lundi » : **l'app demande**. Type de rappel
+   par défaut : **sonnerie, vibration et notification**.
+9. Étagères : **on les range hors du contenu** (changement de format).
+10. Texte reconnu dans une image collée : **d'accord**, ML Kit compris sur Android.
+11. Traduire, résumer, réécrire : **à intégrer**, avec le même ordre de moteurs que
+    les formules (Apple d'abord, JEV ensuite si activé ; Android par JEV). Les notes du
+    coffre ne vont jamais vers JEV.
+12. TVA : **21 % par défaut**, modifiable dans un réglage.
+13. Journal local de mesure : **d'accord**.
+14. Rappels et alarmes qui se répètent : **à gérer**.
+15. Un lien seul : **la règle d'abord**, sans appeler JEV.
+
 ---
 
 ## 8. Garde-fous à poser quelle que soit la suite

@@ -139,27 +139,41 @@ final class AlphaNoteUITests: XCTestCase {
     /// Nécessite un serveur JEV joignable depuis le simulateur :
     /// `TEST_RUNNER_ALPHANOTE_TEST_JEV_URL=http://hôte:8096 scripts/ios.sh test`.
     /// Sans cette variable le test est sauté (aucune adresse n'est écrite ici).
+    /// Les règles décident ; JEV ne reçoit qu'une demande non reconnue, avec le
+    /// réglage « Envoyer à JEV les demandes non reconnues », et ne fait que
+    /// suggérer : la phrase va dans la Boîte de réception, « Appliquer : … »
+    /// l'applique à la note.
     func testCommandBarRoutesThroughJEV() throws {
         guard let jevURL = ProcessInfo.processInfo.environment["ALPHANOTE_TEST_JEV_URL"], !jevURL.isEmpty else {
             throw XCTSkip("Serveur JEV : définir TEST_RUNNER_ALPHANOTE_TEST_JEV_URL")
         }
         app.terminate()
-        app.launchArguments += ["-aiEnabled", "1", "-jevURL", jevURL, "-aiFormulaDraftEnabled", "0"]
+        app.launchArguments += ["-aiEnabled", "1", "-jevURL", jevURL, "-aiFormulaDraftEnabled", "0",
+                                "-aiSendUnrecognisedToJEV", "1"]
         app.launch()
         _ = newNote()
         app.buttons["OK"].tap()
         let field = app.textFields["commandField"]
         field.tap()
-        field.typeText("ajoute du lait, des oeufs et du pain à mes courses\n")
+        field.typeText("du lait, des oeufs\n")
         let toast = app.descendants(matching: .any)["toast"]
         XCTAssertTrue(toast.waitForExistence(timeout: 30))
         let message = toast.label
         print("PROBE toast:", message)
-        if !message.contains("via JEV") {
-            throw XCTSkip("JEV injoignable depuis le simulateur : \(message)")
+        if !message.contains("Suggestion (JEV)") {
+            throw XCTSkip("JEV injoignable depuis le simulateur, ou sans suggestion : \(message)")
         }
-        let value = app.textViews["noteEditor"].value as? String ?? ""
-        XCTAssertTrue(value.contains("lait"), value)
+        XCTAssertTrue(message.contains("Boîte de réception"), message)
+        let apply = app.buttons["toastApplySuggestion"]
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        apply.tap()
+        // La liste est écrite dans la note de la demande (vide) ; la Boîte se vide.
+        let editor = app.textViews["noteEditor"]
+        let filled = NSPredicate(format: "value CONTAINS %@", "lait")
+        expectation(for: filled, evaluatedWith: editor)
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue((editor.value as? String ?? "").contains("oeufs"))
+        XCTAssertTrue(app.descendants(matching: .any)["toast"].label.contains("via JEV"), app.descendants(matching: .any)["toast"].label)
         snapshot("jev")
     }
 

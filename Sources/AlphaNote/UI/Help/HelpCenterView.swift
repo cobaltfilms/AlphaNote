@@ -285,7 +285,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
 
             - `⌥⌘L` ouvre le volet des notes à gauche (recherche, épinglées, archives). Il pousse l'éditeur et reste ouvert tant que vous ne le refermez pas ; ↑ / ↓ dans la recherche changent de note.
             - Swipe horizontal sur le trackpad, ou `⌥⌘←` / `⌥⌘→`, pour passer d'une note à l'autre.
-            - `⌘K` ouvre la demande en langage naturel (« minuteur 25 min », « courses : pain, lait »).
+            - `⌘K` ouvre la demande en langage naturel (« minuteur 25 min », « courses : pain, lait »). Les règles d'AlphaNote décident de l'action ; une phrase non reconnue va dans la note « Boîte de réception ». « Annuler » (dans le message, 10 s, ou Notes › « Annuler la dernière action de la barre ») la défait.
 
             ## Principes
 
@@ -405,7 +405,8 @@ enum HelpSection: String, CaseIterable, Identifiable {
 
             ## IA
 
-            - Routage de mode par serveur de décision JEV : il **classe** la demande. Le schéma envoyé est affiché.
+            - Ce que fait Entrée dans la barre ⌘K est décidé par les règles d'AlphaNote, jamais par un modèle. Une demande non reconnue va dans la note « Boîte de réception ».
+            - Suggestions : le modèle de l'appareil peut proposer un mode (« Appliquer : … » dans le message, jamais appliqué seul). Le serveur JEV ne reçoit une demande non reconnue que si « Envoyer à JEV les demandes non reconnues » est activé (désactivé par défaut). Le schéma envoyé est affiché.
             - Seule exception : en mode math, l'IA peut rédiger une formule à partir d'une demande en mots. Elle est marquée « à vérifier » et désactivable.
             - Un lien de recette devient la liste de ses ingrédients, lue dans la page (sans IA).
 

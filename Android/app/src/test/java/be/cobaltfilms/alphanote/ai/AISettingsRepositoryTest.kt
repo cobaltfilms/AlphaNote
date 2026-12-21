@@ -172,12 +172,22 @@ class AISettingsRepositoryTest {
         assertEquals(mapOf("CF-Access-Client-Id" to "id", "CF-Access-Client-Secret" to "secret"), typed?.headers)
     }
 
+    /** « Envoyer à JEV les demandes non reconnues » : coupé par défaut, gardé une fois activé (décision 5). */
+    @Test
+    fun unrecognisedRequestsStayOnThePhoneByDefault() = runBlocking {
+        assertFalse(repository.current().sendUnrecognisedToJev)
+        repository.setSendUnrecognisedToJev(true)
+        assertTrue(repository.current().sendUnrecognisedToJev)
+    }
+
     /** Le moteur affiché est celui qui sert vraiment : sans URL, le modèle local classe (ai-20). */
     @Test
     fun engineLabelsFollowTheConfiguration() {
         assertEquals("Modèle local", AISettings(enabled = false, jevUrl = "https://jev.test").classificationEngine.first)
         assertEquals("Modèle local (aucune URL)", AISettings(enabled = true, jevUrl = " ").classificationEngine.first)
-        assertEquals("Serveur JEV", AISettings(enabled = true, jevUrl = "https://jev.test").classificationEngine.first)
+        // JEV ne suggère que si le réglage le permet (décision 5) ; sinon le modèle local.
+        assertEquals("Modèle local", AISettings(enabled = true, jevUrl = "https://jev.test").classificationEngine.first)
+        assertEquals("Serveur JEV", AISettings(enabled = true, jevUrl = "https://jev.test", sendUnrecognisedToJev = true).classificationEngine.first)
         assertEquals("Indisponible", AISettings(enabled = true, jevUrl = "").formulaEngine.first)
         assertEquals("Serveur JEV", AISettings(enabled = true, jevUrl = "https://jev.test").formulaEngine.first)
         assertEquals("Désactivée", AISettings(enabled = true, jevUrl = "https://jev.test", formulaDraftEnabled = false).formulaEngine.first)

@@ -204,6 +204,7 @@ struct NoteListView: View {
                 .onReceive(center.publisher(for: .alphaNoteToggleSidebar)) { _ in view.toggleSidebar() }
                 .onReceive(center.publisher(for: .alphaNoteFocusSearch)) { _ in view.openSearch() }
                 .onReceive(center.publisher(for: .alphaNoteToggleCommandField)) { _ in view.toggleCommandField() }
+                .onReceive(center.publisher(for: .alphaNoteUndoBarAction)) { _ in view.store.undoBarAction() }
                 .onReceive(center.publisher(for: .alphaNoteConvertToList)) { _ in view.store.convertCurrentNoteToList() }
                 .onReceive(center.publisher(for: .alphaNoteToggleVoiceNote)) { _ in view.toggleVoiceNote() }
                 .onReceive(center.publisher(for: .alphaNoteNavigateNext)) { _ in view.store.navigateNext() }
@@ -558,7 +559,9 @@ struct NoteListView: View {
     // MARK: - Champ de demande (⌘K)
 
     private var commandField: some View {
-        let preview = KeywordIntentRouter.classify(commandDraft, noteKeyword: store.currentNote?.keyword)
+        // Les mêmes règles que celles qui agissent ; rien de reconnu : Boîte de réception.
+        let rule = CommandRule.match(commandDraft)
+        let preview = rule?.mode ?? .plain
         return HStack(spacing: 8) {
             Image(systemName: "sparkles")
                 .font(.system(size: 12, weight: .semibold))
@@ -571,8 +574,9 @@ struct NoteListView: View {
                 .onSubmit(submitCommand)
                 .onExitCommand { closeCommandField() }
 
-            if !commandDraft.trimmingCharacters(in: .whitespaces).isEmpty, preview != .plain {
-                Text("\(preview.label) ?")
+            if !commandDraft.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text(rule == nil ? "BOÎTE ?" : "\(preview.label) ?")
+                    .help(rule == nil ? "Aucune règle ne reconnaît la demande : elle ira dans la note « Boîte de réception »." : "Ce que fera Entrée")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(ModePalette.foreground(preview))
                     .padding(.horizontal, 7).padding(.vertical, 3)
@@ -1122,6 +1126,13 @@ struct NoteListView: View {
                         .foregroundStyle(Palette.textColor)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 520, alignment: .leading)
+                    // « Annuler », « Appliquer : … » : action de la barre ⌘K.
+                    ForEach(toast.actions, id: \.self) { action in
+                        Button(action.label) { Task { await store.perform(action) } }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.accentColor)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -1306,6 +1317,7 @@ extension Notification.Name {
     static let alphaNoteToggleSidebar = Notification.Name("alphaNoteToggleSidebar")
     static let alphaNoteFocusSearch = Notification.Name("alphaNoteFocusSearch")
     static let alphaNoteToggleCommandField = Notification.Name("alphaNoteToggleCommandField")
+    static let alphaNoteUndoBarAction = Notification.Name("alphaNoteUndoBarAction")
     static let alphaNoteConvertToList = Notification.Name("alphaNoteConvertToList")
     static let alphaNoteToggleVoiceNote = Notification.Name("alphaNoteToggleVoiceNote")
     static let alphaNoteNavigateNext = Notification.Name("alphaNoteNavigateNext")

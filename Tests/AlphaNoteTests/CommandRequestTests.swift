@@ -212,13 +212,16 @@ final class CommandRequestTests: XCTestCase {
 
     // MARK: - Rien d'appliqué, échecs (ai-6, ai-14)
 
-    func testPlainRequestReportsNothingApplied() async throws {
+    /// Une phrase non reconnue n'est plus jetée (« Aucun mode appliqué ») :
+    /// elle va dans la Boîte de réception, la note ouverte reste intacte.
+    func testPlainRequestGoesToTheInbox() async throws {
+        store.aiStore = AIStore(noteStore: store, localClassifier: { _ in nil })
         let note = try XCTUnwrap(store.addNote(content: "Idées"))
         let result = await store.aiStore.routeQuestion("je pense donc je suis")
         XCTAssertEqual(store.lastRoute?.mode, .plain)
-        XCTAssertEqual(result, .unchanged)
+        XCTAssertEqual(result, .applied)
         XCTAssertEqual(content(of: note), "Idées")
-        XCTAssertTrue(store.aiStatusMessage?.contains("Aucun mode appliqué") == true)
+        XCTAssertEqual(store.aiStatusMessage, "Ajouté à la Boîte de réception (note créée).")
     }
 
     /// Le serveur a échoué mais le modèle local a répondu : la raison est dite.

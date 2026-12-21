@@ -40,9 +40,12 @@ titre, la date et un aperçu. ↑ / ↓ dans la recherche changent de note, Entr
 ouvre le premier résultat, Échap referme le volet. Clic droit pour les actions.
 
 Volets éphémères :
-- **Demande en langage naturel** (`⌘K`) : une phrase, un mode choisi, une action
-  locale (voir §5.9). Dictée possible via le micro.
-- **Toast** en bas : retour des actions (archivée, copiée, mode appliqué…).
+- **Demande en langage naturel** (`⌘K`) : une phrase ; les règles d'AlphaNote
+  décident de l'action, sinon la phrase va dans la note « Boîte de réception »
+  (voir §5.9). Dictée possible via le micro.
+- **Toast** en bas : retour des actions (archivée, copiée, mode appliqué…). Après
+  une demande ⌘K, il garde 10 s un bouton « Annuler » (et « Appliquer : … »
+  quand un modèle suggère un mode).
 
 ### 3.1 Création et suppression
 
@@ -58,7 +61,8 @@ Volets éphémères :
 - `Échap` : fermer la demande ⌘K, sinon cacher la fenêtre.
 - `⌥⌘N` : nouvelle note · `⌥⌘←` / `⌥⌘→` : note précédente / suivante.
 - `⌥⌘L` : afficher / masquer le volet des notes · `⇧⌘F` : rechercher dans les notes.
-- `⌘K` : demande en langage naturel.
+- `⌘K` : demande en langage naturel. Notes › « Annuler la dernière action de la
+  barre » la défait (sans raccourci : `⌘Z` reste à l'éditeur).
 - `⌥⌘R` : note vocale (enregistrer, puis terminer).
 - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre.
 - `⇧⌘L` (réglable) : convertir la note en liste.
@@ -249,8 +253,19 @@ ignorées. Relancer l'import complète les notes déjà importées, sans doublon
 
 ### 5.9 Demande en langage naturel (⌘K)
 
-Une phrase est **classée** dans un mode, puis une action locale est appliquée.
-L'IA ne rédige qu'une chose : une formule, en mode math.
+**Le code décide ce que fait Entrée ; les modèles ne font que suggérer.** Des
+règles écrites dans AlphaNote, les mêmes sur Mac, iPhone et Android, reconnaissent
+la demande et l'appliquent, sans appeler aucun modèle : un lien seul (recette),
+un rappel daté, une demande d'écrire du code ou de passer la note en code, un
+minuteur ou une alarme, un calcul ou une conversion, une liste. Un mot d'appel
+(« calcule », « combien », « liste », « courses », « minuteur », « alarme »,
+« rappel »…) suffit ; sans lui, seule une demande qui n'est que l'heure ou la
+durée (« à 20h », « 25 min »), le calcul (« 3 x 12 », « 12 km to mi ») ou les
+éléments (« pain, lait, beurre ») est reconnue : « dîner chez Anne à 20h »,
+« Anne arrive le 24/12 » ou « Anne, Marc, Léa viennent samedi » vont dans la
+Boîte de réception. Un lien seul commence par `http(s)://` ou `www.`. La note
+ouverte ne change pas la règle : la même phrase fait la même chose partout. L'IA ne
+rédige qu'une chose : une formule, en mode math.
 
 - `math` : l'expression est notée dans la note, calculée par la note
   (« 12 * 8 », « 3 x 12 », « 100 USD to EUR » : le résultat s'affiche dès que
@@ -291,23 +306,40 @@ L'IA ne rédige qu'une chose : une formule, en mode math.
 - `code` : passe la note en mode code, quand la demande parle de la note
   (« passe cette note en code ») ou que la note est vide. AlphaNote n'écrit
   pas de code : « écris une fonction… » laisse la note telle quelle.
-- `plain` : rien n'est appliqué, et la barre le dit.
+- **Rien de reconnu** : la phrase est ajoutée telle quelle, en nouveau
+  paragraphe, à la note **« Boîte de réception »** (créée au besoin, en texte),
+  jamais à la note ouverte ni à une note sécurisée. Le toast dit « Ajouté à la
+  Boîte de réception ».
 
-Qui classe : le serveur JEV s'il est configuré (Réglages › IA) ; sans lui, ou
-s'il ne répond pas, le modèle local de l'appareil ; en dernier recours, les
-mots-clés. Le toast dit `Mode X via JEV`, `via modèle local` ou `via
-mots-clés`, avec la raison quand le serveur JEV n'a pas répondu, quelle que
-soit la source qui a pris le relais. Un serveur injoignable est laissé de côté
-deux minutes, pour ne pas faire attendre chaque demande (« Tester le serveur »
-le réessaie aussitôt).
+**Suggestions.** Quand rien n'est reconnu, le modèle local de l'appareil peut
+proposer un mode ; la note ouverte, elle, ne suggère rien. Le serveur JEV ne reçoit la phrase que si
+Réglages › IA › « Envoyer à JEV les demandes non reconnues » est activé
+(désactivé par défaut). Une suggestion n'est jamais appliquée seule : le toast
+montre « Appliquer : LISTE » (par exemple), qui applique ce mode à la note
+d'où venait la demande, puis retire la phrase de la Boîte de réception ; si
+rien n'a pu être écrit, la phrase y reste et le message dit pourquoi. Annuler
+ensuite remet la phrase dans la Boîte. Un bouton ne vaut que pour l'action
+dont il est issu, et pas pendant une autre demande. Le toast dit la
+source de la suggestion, et la raison quand le serveur JEV n'a pas répondu. Un
+serveur injoignable est laissé de côté deux minutes (« Tester le serveur » le
+réessaie aussitôt).
 
-Pendant la saisie, une pastille `MODE ?` montre la prévision par mots-clés (Mac
-et Android).
+**Annuler.** Chaque action de la barre se défait pendant 10 s par le bouton
+« Annuler » du toast, puis par Notes › « Annuler la dernière action de la
+barre » (Mac) : le texte d'avant revient, une note créée par l'action est
+supprimée, une alarme armée est désarmée, un rappel disparaît avec sa ligne.
+Seules les notes que l'action a écrites sont touchées. Si l'une a changé depuis
+(texte, ou titre, épingle, archive d'une note créée), rien n'est annulé et le
+message le dit ; une note passée au coffre n'est plus annulable. Ce qu'il
+faut pour annuler reste en mémoire seulement, jamais sur disque.
+
+Pendant la saisie, une pastille `MODE ?` montre ce que fera Entrée, calculé par
+les mêmes règles ; `BOÎTE ?` quand rien n'est reconnu (Mac et Android).
 
 Le résultat va toujours à la note d'où la demande est partie, et ce qui y a été
 tapé pendant l'attente est gardé. Échap ou ✕ pendant l'attente annule la
 demande : rien n'est écrit, même si la réponse arrive ensuite. Quand rien n'est
-écrit (rien de reconnu, donnée manquante, formule refusée), la demande reste
+écrit (durée illisible, donnée manquante, formule refusée), la demande reste
 dans la barre pour être corrigée, et le message reste affiché le temps de le
 lire.
 
@@ -384,11 +416,12 @@ rappel 2026-12-24 18:00 : notification, sonnerie
 
 ### 6.4 IA
 
-- Sans serveur, un petit modèle embarqué classe la demande sur l'appareil
-  (toast « via modèle local ») ; les mots-clés ne servent plus qu'en dernier
-  recours.
-- Activation du routage de mode par serveur JEV (désactivé par défaut,
-  facultatif).
+- Ce que fait Entrée dans la barre ⌘K est décidé par les règles d'AlphaNote ;
+  aucun modèle ne décide (§5.9).
+- Suggestions pour une demande non reconnue : le petit modèle embarqué, sur
+  l'appareil ; le serveur JEV seulement avec « Envoyer à JEV les demandes non
+  reconnues » (désactivé par défaut).
+- Serveur JEV (désactivé par défaut, facultatif).
 - Rédaction de formules : Apple Intelligence sur l'appareil quand il est
   disponible (Mac M1 ou plus récent, iPhone 15 Pro ou plus récent), sinon le
   serveur JEV s'il est configuré. Avec les deux, « Rédiger d'abord avec »
@@ -404,8 +437,9 @@ rappel 2026-12-24 18:00 : notification, sonnerie
   trousseau. Vide pour un serveur du réseau local ou de Tailscale.
 - Transparence : le schéma exact envoyé est affiché (un champ `mode`, enum),
   ainsi que les instructions du rangement par rayon et celles des formules.
-- « Moteurs en service » dit qui classe et qui rédige vraiment : sans URL, même
-  avec le serveur activé, c'est le modèle local (« Modèle local (aucune URL) »).
+- « Moteurs en service » dit qui décide (les règles), qui suggère et qui rédige
+  vraiment : sans URL, ou sans « Envoyer à JEV les demandes non reconnues »,
+  c'est le modèle local qui suggère.
 
 ### 6.5 Coffre
 
@@ -531,8 +565,11 @@ publicité.
   vocale du système, qui **peut l'envoyer aux serveurs d'Apple** (Mac, iPhone)
   **ou de Google** (Android). Les **notes vocales** sont transcrites sur
   l'appareil quand la langue le permet, sinon de la même façon.
-- **Serveur JEV** (si activé, votre serveur) : la phrase de chaque demande
-  `⌘K` ; en mode math, la phrase d'une formule à rédiger. **Ranger avec JEV**
+- **Serveur JEV** (si activé, votre serveur) : la phrase d'une demande `⌘K`
+  qu'aucune règle ne reconnaît, seulement avec « Envoyer à JEV les demandes non
+  reconnues » ; en mode math, la phrase d'une formule à rédiger (selon
+  « Rédiger d'abord avec »). Jamais une demande reconnue par une règle, ni un
+  lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
   thème. Les notes sécurisées ne partent jamais.
@@ -543,8 +580,9 @@ publicité.
 - **Mises à jour** : au lancement et à la demande, lecture de `appcast.json`
   sur GitHub (raw.githubusercontent.com), puis téléchargement de la version
   depuis github.com si vous l'acceptez. GitHub voit votre adresse IP.
-- Restent sur l'appareil : la recherche (sémantique comprise), le classement
-  des demandes par le modèle local, les rayons proposés, la rédaction de
+- Restent sur l'appareil : la recherche (sémantique comprise), les règles de
+  la barre ⌘K, la Boîte de réception, l'historique d'annulation (en mémoire),
+  les suggestions du modèle local, les rayons proposés, la rédaction de
   formules par Apple Intelligence.
 
 ## 11. Support

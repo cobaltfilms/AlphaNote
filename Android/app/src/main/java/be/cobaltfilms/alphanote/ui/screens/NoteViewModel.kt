@@ -5,6 +5,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import be.cobaltfilms.alphanote.ai.AISettings
+import be.cobaltfilms.alphanote.ai.BarAction
+import be.cobaltfilms.alphanote.ai.BarNotes
+import be.cobaltfilms.alphanote.ai.BarOutcome
+import be.cobaltfilms.alphanote.ai.BarPlan
+import be.cobaltfilms.alphanote.ai.BarToast
+import be.cobaltfilms.alphanote.ai.BarToastAction
+import be.cobaltfilms.alphanote.ai.CommandBarPlanner
+import be.cobaltfilms.alphanote.ai.CommandBarSession
 import be.cobaltfilms.alphanote.ai.AISettingsRepository
 import be.cobaltfilms.alphanote.ai.FormulaDraftFeature
 import be.cobaltfilms.alphanote.ai.JEVOutcome
@@ -147,6 +155,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
+    /** Message d'une action de la barre, avec « Annuler » (et « Appliquer : … ») pendant 10 s. */
+    private val _barToast = MutableSharedFlow<BarToast>(extraBufferCapacity = 2)
+    val barToast: SharedFlow<BarToast> = _barToast.asSharedFlow()
+
     private val _isRouting = MutableStateFlow(false)
     val isRouting: StateFlow<Boolean> = _isRouting.asStateFlow()
 
@@ -192,6 +204,37 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      *  seulement (jamais écrites en clair), chiffrées à l'ouverture du coffre.
      *  Une seconde note modifiée ne remplace plus la première. */
     private val waitingVaultNotes = LinkedHashMap<Long, Note>()
+
+    /** Les notes telles que la barre les lit et les écrit (Boîte de réception, « Annuler »). */
+    private val barNotes = object : BarNotes {
+        override suspend fun all(): List<Note> = repository.getAllNotDeleted()
+        override suspend fun update(note: Note, content: String): Note {
+            val saved = repository.updateNote(note.copy(content = content))
+            scheduleReminders(saved)
+            if (_currentNote.value?.id == saved.id) _currentNote.value = saved
+            noteChanged()
+            return saved
+        }
+        override suspend fun create(content: String): Note {
+            val created = repository.createNote(content)
+            noteChanged()
+            return created
+        }
+        override suspend fun delete(note: Note) {
+            if (_currentNote.value?.id == note.id) _currentNote.value = null
+            repository.deleteNote(note)
+            ReminderScheduler.sync(getApplication(), note.uuid, "", "", TimerRegistry.shared.alarmSound)
+            TimerRegistry.shared.discard(note.uuid)
+            noteChanged()
+        }
+        override fun isWaitingForVault(id: Long): Boolean = waitingVaultNotes.containsKey(id)
+        override fun discardTimer(uuid: String) { TimerRegistry.shared.discard(uuid) }
+        override fun reopen(id: Long) { if (_currentNote.value?.id != id) _openNote.tryEmit(id) }
+    }
+
+    /** La dernière action de la barre, annulable. En mémoire seulement, jamais sur disque (règle du coffre). */
+    private val barSession = CommandBarSession(barNotes)
+
     /** Écritures de la note courante en cours : une relecture faite pendant ce temps est déjà dépassée. */
     private var savesInFlight = 0
     /** Dernière note demandée par open() : une ouverture plus ancienne qui finit après elle
@@ -233,7 +276,13 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             // Minuteurs et alarmes en marche : ils reprennent vie sans que leur note soit ouverte.
             TimerRegistry.shared.reconcile(application, repository)
         }
-        viewModelScope.launch { repository.activeNotes.collectLatest { _activeNotes.value = it } }
+        viewModelScope.launch {
+            repository.activeNotes.collectLatest {
+                _activeNotes.value = it
+                // Une note passée au coffre (par n'importe quel chemin) : l'action de la barre qui la touche est oubliée.
+                barSession.forgetVaultNotes(it)
+            }
+        }
         viewModelScope.launch { repository.archivedNotes.collectLatest { _archivedNotes.value = it } }
         viewModelScope.launch {
             combine(_activeNotes, _archivedNotes) { active, archived -> active + archived }.collectLatest { notes ->
@@ -642,7 +691,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         if (pending === dirty || (pending?.id == dirty.id && pending.content == dirty.content)) dirtyNote = null
         // Note sécurisée et coffre fermé : elle attend en mémoire, jamais écrite
         // en clair, et la modification d'une autre note ne l'efface pas.
-        if (toStore == null) { waitingVaultNotes[dirty.id] = dirty; return }
+        if (toStore == null) { waitingVaultNotes[dirty.id] = dirty; barSession.forgetNote(dirty.id); return }
         // L'écriture ne doit jamais être interrompue à mi-chemin : une frappe
         // ou un retour arrière qui annule la coroutine ne perd pas la note.
         // Le texte seulement : une copie restée en retard sur une synchro ne
@@ -671,7 +720,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             pendingSave?.cancel()
             dirtyNote = null
-            val toStore = storable(note, unseal) ?: run { waitingVaultNotes[note.id] = note; return@launch }
+            val toStore = storable(note, unseal) ?: run { waitingVaultNotes[note.id] = note; barSession.forgetNote(note.id); return@launch }
             waitingVaultNotes.remove(note.id)
             scheduleReminders(toStore)
             savesInFlight++
@@ -960,7 +1009,6 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         data class Unchanged(val reason: String) : NoteEdit()
     }
 
-    private data class RouteOutcome(val detail: String, val wrote: Boolean)
 
     /** Arrêt d'une demande : [detail] null = annulée, rien à dire. */
     private class RouteStop(val detail: String?) : Exception()
@@ -990,20 +1038,112 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 flush()
                 // Réglages (et secret du Keystore) lus une fois pour toute la
-                // demande, classement puis formule ; un refus n'est pas gardé.
+                // demande ; un refus n'est pas gardé.
                 val ai = aiForRequest()
-                val decision = ModeRoutingFeature.route(trimmed, note?.keyword, ai.config,
+                // 1. Les règles du code décident : aucun modèle n'est appelé quand l'une
+                // d'elles reconnaît la demande (un lien seul compris, décision 15).
+                // 2. Sinon un modèle peut suggérer un mode — JEV seulement si le réglage
+                // « Envoyer à JEV les demandes non reconnues » est activé (décision 5).
+                val plan = CommandBarPlanner.plan(trimmed, LocalDateTime.now(),
+                    server = if (ai.sendUnrecognisedToJev) ai.config else null,
                     local = { text -> localClassifier.classify(text) })
                 if (request != routeGeneration) return@launch
-                _lastRoute.value = decision
-                val outcome = try {
-                    apply(decision, trimmed, noteId, request, ai)
-                } catch (stop: RouteStop) {
-                    stop.detail?.let { RouteOutcome(it, wrote = false) }
-                } ?: return@launch
+                val outcome: RouteOutcome
+                val message: String
+                when (plan) {
+                    is BarPlan.Rule -> {
+                        _lastRoute.value = plan.decision
+                        outcome = perform(noteId, trimmed, inbox = false) { apply(plan.decision, trimmed, noteId, request, ai) } ?: return@launch
+                        message = routeMessage(plan.decision, outcome.detail)
+                    }
+                    is BarPlan.Inbox -> {
+                        // La demande est notée telle quelle dans la Boîte de réception, jamais dans la note ouverte.
+                        _lastRoute.value = plan.decision
+                        outcome = perform(noteId, trimmed, inbox = true) { appendToInbox(trimmed, request) } ?: return@launch
+                        if (outcome.wrote) barSession.suggest(plan.suggestion)
+                        message = CommandBarPlanner.inboxMessage(outcome.detail, plan.suggestion.takeIf { outcome.wrote }, plan.decision.echec)
+                    }
+                }
                 if (request != routeGeneration) return@launch
-                showToast(routeMessage(decision, outcome.detail))
+                announce(message, outcome.wrote)
                 onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
+            } finally {
+                if (request == routeGeneration) {
+                    _isRouting.value = false
+                    routeJob = null
+                }
+            }
+        }
+    }
+
+    // ---- Boîte de réception, « Annuler » ----
+
+    /** Écrit par [write] en relevant ce qu'il écrit, pour « Annuler ». null : demande annulée. */
+    private suspend fun perform(originNoteId: Long?, question: String, inbox: Boolean, write: suspend () -> RouteOutcome): RouteOutcome? =
+        barSession.perform(originNoteId, question, inbox) {
+            try { write() } catch (stop: RouteStop) { stop.detail?.let { RouteOutcome(it, wrote = false) } }
+        }
+
+    /** Le message de la demande ; avec « Annuler » (et « Appliquer : … ») quand une note a été écrite. */
+    private fun announce(message: String, wrote: Boolean) {
+        val actions = if (wrote) BarToastAction.forAction(barSession.lastAction) else emptyList()
+        if (actions.isEmpty()) showToast(message) else _barToast.tryEmit(BarToast(message, actions))
+    }
+
+    /** La demande, en nouveau paragraphe de la note « Boîte de réception » (créée au besoin, sans quitter la note ouverte). */
+    private suspend fun appendToInbox(text: String, request: Int): RouteOutcome {
+        if (request != routeGeneration) throw RouteStop(null)
+        flush()
+        if (request != routeGeneration) throw RouteStop(null)
+        return barSession.appendToInbox(text)
+    }
+
+    /** Un bouton du message d'une action de la barre : sans effet si l'action n'est plus la dernière. */
+    fun performBarToastAction(action: BarToastAction) {
+        if (!barSession.isLast(action.actionId)) { showToast(BarAction.STALE); return }
+        when (action) {
+            is BarToastAction.Undo -> undoBarAction(action.actionId)
+            is BarToastAction.ApplySuggestion -> applySuggestion(action.actionId)
+        }
+    }
+
+    /** Défait la dernière action de la barre, si les notes qu'elle a écrites n'ont pas changé depuis. */
+    fun undoBarAction(actionId: Long? = null) {
+        if (_isRouting.value) return
+        viewModelScope.launch {
+            flush()
+            showToast(barSession.undo(actionId).second)
+        }
+    }
+
+    /**
+     * « Appliquer : … » : le mode suggéré s'applique d'abord à la note d'où
+     * venait la demande ; s'il écrit, la demande quitte la Boîte de réception.
+     * Ignoré pendant une autre demande.
+     */
+    fun applySuggestion(actionId: Long) {
+        if (_isRouting.value) return
+        val request = ++routeGeneration
+        _isRouting.value = true
+        routeJob = viewModelScope.launch {
+            try {
+                flush()
+                var decision: ModeDecision? = null
+                val outcome = barSession.applySuggestion(actionId,
+                    originAvailable = { id -> id == null || repository.getNoteById(id)?.let { !it.isDeleted && !it.isVault } == true },
+                    applyMode = { action, suggestion ->
+                        val chosen = ModeDecision(suggestion.mode, suggestion.source)
+                        decision = chosen
+                        _lastRoute.value = chosen
+                        val ai = aiForRequest()
+                        try { apply(chosen, action.question, action.originNoteId, request, ai) }
+                        catch (stop: RouteStop) { stop.detail?.let { RouteOutcome(it, wrote = false) } }
+                    }) ?: return@launch
+                if (request != routeGeneration) return@launch
+                val applied = decision
+                if (applied != null && outcome.wrote) announce(routeMessage(applied, outcome.detail), wrote = true)
+                else if (applied != null) showToast(routeMessage(applied, outcome.detail))
+                else showToast(outcome.detail)
             } finally {
                 if (request == routeGeneration) {
                     _isRouting.value = false
@@ -1047,8 +1187,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         NoteMode.TIMER -> ReminderRequest.parse(question, LocalDateTime.now())?.let { applyReminder(it, noteId, request) }
             ?: applyTimer(question, noteId, request)
         NoteMode.CODE -> applyCode(question, noteId, request)
-        // « rappelle-moi … demain à 9h » classé texte : un rappel daté
-        // explicite reste un rappel, lu par le code local.
+        // Jamais appelé par la barre (une demande non reconnue va dans la Boîte
+        // de réception) ; un rappel daté explicite reste un rappel.
         NoteMode.PLAIN, NoteMode.VAULT -> ReminderRequest.parse(question, LocalDateTime.now(), requireMarker = true)
             ?.let { applyReminder(it, noteId, request) }
             ?: RouteOutcome(NOTHING_APPLIED, wrote = false)
@@ -1150,7 +1290,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             // (chiffrée, ou en attente du coffre), comme un texte partagé.
             val id = createNoteAndGetId(content, keyword)
             waitingVaultNotes[id] ?: (repository.getNoteById(id) ?: Note(id = id)).copy(content = content, keyword = VaultEnvelope.KEYWORD)
-        } else repository.createNote(content, keyword)
+        } else repository.createNote(content, keyword).also { barSession.recorder?.created(it) }
         _currentNote.value = created
         _openNote.tryEmit(created.id)
         noteChanged()
@@ -1211,6 +1351,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Une alarme demandée est armée tout de suite, sans attendre « Armer ». */
     private fun armAlarm(noteUUID: String, alarmTime: Int) {
+        barSession.recorder?.armed(noteUUID)
         TimerRegistry.shared.session(noteUUID, TimerSession.Mode.ALARM, alarmTime).arm(alarmTime)
     }
 
@@ -1235,12 +1376,15 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         // « vault », transcription…) : chiffrée, ou, coffre fermé, en attente en mémoire.
         val toStore = storable(updated) ?: run {
             waitingVaultNotes[note.id] = updated
+            barSession.forgetNote(note.id)
             if (_currentNote.value?.id == note.id) _currentNote.value = updated
             return updated
         }
         savesInFlight++
         val saved = try { repository.updateNote(toStore) } finally { savesInFlight-- }
         purgeJournalIfNeeded()
+        // Relevé pour « Annuler » (barre) : le texte lu avant, celui écrit. Jamais une note du coffre.
+        if (saved.isVault) barSession.forgetNote(note.id) else barSession.recorder?.updated(note.id, note.content, saved.content)
         // À l'écran, le texte en clair (pas l'enveloppe stockée).
         if (_currentNote.value?.id == note.id) _currentNote.value = saved.copy(content = updated.content)
         noteChanged()
@@ -1306,6 +1450,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAiEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setEnabled(enabled) }
     fun setFormulaDraftEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setFormulaDraftEnabled(enabled) }
+    fun setSendUnrecognisedToJev(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setSendUnrecognisedToJev(enabled) }
     fun setJevUrl(url: String) = viewModelScope.launch { aiSettingsRepository.setJevUrl(url) }
     fun setJevAccessToken(clientId: String, secret: String) = viewModelScope.launch {
         val refused = AISettingsRepository.ACCESS_SECRET_REFUSED
@@ -1662,3 +1807,6 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         private const val LAN_CHANGE_DELAY_MS = 3_000L
     }
 }
+
+/** L'issue d'une demande de la barre : la même que [BarOutcome] (ai/CommandBar.kt). */
+private typealias RouteOutcome = BarOutcome

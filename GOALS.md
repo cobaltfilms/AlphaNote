@@ -61,6 +61,14 @@ It follows the JEV contract (jevai.net, same as the cockpit project): a small
 model sorts a request into a strict schema (enum / bounded fields) and the app
 applies the chosen mode with deterministic local code.
 
+**Code decides what Enter does; models only suggest (decided by Paul,
+2026-12-21, docs/IA-REFONTE.md §7, decisions 1, 2, 4, 5, 15).** In the ⌘K bar,
+deterministic rules (`CommandRule`, Swift and Kotlin, shared cases in
+`docs/vectors/command-bar-v1.json`) decide the action without calling any
+model. Text no rule recognises is appended to a plain note titled
+"Boîte de réception" (never the open note, never a vault note); a model may then
+*suggest* a mode, applied only when the user presses "Appliquer : …".
+
 **Exception: math formulas (decided by Paul, 2026-10-24).** In math mode, a
 request in words ("aire d'un cercle de rayon 3", "mensualité d'un prêt…") may
 be turned into a formula **written by the model** (`FormulaDraftFeature`,
@@ -96,30 +104,51 @@ failure. This replaced the recipe part of the removed remote-context module.
 **Kept features**
 - **Semantic search** — local hash-64 embeddings (`AI/Storage/`), fully offline,
   never routed through the network.
-- **Mode routing** — a question is classified into a `NoteMode`
-  (`math | list | timer | code | plain`).
+- **Mode suggestions** — an unrecognised ⌘K request may get a suggested
+  `NoteMode` (`math | list | timer | code`); rules decide, never a model.
 
-**How routing works**
-1. If enabled and a JEV server is configured (URL set), `JEVClient.decider`
-   posts to `POST /v1/decision` with a one-field enum schema (`mode`) whose
-   per-mode descriptions do the heavy lifting.
-2. A valid answer routes via **JEV**.
-3. Without a server, or on any failure — server unreachable, incomplete answer,
-   rejected schema, no mode chosen — the on-device classifier
-   (`LocalModeClassifier`) decides when it is confident enough (≥ 0.45), via
-   **modèle local**; otherwise the deterministic `KeywordIntentRouter` decides,
-   via **mots-clés**. The server failure reason is carried on the decision
-   whichever source answered. An unreachable server is skipped for two minutes
-   (`JEVReachability`), so each request does not wait for the timeout again.
-4. Deterministic local code then acts on the note of the request, re-read when
-   the result is written; a text note is never overwritten (lists go to a new
+**How the ⌘K bar works**
+1. Rules first, in this order (`CommandRule.match`, the open note is ignored):
+   a bare link → recipe list (never sent to JEV, decision 15); a dated reminder
+   asked as such (`ReminderRequest`); an explicit code request ("passe cette
+   note en code", or "écris une fonction…", refused); timer / alarm keywords;
+   math (strict expression, conversion, currency, math keywords); list keywords
+   ("courses : a, b", "transforme cette note en liste"). Markers are whole
+   words and keep their power; without a marker, only a phrase that is
+   *entirely* a time/duration ("à 20h", "25 min"), an expression or
+   conversion ("3 x 12", "12 km to mi") or a list of short items ("pain,
+   lait, beurre") is a rule — "dîner chez Anne à 20h", "Anne arrive le 24/12"
+   go to the inbox. A bare link starts with http(s):// or www. A matched rule is applied as before; for math, formula drafting keeps
+   its engine order (device first, "Rédiger d'abord avec").
+2. No rule: the text is appended, as a new paragraph, to the "Boîte de
+   réception" note (created if needed). Suggestion, in order: JEV
+   (`POST /v1/decision`, one enum field `mode`) **only if** Settings → AI →
+   "Envoyer à JEV les demandes non reconnues" is on (default off, decision 5);
+   then the on-device classifier (`LocalModeClassifier`, ≥ 0.45). Only models
+   suggest: keywords and the open note never do; `plain` suggests nothing. An unreachable
+   server is skipped for two minutes (`JEVReachability`).
+3. Deterministic local code acts on the note of the request, re-read when the
+   result is written; a text note is never overwritten (lists go to a new
    note), and a request can be cancelled (Esc / ✕) before anything is written.
+4. **Undo** (roadmap step 2): every bar action records, in memory only (never on
+   disk — vault rule), what it changed (note text before / written, notes
+   created, alarms armed). A 10 s toast offers "Annuler" (Mac: also Notes →
+   "Annuler la dernière action de la barre", no ⌘Z / ⌘⇧Z). Undo restores a
+   note only if its text is still exactly what the action wrote, deletes a
+   note the action created if unchanged, disarms the alarms it armed;
+   otherwise it refuses and says so. Only the notes the action itself wrote are
+   recorded (never a whole-database diff), and an action touching a note that
+   goes to the vault is forgotten. Toast buttons carry the id of their action.
+   "Appliquer : <mode>" applies the suggested mode to the note the request came
+   from, then removes the inbox paragraph only if something was written; undoing
+   it puts the request back in the inbox.
 
 **Transparency (non-negotiable)**
-- Every decision carries its `source` (`JEV`, `modèle local` or `mots-clés`);
-  the toast says `Mode X via source — what was done`, and names the JEV failure
-  when another source answered. While typing, a `MODE ?` pill shows the keyword
-  guess (Mac and Android).
+- Every decision carries its `source` (`mots-clés` for the rules; `JEV` or
+  `modèle local` for a suggestion); the toast says `Mode X via source — what
+  was done` or "Ajouté à la Boîte de réception. Suggestion (source) : MODE.",
+  and names the JEV failure when another source answered. While typing, a
+  `MODE ?` pill shows the keyword guess (Mac and Android).
 - Settings → AI shows the exact schemas sent to the server, the engines really
   in use, and two probes on the typed settings: "Tester le serveur" (a decision
   with a known answer) and "Tester une formule". Nothing is silent.

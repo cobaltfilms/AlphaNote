@@ -1,10 +1,14 @@
 import Foundation
 import SwiftUI
 
-/// Gère le routage de mode (JEV) et la recherche sémantique.
-/// L'IA ne rédige jamais : elle classe, et le code local applique
-/// déterministement le mode choisi. Chaque décision porte sa source
-/// (JEV ou mots-clés) — c'est ce que l'écran affiche.
+/// Gère la barre ⌘K et la recherche sémantique.
+/// Le code décide ce que fait Entrée (`CommandRule`, décision 1 du
+/// 21 décembre 2026) ; une demande qu'aucune règle ne reconnaît va dans la
+/// note « Boîte de réception », et les modèles (classifieur local, JEV si le
+/// réglage le permet) ne font que suggérer un mode, appliqué seulement sur
+/// confirmation (« Appliquer : … »). Chaque action de la barre peut être
+/// annulée (`undoLastAction`) : ce qu'elle a changé est gardé en mémoire
+/// seulement, jamais sur disque (règle du coffre).
 @MainActor
 final class AIStore {
     /// Ce qu'une demande ⌘K a donné.
@@ -31,8 +35,65 @@ final class AIStore {
         let outcome: Outcome?
     }
 
+    /// Titre exact de la note qui reçoit les demandes non reconnues (décision 4).
+    nonisolated static let inboxTitle = "Boîte de réception"
+
+    /// Mode proposé par un modèle pour une demande notée dans la Boîte de
+    /// réception : jamais appliqué sans « Appliquer : … ».
+    struct Suggestion: Equatable, Sendable {
+        let mode: NoteMode
+        let source: RouteSource
+
+        var buttonLabel: String { "Appliquer : \(mode.label)" }
+    }
+
+    /// Ce qu'une action de la barre a changé, pour l'annuler. En mémoire
+    /// seulement : sur disque, ce texte de note sortirait du format scellé du coffre.
+    /// Seules les notes que l'action a elle-même écrites ou créées y figurent
+    /// (relevées là où elle écrit) : une note changée par une synchro entre-temps
+    /// n'est jamais défaite.
+    struct BarAction: Equatable {
+        /// Lie les boutons d'un toast à l'action pour laquelle il s'est affiché.
+        let id = UUID()
+        /// La note d'où venait la demande (rouverte après l'annulation).
+        let originNoteID: Int64
+        let question: String
+        /// Note modifiée → texte d'avant et texte écrit par l'action.
+        var edited: [Int64: Edit] = [:]
+        /// Note créée → ce que l'action a écrit (texte, titre, épingle, archive).
+        var created: [Int64: Created] = [:]
+        /// Notes dont l'action a armé l'alarme.
+        var armedTimers: [String] = []
+        /// La demande est allée dans la Boîte de réception ; un modèle propose ce mode.
+        var suggestion: Suggestion?
+        var wentToInbox = false
+        /// Suggestion appliquée : l'annuler remet aussi la demande dans la Boîte de réception.
+        var restoreToInbox = false
+
+        struct Edit: Equatable {
+            let before: String
+            var after: String
+        }
+
+        struct Created: Equatable {
+            var content: String
+            var title: String
+            var isPinned: Bool
+            var archived: Bool
+        }
+
+        func touches(_ noteID: Int64) -> Bool { edited[noteID] != nil || created[noteID] != nil }
+
+        var isEmpty: Bool { edited.isEmpty && created.isEmpty && armedTimers.isEmpty }
+    }
+
     private unowned let noteStore: NoteStore
     private let routing = ModeRoutingFeature()
+    private let localClassifier: (String) -> LocalModeClassifier.Decision?
+    /// La dernière action de la barre, annulable.
+    private(set) var lastAction: BarAction?
+    /// L'action en cours d'écriture : chaque écriture de la barre s'y inscrit.
+    private var pending: BarAction?
     private let mathEvaluator = MathEvaluator()
     private let converter: Converter
     private let formulas: FormulaDraftFeature
@@ -47,9 +108,11 @@ final class AIStore {
         converter: Converter = Converter(),
         formulas: FormulaDraftFeature = FormulaDraftFeature(),
         transport: JEVTransport = URLSessionJEVTransport(),
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        localClassifier: @escaping (String) -> LocalModeClassifier.Decision? = { LocalModeClassifier.shared.classify($0) }
     ) {
         self.noteStore = noteStore
+        self.localClassifier = localClassifier
         self.converter = converter
         self.formulas = formulas
         self.transport = transport
@@ -91,19 +154,248 @@ final class AIStore {
         noteStore.isAIProcessing = true
         defer { if request == generation { noteStore.isAIProcessing = false } }
 
-        // Configuration lue une seule fois pour toute la demande (classement
-        // puis formule) : le secret vient du trousseau, une invite au plus.
-        // Un refus n'est pas gardé : la demande suivante relit.
-        let server = Self.currentServer()
-        let decision = await routing.route(question: trimmed, noteKeyword: note.keyword,
-                                           config: server, transport: transport)
+        // 1. Les règles du code décident : aucun modèle n'est appelé quand
+        // l'une d'elles reconnaît la demande (un lien seul compris, décision 15).
+        if let rule = CommandRule.match(trimmed, now: now()) {
+            let decision = ModeDecision(mode: rule.mode, source: .motsCles)
+            noteStore.lastRoute = decision
+            // Le serveur (et donc le trousseau) n'est lu que pour rédiger une formule.
+            let server = rule == .math ? Self.currentServer() : nil
+            guard let outcome = await perform(decision: decision, question: trimmed, noteID: noteID, request: request,
+                                              server: server) else {
+                return .cancelled
+            }
+            noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
+            return outcome.wroteNote ? .applied : .unchanged
+        }
+
+        // 2. Aucune règle : un modèle peut suggérer un mode (JEV seulement si
+        // le réglage le permet), puis la demande est notée telle quelle dans
+        // la Boîte de réception, jamais dans la note ouverte.
+        let allowServer = UserDefaults.standard.bool(forKey: AISettingsKeys.sendUnrecognisedToJEV)
+        let server = allowServer ? Self.currentServer() : nil
+        // La note ouverte ne suggère rien : seuls les modèles suggèrent.
+        let guess = await routing.route(question: trimmed, noteKeyword: nil, config: server,
+                                        transport: transport, local: localClassifier)
         guard isCurrent(request) else { return .cancelled }
+        let suggestion = Self.suggestion(from: guess)
+        noteStore.lastRoute = ModeDecision(mode: .plain, source: suggestion?.source ?? .motsCles, echec: guess.echec)
+        let outcome = recordAction(originNoteID: noteID, question: trimmed) { appendToInbox(trimmed) }
+        if outcome.wroteNote, suggestion != nil {
+            lastAction?.suggestion = suggestion
+        }
+        noteStore.aiStatusMessage = Self.inboxMessage(detail: outcome.detail, suggestion: outcome.wroteNote ? suggestion : nil,
+                                                      echec: guess.echec)
+        return outcome.wroteNote ? .applied : .unchanged
+    }
+
+    /// Un modèle qui répond « texte » (ou rien) ne suggère rien ; les
+    /// mots-clés ne sont pas un modèle et ne suggèrent rien non plus.
+    nonisolated static func suggestion(from decision: ModeDecision) -> Suggestion? {
+        guard decision.source != .motsCles else { return nil }
+        switch decision.mode {
+        case .plain, .vault: return nil
+        default: return Suggestion(mode: decision.mode, source: decision.source)
+        }
+    }
+
+    nonisolated static func inboxMessage(detail: String, suggestion: Suggestion?, echec: String?) -> String {
+        var message = detail
+        if let suggestion {
+            message += " Suggestion (\(suggestion.source.label)) : \(suggestion.mode.label)."
+        }
+        if let echec { message += " (JEV : \(echec))" }
+        return message
+    }
+
+    // MARK: - Boîte de réception
+
+    /// Ajoute la demande, comme un nouveau paragraphe, à la note « Boîte de
+    /// réception » (créée au besoin, en texte). Jamais une note du coffre,
+    /// archivée ou minuteur ; la note ouverte reste ouverte.
+    private func appendToInbox(_ text: String) -> Outcome {
+        if var inbox = notes.first(where: Self.isInbox) {
+            let before = inbox.content
+            inbox.content = Self.inboxContent(appending: text, to: inbox.content)
+            save(inbox, before: before)
+            return .wrote("Ajouté à la \(Self.inboxTitle).")
+        }
+        guard let created = noteStore.createNoteKeepingSelection(content: Self.inboxContent(appending: text, to: "")) else {
+            return .unchanged("Création de la note « \(Self.inboxTitle) » impossible — rien n'est écrit.")
+        }
+        didCreate(created.id)
+        return .wrote("Ajouté à la \(Self.inboxTitle) (note créée).")
+    }
+
+    nonisolated static func isInbox(_ note: Note) -> Bool {
+        !note.isVault && !note.archived && !note.isDeleted && note.keyword.isEmpty
+            && note.effectiveTitle == inboxTitle
+    }
+
+    /// Le texte en nouveau paragraphe. Une note vide reçoit d'abord le titre
+    /// en première ligne : la demande ne peut pas devenir un en-tête de mode
+    /// (« code », « list: … »).
+    nonisolated static func inboxContent(appending text: String, to content: String) -> String {
+        var base = content
+        while let last = base.last, last.isWhitespace { base.removeLast() }
+        if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { base = inboxTitle }
+        return "\(base)\n\n\(text)"
+    }
+
+    // MARK: - Annuler
+
+    /// Applique une décision en gardant ce qu'elle change, pour « Annuler ».
+    private func perform(decision: ModeDecision, question: String, noteID: Int64, request: Int,
+                         server: JEVConfig?) async -> Outcome? {
+        pending = BarAction(originNoteID: noteID, question: question)
+        defer { pending = nil }
+        let outcome = await apply(decision: decision, question: question, noteID: noteID, request: request, server: server)
+        if let outcome, outcome.wroteNote, let action = pending, !action.isEmpty { lastAction = action }
+        return outcome
+    }
+
+    private func recordAction(originNoteID: Int64, question: String, _ write: () -> Outcome) -> Outcome {
+        pending = BarAction(originNoteID: originNoteID, question: question)
+        pending?.wentToInbox = true
+        defer { pending = nil }
+        let outcome = write()
+        if outcome.wroteNote, let action = pending, !action.isEmpty { lastAction = action }
+        return outcome
+    }
+
+    private func live(_ id: Int64) -> Note? {
+        (notes + archivedNotes).first { $0.id == id }
+    }
+
+    /// Écrit la note et inscrit, pour « Annuler », le texte d'avant et celui écrit.
+    private func save(_ note: Note, before: String) {
+        noteStore.updateNote(note)
+        guard let id = note.id else { return }
+        record(edit: id, before: before)
+    }
+
+    private func record(edit id: Int64, before: String) {
+        guard pending != nil, let written = live(id), !written.isVault else { return }
+        if pending?.created[id] != nil {
+            pending?.created[id]?.content = written.content
+        } else if pending?.edited[id] != nil {
+            pending?.edited[id]?.after = written.content
+        } else {
+            pending?.edited[id] = .init(before: before, after: written.content)
+        }
+    }
+
+    private func didCreate(_ id: Int64?) {
+        guard pending != nil, let id, let note = live(id), !note.isVault else { return }
+        pending?.created[id] = .init(content: note.content, title: note.title, isPinned: note.isPinned, archived: note.archived)
+    }
+
+    /// La raison de refuser l'annulation, nil si elle est possible.
+    private func undoBlocker(_ action: BarAction) -> String? {
+        noteStore.flushPendingSaves()
+        for (id, edit) in action.edited {
+            guard let note = live(id), !note.isVault, note.content == edit.after else {
+                return "La note a changé depuis l'action : rien n'est annulé."
+            }
+        }
+        for (id, written) in action.created {
+            if let note = live(id), note.isVault || note.content != written.content || note.title != written.title
+                || note.isPinned != written.isPinned || note.archived != written.archived {
+                return "La note créée par l'action a changé depuis : rien n'est annulé."
+            }
+        }
+        return nil
+    }
+
+    /// Défait les écritures de l'action (sans toucher à la sélection).
+    private func revert(_ action: BarAction) {
+        for uuid in action.armedTimers { TimerRegistry.shared.discard(noteUUID: uuid) }
+        for (id, edit) in action.edited {
+            guard var note = live(id) else { continue }
+            // Une note vide devenue minuteur redevient vide : son minuteur part avec.
+            if Note(content: edit.after).keyword == NoteMode.timer.rawValue { TimerRegistry.shared.discard(noteUUID: note.uuid) }
+            note.content = edit.before
+            noteStore.updateNote(note)
+        }
+        for id in action.created.keys {
+            if let note = live(id) { noteStore.deleteNote(note) }
+        }
+    }
+
+    /// Défait la dernière action de la barre si les notes qu'elle a écrites
+    /// n'ont pas changé depuis : texte rendu, note créée supprimée, alarme
+    /// désarmée (un rappel disparaît avec sa ligne). Sinon rien n'est touché.
+    /// `expected` : l'action pour laquelle le bouton s'est affiché ; une autre
+    /// action survenue depuis n'est pas défaite par un vieux bouton.
+    @discardableResult
+    func undoLastAction(expected: UUID? = nil) -> String {
+        guard let action = lastAction else { return "Aucune action de la barre à annuler." }
+        if let expected, expected != action.id { return Self.staleActionMessage }
+        if let blocker = undoBlocker(action) { return blocker }
+        lastAction = nil
+        revert(action)
+        var message = action.wentToInbox ? "Ajout à la \(Self.inboxTitle) annulé." : "Action de la barre annulée."
+        if action.restoreToInbox {
+            _ = appendToInbox(action.question) // hors de toute action : pas inscrit
+            message += " La demande est remise dans la \(Self.inboxTitle)."
+        }
+        noteStore.selectNote(id: action.originNoteID)
+        return message
+    }
+
+    nonisolated static let staleActionMessage = "Cette action n'est plus la dernière : rien n'est fait."
+
+    /// La note est passée au coffre : l'action qui la touche est oubliée, son
+    /// texte ne reste pas en mémoire en clair.
+    func forgetAction(touching noteID: Int64) {
+        if lastAction?.touches(noteID) == true { lastAction = nil }
+        if pending?.touches(noteID) == true { pending?.edited[noteID] = nil; pending?.created[noteID] = nil }
+    }
+
+    /// « Appliquer : … » : applique le mode suggéré à la note d'où venait la
+    /// demande, puis, seulement si une note a été écrite, retire la demande
+    /// de la Boîte de réception. Sinon elle y reste, et le message dit pourquoi.
+    func applySuggestion(expected: UUID? = nil) async -> RouteResult {
+        guard !noteStore.isAIProcessing else { return .cancelled }
+        guard let action = lastAction, let suggestion = action.suggestion else {
+            noteStore.aiStatusMessage = "Aucune suggestion à appliquer."
+            return .unchanged
+        }
+        if let expected, expected != action.id {
+            noteStore.aiStatusMessage = Self.staleActionMessage
+            return .unchanged
+        }
+        if undoBlocker(action) != nil {
+            noteStore.aiStatusMessage = "La \(Self.inboxTitle) a changé depuis : la suggestion n'est pas appliquée."
+            return .unchanged
+        }
+        guard let origin = live(action.originNoteID), !origin.isVault else {
+            noteStore.aiStatusMessage = "La note de la demande n'est plus là : la suggestion n'est pas appliquée."
+            return .unchanged
+        }
+        generation += 1
+        let request = generation
+        noteStore.isAIProcessing = true
+        defer { if request == generation { noteStore.isAIProcessing = false } }
+        let decision = ModeDecision(mode: suggestion.mode, source: suggestion.source)
         noteStore.lastRoute = decision
-        guard let outcome = await apply(decision: decision, question: trimmed, noteID: noteID, request: request,
-                                        server: server) else {
+        let server = suggestion.mode == .math ? Self.currentServer() : nil
+        guard let outcome = await perform(decision: decision, question: action.question, noteID: action.originNoteID,
+                                          request: request, server: server) else {
             return .cancelled
         }
-        noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
+        var detail = outcome.detail
+        if outcome.wroteNote, lastAction?.id != action.id {
+            if undoBlocker(action) == nil {
+                revert(action)
+                lastAction?.restoreToInbox = true
+            } else {
+                detail += " (La \(Self.inboxTitle) a changé : la demande y reste.)"
+            }
+        } else if !outcome.wroteNote {
+            detail += " La demande reste dans la \(Self.inboxTitle)."
+        }
+        noteStore.aiStatusMessage = Self.message(for: decision, detail: detail)
         return outcome.wroteNote ? .applied : .unchanged
     }
 
@@ -172,8 +464,8 @@ final class AIStore {
             case .code:
                 return try applyCode(question: question, noteID: noteID, request: request)
             case .plain, .vault:
-                // « rappelle-moi … demain à 9h » classé texte : un rappel daté
-                // explicite reste un rappel, lu par le code local.
+                // Jamais appelé par la barre (une demande non reconnue va dans
+                // la Boîte de réception) ; un rappel daté explicite reste un rappel.
                 if let reminder = ReminderRequest.parse(question, now: now(), requireMarker: true) {
                     return try applyReminder(reminder, noteID: noteID, request: request)
                 }
@@ -238,6 +530,7 @@ final class AIStore {
         let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .unchanged("Rien à calculer — note inchangée.") }
         var updated = try liveNote(noteID, request: request)
+        let before = updated.content
 
         if updated.keyword == "math" {
             updated.content += "\n\(trimmed)"
@@ -250,7 +543,7 @@ final class AIStore {
         // L'éditeur montre ensuite la note telle quelle, comme une version reçue.
         updated.content = MathInlineApplier.withResults(updated.content, evaluator: MathDocumentEvaluator(converter: converter))
         updated.detectKeyword()
-        noteStore.updateNote(updated)
+        save(updated, before: before)
         return .wrote(done)
     }
 
@@ -337,15 +630,17 @@ final class AIStore {
             var changed = note
             changed.content = content
             changed.detectKeyword()
-            noteStore.updateNote(changed)
+            save(changed, before: note.content)
             return .wrote(updated)
         case let .newNote(content):
             guard noteStore.createNote(keyword: "list", content: content) else {
                 return .unchanged("Création de la note impossible — rien n'est écrit.")
             }
+            didCreate(currentNote?.id)
             return .wrote(created)
         case .convert:
             noteStore.setMode(.list, for: note)
+            if let id = note.id { record(edit: id, before: note.content) }
             return .wrote("Note convertie en liste, chaque ligne gardée.")
         case let .nothing(reason):
             return .unchanged(reason)
@@ -384,13 +679,14 @@ final class AIStore {
         if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var updated = note
             updated.content = content
-            noteStore.updateNote(updated)
+            save(updated, before: note.content)
             if arms { armAlarm(totalSeconds, noteUUID: updated.uuid) }
             return .wrote(timerConfirmation(timerType, label: label, armed: arms))
         }
         guard noteStore.createNote(keyword: "timer", content: content) else {
             return .unchanged("Création impossible.")
         }
+        didCreate(currentNote?.id)
         if arms, let created = currentNote { armAlarm(totalSeconds, noteUUID: created.uuid) }
         return .wrote(timerConfirmation(timerType, label: label, armed: arms))
     }
@@ -408,11 +704,12 @@ final class AIStore {
             if note.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 var updated = note
                 updated.content = content
-                noteStore.updateNote(updated) // programme aussi le rappel
+                save(updated, before: note.content) // programme aussi le rappel
             } else {
                 guard noteStore.createNote(keyword: "", content: content) else {
                     return .unchanged("Création de la note impossible — rien n'est programmé.")
                 }
+                didCreate(currentNote?.id)
                 if let created = currentNote { ReminderScheduler.shared.sync(note: created) }
             }
             let what = text.isEmpty ? "" : " : \(text)"
@@ -427,6 +724,7 @@ final class AIStore {
     /// Une alarme demandée est armée tout de suite : on n'attend pas qu'on
     /// appuie sur « Armer » pour qu'elle sonne.
     private func armAlarm(_ alarmTime: Int, noteUUID: String) {
+        pending?.armedTimers.append(noteUUID)
         TimerRegistry.shared
             .session(for: noteUUID, defaultMode: .alarm, defaultSeconds: alarmTime)
             .arm(alarmTime: alarmTime)
@@ -443,6 +741,7 @@ final class AIStore {
     /// elle-même comme du code, quand la demande en parle ou qu'elle est vide.
     private func applyCode(question: String, noteID: Int64, request: Int) throws -> Outcome {
         var updated = try liveNote(noteID, request: request)
+        let before = updated.content
         guard updated.keyword != "code" else {
             return .unchanged("La note est déjà en code.")
         }
@@ -452,7 +751,7 @@ final class AIStore {
         }
         updated.content = isEmpty ? "code" : "code\n\(updated.content)"
         updated.detectKeyword()
-        noteStore.updateNote(updated)
+        save(updated, before: before)
         return .wrote(isEmpty ? "Note passée en code — AlphaNote n'écrit pas le code lui-même." : "Note convertie en code.")
     }
 

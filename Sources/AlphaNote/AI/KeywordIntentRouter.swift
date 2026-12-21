@@ -12,9 +12,13 @@ enum KeywordIntentRouter {
     }
 
     /// La demande n'est qu'un lien (sans autre mot) : une recette à lire.
+    /// Comme Android : « http(s):// » ou « www. » en tête (« notes.md »,
+    /// « marmiton.org/… » sans l'un ni l'autre ne sont pas des liens).
     static func isBareLink(_ question: String) -> Bool {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty && !trimmed.contains(where: \.isWhitespace) && !URLDetector.extractURLs(from: trimmed).isEmpty
+        return !trimmed.isEmpty && !trimmed.contains(where: \.isWhitespace)
+            && trimmed.range(of: #"^(?i)(?:https?://|www\.)"#, options: .regularExpression) != nil
+            && !URLDetector.extractURLs(from: trimmed).isEmpty
     }
 
     static func classify(_ question: String, noteKeyword: String?) -> NoteMode {
@@ -41,18 +45,13 @@ enum KeywordIntentRouter {
         }
 
         let query = normalized(question)
-        let markers = [
-            "math",
-            "calcule", "calcul", "combien",
-            "pourcentage", "reduction", "réduction",
-            "equation", "équation",
-            "convertis", "conversion"
-        ]
-        if markers.contains(where: { query.contains($0) }) {
+        // Mots entiers : « Mathilde » n'est pas un calcul.
+        if matches(mathMarkers, query) {
             return true
         }
 
-        if query.range(of: #"\d+\s*[\+\-\*\/\^]\s*\d+"#, options: .regularExpression) != nil {
+        // « 3 x 12 », « 3 × 12 » : x entre deux nombres multiplie.
+        if query.range(of: #"\d+\s*[\+\-\*\/\^x×÷]\s*\d+"#, options: .regularExpression) != nil {
             return true
         }
 
@@ -69,11 +68,8 @@ enum KeywordIntentRouter {
         }
 
         let query = normalized(question)
-        let markers = [
-            "todo", "to-do", "checklist", "liste", "courses",
-            "ingredients", "ingrédients", "taches", "tâches"
-        ]
-        if markers.contains(where: { query.contains($0) }) {
+        // Mots entiers : « journaliste », « moustaches » ne sont pas des listes.
+        if matches(listMarkers, query) {
             return true
         }
 
@@ -88,18 +84,20 @@ enum KeywordIntentRouter {
         return false
     }
 
+    /// Mots d'appel, en mots entiers (texte sans accents ni majuscules).
+    /// Mêmes listes qu'Android (ModeRouting.kt).
+    static let mathMarkers = #"(?<![\p{L}])(?:maths?|calcul|calcule|calculer|calcules|combien|pourcentages?|reductions?|equations?|convertis|convertir|conversions?)(?![\p{L}])"#
+    static let listMarkers = #"(?<![\p{L}])(?:todo|to-do|checklists?|check-list|listes?|courses|ingredients|taches)(?![\p{L}])"#
+    static let timerMarkers = #"(?<![\p{L}])(?:timers?|minuteurs?|chrono|chronometre|countdown|stopwatch|alarmes?|alarm|reveil|reveille|reveiller|wake)(?![\p{L}])"#
+
     static func isTimerRequest(_ question: String, noteKeyword: String?) -> Bool {
         if (noteKeyword ?? "").lowercased() == "timer" {
             return true
         }
 
         let query = normalized(question)
-        let markers = [
-            "timer", "minuteur", "chrono",
-            "countdown", "stopwatch",
-            "alarme", "alarm", "reveil"
-        ]
-        if markers.contains(where: { query.contains($0) }) {
+        // Mots entiers : « chronologie », « réveillon » ne sont pas des minuteurs.
+        if matches(timerMarkers, query) {
             return true
         }
         // « à 7h30 », « vers 14:15 », « at 7 pm » : une heure, donc une alarme.
@@ -109,8 +107,9 @@ enum KeywordIntentRouter {
         }
 
         let timePatterns = [
-            #"\d+\s*(min|minute|mn)\b"#,
-            #"\d+\s*(sec|secondes?)\b"#,
+            // Pluriels compris : « dans 20 minutes » était lu « 20 m in utes ».
+            #"\d+\s*(mins?|minutes?|mn)\b"#,
+            #"\d+\s*(secs?|secondes?|seconds?)\b"#,
             #"\d+\s*(h|heure|hour)s?\b"#
         ]
         for pattern in timePatterns where query.range(of: pattern, options: .regularExpression) != nil {

@@ -20,6 +20,11 @@ data class AISettings(
     val jevDelaiMs: Int = AISettingsRepository.JEV_DELAI_DEFAULT,
     /** Exception au contrat JEV : l'IA peut rédiger une formule en mode math. */
     val formulaDraftEnabled: Boolean = true,
+    /**
+     * Décision 5 : une demande qu'aucune règle ne reconnaît ne part vers JEV
+     * (pour suggérer un mode) que si ce réglage est activé. Défaut : non.
+     */
+    val sendUnrecognisedToJev: Boolean = false,
     /** Jeton de service Cloudflare Access ; vides pour un serveur local ou Tailscale. */
     val accessClientId: String = "",
     val accessClientSecret: String = "",
@@ -46,14 +51,17 @@ data class AISettings(
     /** Un serveur JEV sert vraiment : activé et adresse indiquée (sinon le modèle local classe). */
     val serverInUse: Boolean get() = config != null
 
-    /** Qui classe les demandes, comme ModeRoutingFeature le fait vraiment : (moteur, détail). */
+    /**
+     * Qui suggère un mode pour une demande non reconnue, comme la barre le fait
+     * vraiment : (moteur, détail). Ce que fait Entrée, ce sont les règles du code.
+     */
     val classificationEngine: Pair<String, String>
-        get() = if (serverInUse) {
-            "Serveur JEV" to "Le serveur classe la demande ; s'il ne répond pas, le modèle du téléphone prend le relais."
+        get() = if (serverInUse && sendUnrecognisedToJev) {
+            "Serveur JEV" to "Les règles d'AlphaNote décident ce que fait Entrée. Une demande qu'elles ne reconnaissent pas va dans la Boîte de réception ; le serveur suggère alors un mode (le modèle du téléphone s'il ne répond pas), appliqué seulement si vous touchez « Appliquer »."
         } else {
-            (if (enabled) "Modèle local (aucune URL)" else "Modèle local") to
-                ("Un petit modèle sur le téléphone classe la demande (calcul, liste, minuteur, code, texte), hors ligne." +
-                    if (enabled) " Indique l'URL du serveur pour qu'il serve." else "")
+            (if (enabled && !serverInUse) "Modèle local (aucune URL)" else "Modèle local") to
+                ("Les règles d'AlphaNote décident ce que fait Entrée. Une demande qu'elles ne reconnaissent pas va dans la Boîte de réception ; un petit modèle sur le téléphone suggère alors un mode, hors ligne, appliqué seulement si vous touchez « Appliquer »." +
+                    if (enabled && !serverInUse) " Indique l'URL du serveur pour qu'il serve." else "")
         }
 
     /** Qui rédige les formules : (moteur, détail). */
@@ -94,6 +102,7 @@ class AISettingsRepository internal constructor(
             jevUrl = prefs[JEV_URL] ?: JEV_URL_DEFAULT,
             jevDelaiMs = prefs[JEV_DELAI] ?: JEV_DELAI_DEFAULT,
             formulaDraftEnabled = prefs[FORMULA_DRAFT] ?: true,
+            sendUnrecognisedToJev = prefs[SEND_UNRECOGNISED] ?: false,
             accessClientId = clientId,
             accessClientSecret = secret.value.orEmpty(),
             // Sans identifiant, pas de jeton à présenter : rien à bloquer.
@@ -134,6 +143,7 @@ class AISettingsRepository internal constructor(
         return true
     }
     suspend fun setFormulaDraftEnabled(enabled: Boolean) { dataStore.edit { it[FORMULA_DRAFT] = enabled } }
+    suspend fun setSendUnrecognisedToJev(enabled: Boolean) { dataStore.edit { it[SEND_UNRECOGNISED] = enabled } }
 
     companion object {
         // Aucun serveur par défaut : l'utilisateur saisit le sien. Une adresse
@@ -152,6 +162,7 @@ class AISettingsRepository internal constructor(
         private val JEV_URL = stringPreferencesKey("jev_url")
         private val JEV_DELAI = intPreferencesKey("jev_delai_ms")
         private val FORMULA_DRAFT = booleanPreferencesKey("ai_formula_draft_enabled")
+        private val SEND_UNRECOGNISED = booleanPreferencesKey("ai_send_unrecognised_to_jev")
         private val ACCESS_CLIENT_ID = stringPreferencesKey("jev_access_client_id")
     }
 }

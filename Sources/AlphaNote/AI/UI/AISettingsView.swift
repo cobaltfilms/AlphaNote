@@ -10,6 +10,7 @@ struct AISettingsView: View {
     @AppStorage(AISettingsKeys.jevDelaiMs) private var jevDelaiMs = AISettingsKeys.jevDelaiMsDefault
     @AppStorage(AISettingsKeys.formulaDraftEnabled) private var formulaDraftEnabled = true
     @AppStorage(AISettingsKeys.formulaEngine) private var formulaEngineRaw = FormulaDraftFeature.Engine.device.rawValue
+    @AppStorage(AISettingsKeys.sendUnrecognisedToJEV) private var sendUnrecognisedToJEV = false
 
     /// Jeton saisi, enregistré d'un coup par « Enregistrer le jeton » (pas à
     /// chaque frappe : un élément du trousseau par identifiant intermédiaire).
@@ -31,15 +32,17 @@ struct AISettingsView: View {
     var body: some View {
         Form {
             Section {
-                let classifier = Self.classificationEngine(enabled: aiEnabled, url: jevURL)
-                engineRow("Classement des demandes", systemImage: classifier.symbol,
+                engineRow("Ce que fait Entrée", systemImage: "checklist",
+                          value: "Règles d'AlphaNote", detail: Self.rulesDetail)
+                let classifier = Self.classificationEngine(enabled: aiEnabled, url: jevURL, sendsUnrecognised: sendUnrecognisedToJEV)
+                engineRow("Suggestions", systemImage: classifier.symbol,
                           value: classifier.name, detail: classifier.detail)
                 engineRow("Rédaction des formules", systemImage: formulaEngine.symbol,
                           value: formulaEngine.name, detail: formulaEngine.detail)
             } header: {
                 Text("Moteurs en service")
             } footer: {
-                HelpNote("Avec un serveur JEV, la phrase de chaque demande lui est envoyée. Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale d'Apple. La recherche reste locale.")
+                HelpNote("Une demande reconnue par les règles ne part nulle part. Avec un serveur JEV, seule la phrase d'une demande non reconnue lui est envoyée, et seulement si « Envoyer à JEV les demandes non reconnues » est activé ; une formule en mots peut aussi lui être envoyée (« Rédiger d'abord avec »). Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation), jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale d'Apple. La recherche reste locale.")
             }
 
             Section {
@@ -65,9 +68,11 @@ struct AISettingsView: View {
 
             Section {
                 HelpToggle("Utiliser un serveur JEV", isOn: $aiEnabled,
-                           help: "Pour classer les demandes avec votre propre serveur (et rédiger les formules sans Apple Intelligence).")
+                           help: "Votre propre serveur : suggestions pour les demandes non reconnues (si activé ci-dessous), rédaction des formules sans Apple Intelligence, « Ranger avec JEV ».")
 
                 if aiEnabled {
+                    HelpToggle("Envoyer à JEV les demandes non reconnues", isOn: $sendUnrecognisedToJEV,
+                               help: "Une demande qu'aucune règle ne reconnaît part vers votre serveur pour suggérer un mode. Sinon, seul le modèle de cet appareil suggère.")
                     HelpTextField("URL du serveur", text: $jevURL, prompt: "https://jev.exemple.com",
                                   help: "Serveur de décision JEV (POST /v1/decision).")
                     // Dit avant tout essai : rien ne part en clair vers Internet.
@@ -134,7 +139,7 @@ struct AISettingsView: View {
                 Section {
                     DisclosureGroup("Ce que reçoit le serveur", isExpanded: $showTechnicalDetails) {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Classement — POST /v1/decision").font(.caption.weight(.semibold))
+                            Text("Suggestion pour une demande non reconnue (si activé) — POST /v1/decision").font(.caption.weight(.semibold))
                             schemaCard
                             Text("Rangement par rayon, à la demande (« Ranger avec JEV ») — POST /v1/decision").font(.caption.weight(.semibold))
                             Text("Seul cas où le contenu de notes est envoyé : le titre et les \(ThemeClassificationFeature.excerptLength) premiers caractères de chaque note sans thème. Jamais une note sécurisée.\n\n" + ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.field.description)
@@ -166,16 +171,19 @@ struct AISettingsView: View {
         aiEnabled && !jevURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Qui classe les demandes, comme ModeRoutingFeature le fait vraiment.
-    nonisolated static func classificationEngine(enabled: Bool, url: String) -> (name: String, symbol: String, detail: String) {
+    nonisolated static let rulesDetail = "Le code décide : calcul, conversion, liste, minuteur, alarme, rappel daté, lien de recette, passage en code. Une demande non reconnue est ajoutée telle quelle à la note « Boîte de réception ». Aucun modèle ne décide."
+
+    /// Qui suggère un mode pour une demande non reconnue, comme AIStore le
+    /// fait vraiment : JEV seulement si le réglage le permet (décision 5).
+    nonisolated static func classificationEngine(enabled: Bool, url: String, sendsUnrecognised: Bool) -> (name: String, symbol: String, detail: String) {
         let hasURL = !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if enabled, hasURL {
+        if enabled, hasURL, sendsUnrecognised {
             return ("Serveur JEV", "server.rack",
-                    "Le serveur classe la demande ; s'il ne répond pas, le modèle de cet appareil prend le relais.")
+                    "Une demande non reconnue part au serveur, qui propose un mode ; s'il ne répond pas, le modèle de cet appareil propose. Rien n'est appliqué sans « Appliquer : … ».")
         }
-        return (enabled ? "Modèle local (aucune URL)" : "Modèle local", "cpu",
-                "Un petit modèle sur cet appareil classe la demande (calcul, liste, minuteur, code, texte), hors ligne."
-                + (enabled ? " Indique l'URL du serveur pour qu'il serve." : ""))
+        return (enabled && !hasURL ? "Modèle local (aucune URL)" : "Modèle local", "cpu",
+                "Un petit modèle sur cet appareil propose un mode pour une demande non reconnue, hors ligne. Rien n'est appliqué sans « Appliquer : … »."
+                + (enabled && !hasURL ? " Indique l'URL du serveur pour qu'il serve." : ""))
     }
 
     /// Qui rédige les formules, dans l'ordre réellement suivi par FormulaDraftFeature.

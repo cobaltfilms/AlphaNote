@@ -1,8 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Barre de commande : une demande en langage naturel (tapée ou dictée) que
-/// JEV classe (math, liste, minuteur, code) puis applique à la note courante.
+/// Barre de commande : une demande en langage naturel (tapée ou dictée). Les
+/// règles du code décident (calcul, liste, minuteur, rappel, recette) ; une
+/// demande non reconnue va dans la note « Boîte de réception », et un modèle
+/// peut seulement suggérer un mode (bouton « Appliquer : … » du message).
 /// Même rôle que CommandField sur Android ; la dictée reprend le bouton micro
 /// du premier essai iOS (PlainNoteView).
 struct CommandBar: View {
@@ -152,19 +154,29 @@ struct CommandBar: View {
     }
 }
 
-/// Message transitoire du NoteStore (mode choisi, synchro…), en bas d'écran.
+/// Message transitoire du NoteStore (mode choisi, synchro…), en bas d'écran,
+/// avec ses boutons (« Annuler », « Appliquer : … » après une demande ⌘K).
 struct ToastView: View {
+    @EnvironmentObject private var store: NoteStore
     let toast: Toast
 
     var body: some View {
-        Label(toast.text, systemImage: toast.symbol)
+        HStack(spacing: 12) {
+            Label(toast.text, systemImage: toast.symbol)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("toast")
+            ForEach(toast.actions, id: \.self) { action in
+                Button(action.label) { Task { await store.perform(action) } }
+                    .font(.callout.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier(action.isUndo ? "toastUndo" : "toastApplySuggestion")
+            }
+        }
             .font(.callout)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .padding(.horizontal)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("toast")
             .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }

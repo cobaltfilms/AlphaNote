@@ -8,6 +8,9 @@ enum AISettingsKeys {
     static let formulaDraftEnabled = "aiFormulaDraftEnabled"
     /// Moteur des formules essayé en premier (`FormulaDraftFeature.Engine`).
     static let formulaEngine = "aiFormulaEngine"
+    /// Décision 5 : une demande qu'aucune règle ne reconnaît ne part vers
+    /// JEV (pour une suggestion) que si ce réglage est activé. Défaut : non.
+    static let sendUnrecognisedToJEV = "aiSendUnrecognisedToJEV"
     static let updateAppcastURL = "updateAppcastURL"
 
     /// Aucun serveur par défaut : l'utilisateur saisit le sien (une adresse

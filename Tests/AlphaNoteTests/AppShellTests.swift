@@ -107,6 +107,8 @@ final class AppShellTests: XCTestCase {
             ("Note suivante", "opt+cmd+" + right, .alphaNoteNavigateNext),
             ("Afficher / masquer la liste", "opt+cmd+l", .alphaNoteToggleSidebar),
             ("Demande en langage naturel…", "cmd+k", .alphaNoteToggleCommandField),
+            // Ni ⌘Z (l'éditeur) ni ⌘⇧Z (Rétablir) : pas de raccourci.
+            ("Annuler la dernière action de la barre", "", .alphaNoteUndoBarAction),
             ("Note vocale : enregistrer / terminer", "opt+cmd+r", .alphaNoteToggleVoiceNote),
             ("Rechercher dans les notes…", "shift+cmd+f", .alphaNoteFocusSearch),
             ("Convertir en liste", "shift+cmd+l", .alphaNoteConvertToList),
@@ -397,7 +399,7 @@ final class AppShellTests: XCTestCase {
             }
         }
         collect(notes)
-        XCTAssertEqual(commands.count, 11 + NoteMode.allCases.count)
+        XCTAssertEqual(commands.count, 12 + NoteMode.allCases.count)
         XCTAssertEqual(commands.filter { $0.1.showsNoteWindow }.map(\.0), ["Nouvelle note"])
         for (title, command) in commands {
             XCTAssertTrue(MainMenu.isAvailable(command, noteWindowInFront: true), title)

@@ -47,6 +47,7 @@ targets:
           - AI/LocalModeClassifier.swift
           - AI/Features/AppleFormulaDrafter.swift
           - AI/KeywordIntentRouter.swift
+          - AI/CommandRules.swift
           - AI/Features/FormulaDraftFeature.swift
           - AI/Features/ModeRoutingFeature.swift
           - AI/Features/SemanticSearchFeature.swift
@@ -186,6 +187,8 @@ targets:
           - ReminderRequestTests.swift
           - MathVectorTests.swift
           - CommandRequestTests.swift
+          - CommandRuleVectorTests.swift
+          - CommandBarInboxTests.swift
           - ThemesAndVoiceTests.swift
           - OrganizerTests.swift
           - VaultTests.swift
