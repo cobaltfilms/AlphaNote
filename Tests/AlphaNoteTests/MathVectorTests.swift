@@ -66,7 +66,8 @@ final class MathVectorTests: XCTestCase {
     /// Texte et curseur après le calcul, comme l'éditeur les applique.
     private func apply(_ text: String, caret: Int? = nil, typed: Bool = false, received: Bool = false,
                        with converter: Converter) -> (text: String, caret: Int) {
-        let document = MathDocumentEvaluator(converter: converter)
+        // Le fichier est écrit en « en » (point décimal) : la langue de la machine n'y change rien.
+        let document = MathDocumentEvaluator(converter: converter, numberStyle: .dot)
         let edits = MathInlineApplier.edits(for: text, caret: caret, evaluator: document, received: received)
         return (
             MathInlineApplier.apply(edits, to: text),
@@ -147,7 +148,7 @@ final class MathVectorTests: XCTestCase {
         XCTAssertEqual(apply(local, received: true, with: converter).text, local)
         XCTAssertEqual(apply(local, with: converter).text, local)
         // Écriture locale d'un coup (⌘K, passage en math) : tous les résultats.
-        XCTAssertEqual(MathInlineApplier.withResults(older, evaluator: MathDocumentEvaluator(converter: converter)), local)
+        XCTAssertEqual(MathInlineApplier.withResults(older, evaluator: MathDocumentEvaluator(converter: converter, numberStyle: .dot)), local)
     }
 
     func testCaret() throws {

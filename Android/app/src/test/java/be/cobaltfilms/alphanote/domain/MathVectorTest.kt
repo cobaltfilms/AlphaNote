@@ -90,7 +90,7 @@ class MathVectorTest {
     /** Texte et curseur après le calcul, comme l'éditeur les applique. */
     private fun apply(
         text: String, caret: Int = text.length, typed: Boolean = false, received: Boolean = false, converter: Converter
-    ) = MathInlineApplier.apply(text, caret, MathDocumentEvaluator(converter), respectCaret = false, typed = typed, received = received)
+    ) = MathInlineApplier.apply(text, caret, MathDocumentEvaluator(converter, numberStyle = NumberStyle.DOT), respectCaret = false, typed = typed, received = received)
 
     @Test
     fun documents() {
@@ -187,7 +187,7 @@ class MathVectorTest {
         assertEquals(local, apply(local, received = true, converter = converter).text)
         assertEquals(local, apply(local, converter = converter).text)
         // Écriture locale d'un coup (⌘K, passage en math) : tous les résultats.
-        assertEquals(local, MathInlineApplier.withResults(older, MathDocumentEvaluator(converter)))
+        assertEquals(local, MathInlineApplier.withResults(older, MathDocumentEvaluator(converter, numberStyle = NumberStyle.DOT)))
     }
 
     @Test
@@ -198,7 +198,7 @@ class MathVectorTest {
         for (item in items) {
             val input = item.getString("in")
             val outcome = MathInlineApplier.apply(
-                input, item.getInt("caret"), MathDocumentEvaluator(converter),
+                input, item.getInt("caret"), MathDocumentEvaluator(converter, numberStyle = NumberStyle.DOT),
                 respectCaret = true, typed = item.getBoolean("typed")
             )
             assertEquals(input, item.getString("out"), outcome.text)

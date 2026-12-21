@@ -190,6 +190,7 @@ targets:
           - ReminderRepeatTests.swift
           - RepeatBarTests.swift
           - MathVectorTests.swift
+          - MathUnitVectorTests.swift
           - CommandRequestTests.swift
           - CommandRuleVectorTests.swift
           - CommandBarInboxTests.swift

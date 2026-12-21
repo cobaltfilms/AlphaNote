@@ -232,6 +232,20 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
 - Ces unités fonctionnent aussi dans une note math.
 - Il n'existe pas de calcul sur les unités composées à étendre : c'est un vrai chantier.
 - La formule rédigée s'insère après un aperçu, avec l'origine de chaque nombre.
+- **Fait le 21 décembre 2026 (lot C)**, sauf l'aperçu de la formule rédigée :
+  `QuantityCalculator` (Swift et Kotlin), un modèle de dimensions (octets,
+  secondes, images) pour les tailles, débits, durées, images, fps et le timecode
+  non-drop, plus la TVA et les dates ; mêmes cas dans `docs/vectors/math-units.json`,
+  phrases de la barre dans `command-bar-v1.json`. Les nombres belges
+  (« 1 250,50 € ») étaient déjà lus par les notes ; la barre les reconnaît aussi.
+- Revue du lot C (même jour), décisions de Paul : l'écriture des résultats suit la
+  langue du système (virgule et espace fine U+202F en français, point sans
+  séparateur en anglais) ; un résultat déjà écrit dans l'autre écriture, de même
+  valeur et même unité, n'est jamais réécrit (pas de va-et-vient entre appareils).
+  Une ligne de TVA sans taux se calcule à 21 % partout ; le réglage est le taux que
+  ⌘K écrit dans la ligne (« (6 %) »). TVA au cent, demi vers le haut ; durées sans
+  jours si la ligne n'en a pas ; mots d'appel retirés dans ⌘K ; plages horaires
+  hors des calculs.
 
 **4. Grammaire de commandes et ligne de plan**
 - Deux analyseurs, les mêmes en Swift et en Kotlin : un pour les commandes (rappel,
@@ -401,7 +415,10 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
 11. Traduire, résumer, réécrire : **à intégrer**, avec le même ordre de moteurs que
     les formules (Apple d'abord, JEV ensuite si activé ; Android par JEV). Les notes du
     coffre ne vont jamais vers JEV.
-12. TVA : **21 % par défaut**, modifiable dans un réglage.
+12. TVA : **21 % par défaut**, modifiable dans un réglage — fait le 21 décembre 2026
+    (lot C : Réglages › Général sur Mac, › Notes sur iPhone et Android). Après la
+    revue : une ligne sans taux est toujours à 21 % ; le réglage est le taux que ⌘K
+    écrit dans une nouvelle ligne (« 100 HT en TTC (6 %) »).
 13. Journal local de mesure : **d'accord**.
 14. Rappels et alarmes qui se répètent : **à gérer** — fait le 21 décembre 2026, format A
     et vraie alarme répétée (docs/RAPPELS-REPETES.md, « Décisions de Paul »).

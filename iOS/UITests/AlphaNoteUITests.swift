@@ -13,7 +13,10 @@ final class AlphaNoteUITests: XCTestCase {
         // Le dossier doit exister : un dossier choisi absent (disque débranché)
         // n'est jamais recréé, l'app se replierait sur la base par défaut.
         try? FileManager.default.createDirectory(atPath: scratch, withIntermediateDirectories: true)
-        app.launchArguments = ["-databaseLocation", scratch, "-syncEnabled", "0"]
+        // Langue fixée : l'écriture des résultats suit la langue du système (virgule,
+        // espace fine en français), le simulateur ne doit pas en décider.
+        app.launchArguments = ["-databaseLocation", scratch, "-syncEnabled", "0",
+                               "-AppleLanguages", "(fr)", "-AppleLocale", "fr_BE"]
         app.launch()
     }
 
@@ -36,7 +39,7 @@ final class AlphaNoteUITests: XCTestCase {
         let editor = newNote()
         editor.typeText("math: Budget\nloyer: 900\ncourses: 350\nloyer + courses =")
         let value = editor.value as? String ?? ""
-        XCTAssertTrue(value.contains("loyer + courses = 1250"), value)
+        XCTAssertTrue(value.contains("loyer + courses = 1\u{202F}250"), value)
         snapshot("math")
     }
 

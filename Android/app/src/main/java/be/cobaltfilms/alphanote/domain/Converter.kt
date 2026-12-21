@@ -32,14 +32,15 @@ class Converter(private val rateService: CurrencyRateService = CurrencyRateServi
 
     fun convert(expression: String): String? = (attempt(expression) as? Attempt.Converted)?.conversion?.display
 
-    fun attempt(expression: String): Attempt {
+    /** [style] : écriture du nombre du résultat (point par défaut, virgule pour une langue à virgule). */
+    fun attempt(expression: String, style: NumberStyle = NumberStyle.DOT): Attempt {
         val cleaned = NumberText.normalizeGrouping(expression).trim().trim { it == '=' }.trim()
         val (left, right) = splitConversion(cleaned) ?: return Attempt.None
         val parse = parseLeftHandValue(left) ?: return Attempt.None
         val toRaw = normalizeToken(right)
 
-        convertUnit(parse.value, parse.unit, toRaw)?.let { return Attempt.Converted(it) }
-        return convertCurrency(parse.value, parse.currency, toRaw)
+        convertUnit(parse.value, parse.unit, toRaw, style)?.let { return Attempt.Converted(it) }
+        return convertCurrency(parse.value, parse.currency, toRaw, style)
     }
 
     /** Convertit une valeur entre deux unités de la même famille, ou null. */
@@ -96,17 +97,17 @@ class Converter(private val rateService: CurrencyRateService = CurrencyRateServi
 
     // ---- Unités ----
 
-    private fun convertUnit(value: Double, from: String, to: String): Conversion? {
+    private fun convertUnit(value: Double, from: String, to: String, style: NumberStyle): Conversion? {
         val toDef = unitDefinition(to) ?: return null
         val converted = convertValue(value, from, to) ?: return null
         if (!converted.isFinite()) return null
         val label = if (toDef.family == "temperature") displayUnit(toDef.canonical) else to
-        return Conversion("${formatNumber(converted)} $label", converted, toDef.canonical)
+        return Conversion("${NumberText.format(converted, style)} $label", converted, toDef.canonical)
     }
 
     // ---- Devises ----
 
-    private fun convertCurrency(value: Double, from: String, to: String): Attempt {
+    private fun convertCurrency(value: Double, from: String, to: String, style: NumberStyle): Attempt {
         val fromCode = from.uppercase()
         val symbolTarget = currencyFromSymbol(to)
         val toCode = symbolTarget.ifEmpty { to.uppercase() }
@@ -119,7 +120,7 @@ class Converter(private val rateService: CurrencyRateService = CurrencyRateServi
         }
         val result = value * rate
         if (!result.isFinite()) return Attempt.None
-        return Attempt.Converted(Conversion("${formatNumber(result)} $toCode", result, canonicalUnitToken(toCode)))
+        return Attempt.Converted(Conversion("${NumberText.format(result, style)} $toCode", result, canonicalUnitToken(toCode)))
     }
 
     // ---- Helpers ----
@@ -270,7 +271,8 @@ class Converter(private val rateService: CurrencyRateService = CurrencyRateServi
             u("lb", "mass", 0.45359237), u("oz", "mass", 0.028349523125), u("st", "mass", 6.35029318),
             // Température : base kelvin. (v + offset) * toBase = K.
             u("°c", "temperature", 1.0, 273.15), u("°f", "temperature", 5.0 / 9.0, 459.67), u("k", "temperature", 1.0, 0.0),
-            u("s", "duration", 1.0), u("min", "duration", 60.0), u("h", "duration", 3600.0)
+            u("s", "duration", 1.0), u("min", "duration", 60.0), u("h", "duration", 3600.0),
+            u("j", "duration", 86400.0), u("sem", "duration", 604_800.0)
         )
 
         /** Noms acceptés (minuscules) → unité canonique. */
@@ -324,7 +326,9 @@ class Converter(private val rateService: CurrencyRateService = CurrencyRateServi
                 "k" to listOf("k", "kelvin", "kelvins"),
                 "s" to listOf("s", "sec", "secs", "second", "seconds"),
                 "min" to listOf("min", "mins", "mn", "minute", "minutes"),
-                "h" to listOf("h", "hr", "hrs", "hour", "hours")
+                "h" to listOf("h", "hr", "hrs", "hour", "hours"),
+                "j" to listOf("j", "jour", "jours", "day", "days"),
+                "sem" to listOf("sem", "semaine", "semaines", "week", "weeks")
             )
             for ((canonical, names) in groups) for (name in names) put(name, canonical)
         }

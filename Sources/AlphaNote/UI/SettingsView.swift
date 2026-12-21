@@ -150,9 +150,55 @@ struct GeneralSettingsView: View {
             } header: {
                 Text("Rappels")
             }
+
+            Section {
+                VATRateField()
+            } header: {
+                Text("Calculs")
+            }
         }
         .formStyle(.grouped)
         .onDisappear { preview.stop() }
+    }
+}
+
+/// Taux de TVA que ⌘K écrit dans une nouvelle ligne (décision 12, revue du
+/// 21 décembre 2026) : appliqué à la validation (Entrée ou sortie du champ),
+/// jamais à chaque frappe ; un texte invalide revient au taux enregistré.
+private struct VATRateField: View {
+    @AppStorage(MathSettings.vatRateKey) private var rate = MathSettings.defaultVATRate
+    @State private var text = ""
+    @State private var rejected = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            LabeledContent {
+                TextField("TVA de ⌘K (%)", text: $text, prompt: Text("21"))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .focused($focused)
+                    .onSubmit(commit)
+            } label: {
+                FieldLabel("TVA de ⌘K (%)", help: MathSettings.help)
+            }
+            .onAppear { text = MathSettings.text(rate) }
+            .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+            // Fenêtre fermée pendant la frappe : le texte est validé comme une sortie du champ.
+            .onDisappear(perform: commit)
+            if rejected {
+                Text("Entre 0 et 100 % — le taux reste \(MathSettings.text(rate)) %.")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func commit() {
+        let outcome = MathSettings.commit(text, current: rate)
+        rejected = outcome.rejected
+        rate = outcome.rate
+        text = outcome.text
     }
 }
 

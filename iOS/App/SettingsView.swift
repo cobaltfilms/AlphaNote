@@ -16,6 +16,10 @@ struct SettingsView: View {
     @AppStorage(AppSettings.confirmDeleteKey) private var confirmDelete = true
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
     @AppStorage(ReminderNotificationText.showWordsKey) private var reminderWords = false
+    @AppStorage(MathSettings.vatRateKey) private var vatRate = MathSettings.defaultVATRate
+    @State private var vatText = ""
+    @State private var vatRejected = false
+    @FocusState private var vatFocused: Bool
 
     @AppStorage(SyncEngine.syncEnabledKey) private var syncEnabled = false
     @AppStorage(SyncEngine.syncIntervalMinutesKey) private var syncIntervalMinutes = 5
@@ -38,7 +42,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     page("Apparence", systemImage: "paintbrush", color: .indigo) { appearanceSection }
-                    page("Notes", systemImage: "note.text", color: .orange) { notesSection }
+                    page("Notes", systemImage: "note.text", color: .orange) { notesSection; calculationSection }
                     page("Minuteur et rappels", systemImage: "timer", color: .red) { timerSection; reminderSection }
                 }
                 Section {
@@ -131,6 +135,41 @@ struct SettingsView: View {
         } footer: {
             Text("En mode liste, une ligne qui finit par « \(checkTrigger.isEmpty ? "/x" : checkTrigger) » est cochée. Les notes vides disparaissent au retour à la liste.")
         }
+    }
+
+    /// Taux de TVA que ⌘K écrit dans une nouvelle ligne (décision 12) : appliqué
+    /// à la validation (Entrée ou sortie du champ), pas à chaque frappe ; un
+    /// texte invalide revient au taux enregistré.
+    private var calculationSection: some View {
+        Section {
+            LabeledContent("TVA de ⌘K (%)") {
+                TextField("21", text: $vatText)
+                    .multilineTextAlignment(.trailing)
+                    .keyboardType(.decimalPad)
+                    .focused($vatFocused)
+                    .onSubmit(commitVAT)
+                    .onAppear { vatText = MathSettings.text(vatRate) }
+                    .onChange(of: vatFocused) { _, isFocused in if !isFocused { commitVAT() } }
+                    .onDisappear(perform: commitVAT)
+            }
+        } header: {
+            Text("Calculs")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if vatRejected {
+                    Text("Entre 0 et 100 % — le taux reste \(MathSettings.text(vatRate)) %.")
+                        .foregroundStyle(.red)
+                }
+                Text(MathSettings.help)
+            }
+        }
+    }
+
+    private func commitVAT() {
+        let outcome = MathSettings.commit(vatText, current: vatRate)
+        vatRejected = outcome.rejected
+        vatRate = outcome.rate
+        vatText = outcome.text
     }
 
     private var timerSection: some View {

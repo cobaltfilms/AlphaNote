@@ -41,6 +41,10 @@ enum CommandRule: String, Equatable, Sendable {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if KeywordIntentRouter.isBareLink(text) { return .bareLink }
+        // Avant les rappels : « dans 45 jours » est une date, « 2 To à 400 Mo/s »
+        // une durée. Seule une phrase entière faite de nombres, d'unités et de
+        // mots de calcul compte (« Anne arrive le 24/12 » n'en est pas une).
+        if QuantityCalculator(today: .current(now)).recognises(text) { return .math }
         if ReminderRequest.parse(text, now: now, requireMarker: true) != nil { return .reminder }
         // Avant les listes et les calculs : « écris une fonction qui trie une
         // liste » n'est pas une liste, c'est du code qu'AlphaNote n'écrit pas.
@@ -60,10 +64,11 @@ enum CommandRule: String, Equatable, Sendable {
     /// « 12 km to mi » : la phrase entière.
     static let strictConversion = #"^[-+]?\d+(?:[.,]\d+)?\s*[a-z°"'²³$€£¥]+\s+(?:to|in|en)\s+[a-z°"'²³$€£¥]+\s*=?\s*\??$"#
 
-    /// « 3 x 12 », « 24/12 = », « 1920x1080 » : rien que des nombres et des opérateurs.
+    /// « 3 x 12 », « 24/12 = », « 1920x1080 », « 3 × 12 € », « 1 250,50 € + 300 € » :
+    /// rien que des nombres, des opérateurs et des symboles de devise.
     static func isStrictArithmetic(_ question: String) -> Bool {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        return matches(#"^[0-9\s.,()+\-*/^x×÷%=?]+$"#, text) && matches(#"\d\s*[+\-*/^x×÷]\s*[\d(]"#, text)
+        return matches(#"^[0-9\s.,()+\-*/^x×÷%=?€$£¥]+$"#, text) && matches(#"\d\s*[€$£¥]?\s*[+\-*/^x×÷]\s*[€$£¥]?\s*[\d(]"#, text)
     }
 
     /// « tomates, pâtes, huile » : au moins trois éléments courts (trois mots

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import be.cobaltfilms.alphanote.domain.MathSettings
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -117,6 +118,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
     var localAccessSecret by remember(aiSettings.accessClientSecret) { mutableStateOf(aiSettings.accessClientSecret) }
     var localDelai by remember(aiSettings.jevDelaiMs) { mutableStateOf((aiSettings.jevDelaiMs / 1000).toString()) }
     var localTrigger by remember(settings.listCheckTrigger) { mutableStateOf(settings.listCheckTrigger) }
+    var localVat by remember(settings.vatRate) { mutableStateOf(MathSettings.text(settings.vatRate)) }
     var localAppcast by remember(settings.appcastUrl) { mutableStateOf(settings.appcastUrl) }
     val lanEnabled by viewModel.lanSync.enabled.collectAsState()
     val lanPaired by viewModel.lanSync.pairedName.collectAsState()
@@ -193,6 +195,13 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 )
                 SwitchSetting("Supprimer les notes vides", "À l'ouverture de la liste, les notes sans contenu disparaissent.", settings.autoCleanup, viewModel::setAutoCleanup)
                 SwitchSetting("Confirmer la suppression", "Demande confirmation avant de supprimer une note non vide.", settings.confirmDelete, viewModel::setConfirmDelete)
+                OutlinedTextField(
+                    value = localVat, onValueChange = { localVat = it.filter { ch -> ch.isDigit() || ch in ",. %" }.take(8) },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("TVA de la barre (%)") },
+                    supportingText = { Text(MathSettings.HELP) },
+                    trailingIcon = { TextButton(onClick = { viewModel.setVatRate(localVat) }) { Text("OK") } }
+                )
             }
 
             if (page == "minuteur") SettingsCard("Minuteur") {

@@ -546,6 +546,15 @@ final class AIStore {
     /// Ordre : expression déjà écrite → conversion → formule rédigée par
     /// l'IA (seule exception au contrat JEV) → dernier recours déterministe.
     private func applyMath(question: String, noteID: Int64, request: Int, server: JEVConfig?) async throws -> Outcome {
+        // TVA, dates, tailles, débits, images, timecode : la phrase est notée
+        // telle quelle et la note la calcule (QuantityCalculator), sans IA.
+        // Une TVA sans taux écrit reçoit le taux du réglage s'il n'est pas 21 %.
+        let phrase = QuantityCalculator.cleanedQuestion(question)
+        if QuantityCalculator(today: .current(now())).recognises(phrase) {
+            let line = QuantityCalculator.commandLine(phrase, vatRate: MathSettings.vatRate, style: .system)
+            return try writeMathBlock("\(line) =", noteID: noteID, request: request,
+                                      done: "Calcul noté, résultat calculé par la note.")
+        }
         if let expression = strictExpression(from: question) {
             return try writeMathBlock("\(expression) =", noteID: noteID, request: request,
                                       done: "Expression notée, résultat calculé par la note.")

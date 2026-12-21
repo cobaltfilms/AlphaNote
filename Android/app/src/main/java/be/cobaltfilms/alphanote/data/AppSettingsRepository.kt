@@ -2,11 +2,13 @@ package be.cobaltfilms.alphanote.data
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import be.cobaltfilms.alphanote.domain.MathSettings
 import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
@@ -29,7 +31,9 @@ data class AppSettings(
     val confirmDelete: Boolean = true,
     /** Façon de ranger la liste des notes (même réglage que « noteGrouping » côté Apple). */
     val grouping: NoteGrouping = NoteGrouping.RECENT,
-    val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT
+    val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT,
+    /** Taux de TVA des calculs, en % (21 par défaut ; même réglage que « mathVATRate » côté Apple). */
+    val vatRate: Double = MathSettings.DEFAULT_VAT_RATE
 )
 
 /** Réglages généraux (miroir de Réglages › Général / Apparence sur macOS). */
@@ -46,8 +50,9 @@ class AppSettingsRepository(context: Context) {
             autoCleanup = prefs[AUTO_CLEANUP] ?: true,
             confirmDelete = prefs[CONFIRM_DELETE] ?: true,
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
-            appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT
-        ).also { lastRead = it }
+            appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT,
+            vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE)
+        ).also { lastRead = it; MathSettings.vatRate = it.vatRate }
     }
 
     suspend fun setTheme(mode: ThemeMode) { dataStore.edit { it[THEME] = mode.raw } }
@@ -59,6 +64,14 @@ class AppSettingsRepository(context: Context) {
     suspend fun setConfirmDelete(enabled: Boolean) { dataStore.edit { it[CONFIRM_DELETE] = enabled } }
     suspend fun setGrouping(grouping: NoteGrouping) { dataStore.edit { it[NOTE_GROUPING] = grouping.raw } }
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
+
+    /** Taux de TVA : refusé hors de 0–100 % (rien n'est enregistré). */
+    suspend fun setVatRate(rate: Double): Boolean {
+        if (!rate.isFinite() || rate < 0 || rate > 100) return false
+        dataStore.edit { it[VAT_RATE] = rate }
+        MathSettings.vatRate = rate
+        return true
+    }
 
     companion object {
         /**
@@ -81,5 +94,6 @@ class AppSettingsRepository(context: Context) {
         private val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         private val NOTE_GROUPING = stringPreferencesKey("note_grouping")
         private val APPCAST_URL = stringPreferencesKey("appcast_url")
+        private val VAT_RATE = doublePreferencesKey("math_vat_rate")
     }
 }

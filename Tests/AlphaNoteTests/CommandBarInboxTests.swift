@@ -36,6 +36,58 @@ final class CommandBarInboxTests: XCTestCase {
         Note.fetchAll().filter { $0.effectiveTitle == AIStore.inboxTitle && !$0.isVault }
     }
 
+    // MARK: - Calculs du métier (lot C)
+
+    /// « 2 To à 400 Mo/s », « 100 HT en TTC », un timecode : la phrase est notée
+    /// telle quelle, la note la calcule, aucun modèle n'est appelé.
+    func testWorkCalculationsAreWrittenAsMathLines() async throws {
+        UserDefaults.standard.removeObject(forKey: MathSettings.vatRateKey)
+        let note = try XCTUnwrap(store.addNote(content: "math: Rushes"))
+        var result = await store.routeQuestion("2 To à 400 Mo/s ?")
+        XCTAssertEqual(result, .applied, "2 To à 400 Mo/s ?")
+        result = await store.routeQuestion("100 € HT en TTC")
+        XCTAssertEqual(result, .applied, "100 € HT en TTC")
+        result = await store.routeQuestion("01:00:00:00 + 00:00:10:12 à 25 fps")
+        XCTAssertEqual(result, .applied, "01:00:00:00 + 00:00:10:12 à 25 fps")
+        result = await store.routeQuestion("1 250,50 € + 300 €")
+        XCTAssertEqual(result, .applied, "1 250,50 € + 300 €")
+        XCTAssertEqual(content(of: note), """
+            math: Rushes
+            2 To à 400 Mo/s = 1 h 23 min 20 s
+            100 € HT en TTC = 121€
+            01:00:00:00 + 00:00:10:12 à 25 fps = 01:00:10:12
+            1 250,50 € + 300 € = 1550.5€
+            """)
+        XCTAssertTrue(inboxes.isEmpty)
+    }
+
+    /// Les mots d'appel ne sont pas écrits (revue S1), et le taux du réglage est
+    /// écrit dans une ligne de TVA quand il n'est pas 21 % (revue S3).
+    func testCallWordsAreDroppedAndTheVATRateIsWritten() async throws {
+        let key = MathSettings.vatRateKey
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        UserDefaults.standard.set(6.0, forKey: key)
+        let note = try XCTUnwrap(store.addNote(content: "math: Devis"))
+        var result = await store.routeQuestion("calcule 100 HT en TTC")
+        XCTAssertEqual(result, .applied)
+        result = await store.routeQuestion("convertis 1 Go en Mo")
+        XCTAssertEqual(result, .applied)
+        result = await store.routeQuestion("calcule 100 HT en TTC à 12 %")
+        XCTAssertEqual(result, .applied)
+        XCTAssertEqual(content(of: note), """
+            math: Devis
+            100 HT en TTC (6 %) = 106
+            1 Go en Mo = 1000 Mo
+            100 HT en TTC à 12 % = 112
+            """)
+        // Plus tard, le réglage change : la ligne écrite garde son taux et son résultat.
+        UserDefaults.standard.set(21.0, forKey: key)
+        let written = try XCTUnwrap(content(of: note))
+        XCTAssertEqual(MathInlineApplier.withResults(written, evaluator: MathDocumentEvaluator()), written)
+        XCTAssertTrue(inboxes.isEmpty)
+    }
+
     // MARK: - Boîte de réception (décision 4)
 
     /// Avant : « Aucun mode appliqué », le texte était jeté. Maintenant il va

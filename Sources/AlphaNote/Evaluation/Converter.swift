@@ -33,7 +33,8 @@ final class Converter {
         return nil
     }
 
-    func attempt(_ expression: String) -> Attempt {
+    /// `style` : écriture du nombre du résultat (point par défaut, virgule pour une langue à virgule).
+    func attempt(_ expression: String, style: NumberStyle = .dot) -> Attempt {
         let cleaned = NumberText.normalizeGrouping(expression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "="))
@@ -45,10 +46,10 @@ final class Converter {
         }
         let toRaw = normalizeToken(split.right)
 
-        if let unit = convertUnit(value: parse.value, from: parse.unit, to: toRaw) {
+        if let unit = convertUnit(value: parse.value, from: parse.unit, to: toRaw, style: style) {
             return .converted(unit)
         }
-        return convertCurrency(value: parse.value, from: parse.currency, to: toRaw)
+        return convertCurrency(value: parse.value, from: parse.currency, to: toRaw, style: style)
     }
 
     /// Convertit une valeur entre deux unités de la même famille, nil sinon.
@@ -113,14 +114,14 @@ final class Converter {
 
     // MARK: - Unit Conversion
 
-    private func convertUnit(value: Double, from: String, to: String) -> Conversion? {
+    private func convertUnit(value: Double, from: String, to: String, style: NumberStyle) -> Conversion? {
         guard let source = UnitCatalog.canonical(from), let target = UnitCatalog.canonical(to),
               let converted = UnitCatalog.convert(value, from: source, to: target),
               converted.isFinite else {
             return nil
         }
         let label = UnitCatalog.family(of: target) == "temperature" ? UnitCatalog.display(target) : to
-        return Conversion(display: "\(NumberText.format(converted)) \(label)", value: converted, unit: target)
+        return Conversion(display: "\(NumberText.format(converted, style: style)) \(label)", value: converted, unit: target)
     }
 
     // MARK: - Currency Conversion
@@ -134,7 +135,7 @@ final class Converter {
     /// Conversion de devises sans jamais bloquer : taux lu dans le cache
     /// (`CurrencyRateService`), « en attente » si absent — le service télécharge
     /// alors en arrière-plan et notifie `alphaNoteCurrencyRatesDidUpdate`.
-    private func convertCurrency(value: Double, from: String, to: String) -> Attempt {
+    private func convertCurrency(value: Double, from: String, to: String, style: NumberStyle) -> Attempt {
         let fromCode = from.uppercased()
         let symbolTarget = currencyFromSymbol(to)
         let toCode = symbolTarget.isEmpty ? to.uppercased() : symbolTarget
@@ -151,7 +152,7 @@ final class Converter {
         let result = value * rate
         guard result.isFinite else { return .none }
         return .converted(Conversion(
-            display: "\(NumberText.format(result)) \(toCode)",
+            display: "\(NumberText.format(result, style: style)) \(toCode)",
             value: result,
             unit: UnitCatalog.canonical(toCode)
         ))

@@ -16,9 +16,20 @@ struct MathDocumentEvaluator {
 
     private let evaluator = MathEvaluator()
     private let converter: Converter
+    /// « Aujourd'hui » (nil : la date du jour, lue une fois par passage) et
+    /// l'écriture des nombres (nil : la langue du système) : fixés par les tests.
+    private let today: QuantityCalculator.Day?
+    private let numberStyle: NumberStyle?
 
-    init(converter: Converter = Converter()) {
+    init(converter: Converter = Converter(), today: QuantityCalculator.Day? = nil, numberStyle: NumberStyle? = nil) {
         self.converter = converter
+        self.today = today
+        self.numberStyle = numberStyle
+    }
+
+    /// Le moteur des grandeurs d'un passage : une date du jour, une écriture des nombres.
+    private func quantityCalculator() -> QuantityCalculator {
+        QuantityCalculator(today: today ?? .current(), style: numberStyle ?? .system)
     }
 
     // MARK: - API
@@ -41,6 +52,7 @@ struct MathDocumentEvaluator {
         // « nom = autre valeur » plus bas les redéfinit au lieu de réafficher l'ancienne.
         var equalDefined = Set<String>()
         var outcomes: [LineOutcome] = []
+        let quantities = quantityCalculator()
 
         func evaluate(_ expression: String, forcePercentOutput: Bool = false) -> Result? {
             evaluateExpression(
@@ -48,7 +60,8 @@ struct MathDocumentEvaluator {
                 variables: variables,
                 variableUnits: variableUnits,
                 percentVariables: percentVariables,
-                forcePercentOutput: forcePercentOutput
+                forcePercentOutput: forcePercentOutput,
+                quantities: quantities
             )
         }
 
@@ -100,8 +113,8 @@ struct MathDocumentEvaluator {
                     let tail = String(line[line.index(after: equalIndex)...])
                     let transformed: String
                     if let result {
-                        transformed = "\(prefix) = \(result.display)"
-                    } else if Self.looksLikeResult(tail),
+                        transformed = Self.sameResult(tail, result.display) ? line : "\(prefix) = \(result.display)"
+                    } else if Self.looksLikeResult(tail, lhs: assignment.expression),
                               looksComputable(assignment.expression, variables: variables, variableUnits: variableUnits) {
                         transformed = "\(prefix) ="
                     } else {
@@ -131,17 +144,19 @@ struct MathDocumentEvaluator {
                 // (« tiers = 0.3333 » après « tiers = 1/3 ») : c'est un résultat, pas une valeur
                 // arrondie à reprendre pour la suite.
                 let redefinable = equalDefined.contains(key) || (variables[key] == nil && MathEvaluator.isConstant(key))
-                if let tailDefinition, redefinable,
-                   current?.display != tail.trimmingCharacters(in: .whitespacesAndNewlines) {
+                if let tailDefinition, redefinable, !Self.sameResult(tail, current?.display) {
                     define(lhs, expression: tail, result: tailDefinition, byEquals: true)
                     outcomes.append(LineOutcome(index: index, original: line, transformed: line))
                 } else if let current {
-                    outcomes.append(LineOutcome(index: index, original: line, transformed: "\(lhs) = \(current.display)"))
+                    // Le résultat déjà écrit dans l'autre écriture (« 148.5 Go » reçu
+                    // d'un appareil en anglais) reste tel quel : pas de va-et-vient.
+                    let transformed = Self.sameResult(tail, current.display) ? line : "\(lhs) = \(current.display)"
+                    outcomes.append(LineOutcome(index: index, original: line, transformed: transformed))
                 } else if let tailDefinition {
                     // « x = 5 », « Réunion = 14h » : une définition, pas un résultat périmé.
                     define(lhs, expression: tail, result: tailDefinition, byEquals: true)
                     outcomes.append(LineOutcome(index: index, original: line, transformed: line))
-                } else if Self.looksLikeResult(tail) {
+                } else if Self.looksLikeResult(tail, lhs: lhs) {
                     // Expression devenue inévaluable : on vide le résultat qu'elle avait.
                     outcomes.append(LineOutcome(index: index, original: line, transformed: "\(lhs) ="))
                 } else {
@@ -192,14 +207,52 @@ struct MathDocumentEvaluator {
     /// Vrai si le texte après « = » ressemble à un résultat écrit par la note
     /// (nombre avec unité, devise ou %, « … », « ⚠︎ … »), donc à vider quand
     /// l'expression ne s'évalue plus ; faux pour du texte tapé à la main.
-    static func looksLikeResult(_ tail: String) -> Bool {
-        let text = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// `lhs` : la partie avant « = ». Les écritures propres aux grandeurs
+    /// (« 1 h 30 min », « 12:30:00:00 », « jeudi 4 février 2027 », « Mo/s »)
+    /// ne comptent que si elle a un chiffre, un opérateur ou un mot de calcul :
+    /// « Livraison = jeudi 4 février 2027 », « Pause = 12:30:00:00 » sont du texte.
+    static func looksLikeResult(_ tail: String, lhs: String? = nil) -> Bool {
+        let text = NumberText.normalizeGrouping(tail.trimmingCharacters(in: .whitespacesAndNewlines))
         if text.isEmpty { return false }
         if text == "…" || text.hasPrefix("⚠︎") { return true }
-        return text.range(
+        if text.range(
             of: #"^[-+]?[0-9]+(?:[.,][0-9]+)?(?:[eE][-+]?[0-9]+)?\s*(?:%|[€$£¥]|[A-Za-z°²³µμ"']{1,12})?$"#,
             options: .regularExpression
+        ) != nil {
+            return true
+        }
+        if let lhs, !lhsComputes(lhs) { return false }
+        // « 1 h 23 min 20 s », « 01:32:15:00 », « 27,5 Mo/s », « jeudi 4 février 2027 » (QuantityCalculator).
+        return text.range(of: #"^-?[0-9]+(?:[.,][0-9]+)? (?:j|h|min|s)(?: [0-9]+(?:[.,][0-9]+)? (?:h|min|s))+$"#, options: .regularExpression) != nil
+            || text.range(of: #"^-?[0-9]{2,}:[0-9]{2}:[0-9]{2}:[0-9]{2}$"#, options: .regularExpression) != nil
+            || text.range(of: #"^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche) [0-9]{1,2}(?:er)? \p{L}+ [0-9]{4}$"#, options: .regularExpression) != nil
+            || text.range(of: #"^[-+]?[0-9]+(?:[.,][0-9]+)?\s*[A-Za-z]{1,6}/s$"#, options: .regularExpression) != nil
+    }
+
+    /// Un chiffre, un opérateur ou un mot des calculs de grandeurs.
+    private static func lhsComputes(_ lhs: String) -> Bool {
+        if lhs.contains(where: { ($0 >= "0" && $0 <= "9") || "+-*/×÷()".contains($0) }) { return true }
+        return QuantityCalculator.fold(lhs).range(
+            of: #"(?<![a-z])(?:en|in|to|a|fps|ips|timecode|tc|jusqu|dans|entre|between|until|ago|il y a)(?![a-z])"#,
+            options: .regularExpression
         ) != nil
+    }
+
+    /// Vrai si le texte après « = » est déjà ce résultat, dans l'une ou l'autre
+    /// écriture des nombres (« 148.5 Go » et « 148,5 Go », « 132840 images » et
+    /// « 132 840 images ») : la ligne n'est pas réécrite. Sans cette règle, deux
+    /// appareils de langues différentes se renverraient la note sans fin.
+    static func sameResult(_ tail: String, _ display: String?) -> Bool {
+        guard let display else { return false }
+        let written = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if written == display { return true }
+        return canonicalNumbers(written) == canonicalNumbers(display)
+    }
+
+    /// Les nombres d'un texte en écriture à point, sans séparateur de milliers.
+    static func canonicalNumbers(_ text: String) -> String {
+        NumberText.normalizeGrouping(text)
+            .replacingOccurrences(of: #"(?<=[0-9]),(?=[0-9])"#, with: ".", options: .regularExpression)
     }
 
     /// Vrai si le texte a la forme d'un calcul : un opérateur, et un chiffre ou le nom
@@ -231,6 +284,11 @@ struct MathDocumentEvaluator {
 
         let name = String(line[..<colonIndex]).trimmingCharacters(in: .whitespaces)
         guard isVariableName(name) else { return nil }
+        // « durée entre 01:00:00:00 et … » : le deux-points est celui d'un timecode ou d'une heure.
+        if name.last?.isNumber == true,
+           line[line.index(after: colonIndex)...].range(of: #"^[0-9]{2}:[0-9]{2}"#, options: .regularExpression) != nil {
+            return nil
+        }
 
         var expression = String(line[line.index(after: colonIndex)...]).trimmingCharacters(in: .whitespaces)
         var showsResult = false
@@ -257,19 +315,39 @@ struct MathDocumentEvaluator {
         variables: [String: Double] = [:],
         variableUnits: [String: String] = [:],
         percentVariables: Set<String> = [],
-        forcePercentOutput: Bool = false
+        forcePercentOutput: Bool = false,
+        quantities given: QuantityCalculator? = nil
     ) -> Result? {
+        let quantities = given ?? quantityCalculator()
+        let style = quantities.style
         let grouped = NumberText.normalizeGrouping(expression)
         let expanded = expandRelativePercentVariables(in: grouped, percentVariables: percentVariables)
+        // « tva », « ht », « ttc » sont les mots d'une phrase de TVA, jamais des
+        // variables : « ht: 50 » ne change pas « 100 HT en TTC ».
+        // « tva: 6% » puis « TVA sur 250 » garde la variable (un taux, comme « tva of 200 »).
+        var usable = variables
+        if !Self.vatWords.isDisjoint(with: variables.keys), let kind = QuantityCalculator.vatPhrase(expanded) {
+            for word in Self.vatWords where kind == .convert || !["tva", "vat"].contains(word) {
+                usable.removeValue(forKey: word)
+            }
+        }
         // nil : une variable à unité élevée à une puissance sans unité correspondante (« km » au cube).
-        guard let substituted = substituteVariables(in: expanded, variables: variables, variableUnits: variableUnits) else { return nil }
+        guard let substituted = substituteVariables(in: expanded, variables: usable, variableUnits: variableUnits) else { return nil }
         // « 50 dm² » : un mot à exposant collé à un nombre est une unité, pas un mot
         // à ignorer ; inconnue, elle tomberait en silence (« 2 m² + 50 dm² = 52 m² »).
         if hasUnknownPoweredUnit(in: substituted) { return nil }
 
+        // TVA, dates, tailles, débits, images et timecode : un moteur à dimensions
+        // (QuantityCalculator). Il ne prend que les lignes qu'il reconnaît en entier.
+        if let result = quantities.evaluate(substituted) {
+            return forcePercentOutput && !result.isError && result.unitHint == nil
+                ? Result(display: "\(NumberText.format((result.numericValue ?? 0) * 100, style: style))%", numericValue: result.numericValue, unitHint: nil)
+                : result
+        }
+
         // Les variables ont leur unité dans le texte (« 5 km ») : conversion,
         // somme de longueurs de natures différentes… tout passe par le même chemin.
-        switch converter.attempt(substituted) {
+        switch converter.attempt(substituted, style: style) {
         case let .converted(conversion):
             return Result(display: conversion.display, numericValue: conversion.value, unitHint: conversion.unit)
         case .waitingForRate:
@@ -283,11 +361,12 @@ struct MathDocumentEvaluator {
 
         // « 10 km + 5 km to mi » : le calcul d'abord, puis la conversion du total.
         if let split = converter.splitConversion(substituted.trimmingCharacters(in: .whitespacesAndNewlines)),
-           let left = evaluateArithmetic(split.left, original: grouped, variableUnits: variableUnits, percentVariables: percentVariables, forcePercentOutput: false) {
+           let left = evaluateArithmetic(split.left, original: grouped, variableUnits: variableUnits, percentVariables: percentVariables,
+                                         forcePercentOutput: false, style: style) {
             if left.isError { return left }
             if let value = left.numericValue, let unit = left.unitHint {
                 let literal = "\(NumberText.plain(value)) \(UnitCatalog.display(unit)) to \(split.right)"
-                switch converter.attempt(literal) {
+                switch converter.attempt(literal, style: style) {
                 case let .converted(conversion):
                     return Result(display: conversion.display, numericValue: conversion.value, unitHint: conversion.unit)
                 case .waitingForRate:
@@ -306,9 +385,11 @@ struct MathDocumentEvaluator {
 
         return evaluateArithmetic(
             substituted, original: grouped, variableUnits: variableUnits,
-            percentVariables: percentVariables, forcePercentOutput: forcePercentOutput
+            percentVariables: percentVariables, forcePercentOutput: forcePercentOutput, style: style
         )
     }
+
+    private static let vatWords: Set<String> = ["tva", "ht", "ttc", "htva", "tvac", "tvai", "vat"]
 
     /// Le calcul lui-même : unités et devises ramenées à une seule, puis évaluation.
     private func evaluateArithmetic(
@@ -316,7 +397,8 @@ struct MathDocumentEvaluator {
         original: String,
         variableUnits: [String: String],
         percentVariables: Set<String>,
-        forcePercentOutput: Bool
+        forcePercentOutput: Bool,
+        style: NumberStyle
     ) -> Result? {
         let hints = detectExplicitUnitHints(in: substituted)
         // L'unité écrite dans la ligne l'emporte sur celle d'une variable ;
@@ -352,7 +434,7 @@ struct MathDocumentEvaluator {
         let normalized = normalizeUnitLiterals(in: substituted, targetUnit: target)
         guard let value = evaluator.evaluate(sanitize(normalized)) else { return nil }
 
-        let display = forcePercentOutput ? "\(Self.format(value * 100))%" : formatWithUnit(value, unitHint: label)
+        let display = forcePercentOutput ? "\(NumberText.format(value * 100, style: style))%" : formatWithUnit(value, unitHint: label, style: style)
         return Result(display: display, numericValue: value, unitHint: label)
     }
 
@@ -630,13 +712,14 @@ struct MathDocumentEvaluator {
 
     // MARK: - Format
 
-    private func formatWithUnit(_ value: Double, unitHint: String?) -> String {
-        let number = Self.format(value)
+    private func formatWithUnit(_ value: Double, unitHint: String?, style: NumberStyle) -> String {
+        let number = NumberText.format(value, style: style)
         guard let unitHint, !unitHint.isEmpty else { return number }
         if ["€", "$", "£", "¥"].contains(unitHint) { return "\(number)\(unitHint)" }
         return "\(number) \(UnitCatalog.display(unitHint))"
     }
 
+    /// L'écriture à point (les cas de docs/vectors/math-notes.json « format »).
     static func format(_ value: Double) -> String {
         NumberText.format(value)
     }

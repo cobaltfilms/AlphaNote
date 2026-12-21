@@ -7,6 +7,29 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
+ * Écriture des résultats selon la langue du système (décision de Paul,
+ * 21 décembre 2026) : [DOT] « 148.5 » (sans séparateur de milliers, l'écriture
+ * d'avant), [COMMA] « 148,5 », « 132 840 » (virgule décimale, espace fine
+ * insécable U+202F entre les milliers). La lecture accepte les deux. Même
+ * règle sur Mac et iOS (NumberText.swift).
+ */
+enum class NumberStyle {
+    DOT, COMMA;
+
+    companion object {
+        /** Sous JUnit : toujours le point, pour que les tests ne dépendent pas de la langue de la machine. */
+        private val underTests: Boolean = runCatching { Class.forName("org.junit.Test") }.isSuccess
+
+        /** Virgule si le séparateur décimal de la langue du système est une virgule. */
+        fun system(): NumberStyle {
+            if (underTests) return DOT
+            val separator = java.text.DecimalFormatSymbols.getInstance(java.util.Locale.getDefault()).decimalSeparator
+            return if (separator == ',') COMMA else DOT
+        }
+    }
+}
+
+/**
  * Écriture et lecture des nombres du mode math, identiques sur Android, Mac
  * et iOS (Evaluation/NumberText.swift ; cas communs : docs/vectors/math-notes.json).
  * Les résultats sont écrits dans la note synchronisée : deux appareils qui
@@ -48,6 +71,27 @@ object NumberText {
      * arrondi, comme `%.14e` en Swift), puis des zéros (« 1e20 km en mm » =
      * 100000000000000000000000000, pas les chiffres du binaire).
      */
+    fun format(value: Double, style: NumberStyle): String {
+        val plain = format(value)
+        if (style != NumberStyle.COMMA || !value.isFinite()) return plain
+        return localized(plain)
+    }
+
+    /** « -1234567.5 » → « -1 234 567,5 » (U+202F entre les milliers dès 1 000). */
+    fun localized(plain: String): String {
+        val sign = if (plain.startsWith("-")) "-" else ""
+        val body = plain.removePrefix("-")
+        val dot = body.indexOf('.')
+        val integer = if (dot >= 0) body.substring(0, dot) else body
+        val fraction = if (dot >= 0) body.substring(dot + 1) else null
+        val grouped = StringBuilder()
+        for ((index, digit) in integer.withIndex()) {
+            if (index > 0 && (integer.length - index) % 3 == 0 && integer.length >= 4) grouped.append('\u202F')
+            grouped.append(digit)
+        }
+        return sign + grouped + (fraction?.let { ",$it" } ?: "")
+    }
+
     fun format(value: Double): String {
         if (!value.isFinite()) return value.toString()
         if (value == floor(value) && abs(value) < 1e15) return value.toLong().toString()

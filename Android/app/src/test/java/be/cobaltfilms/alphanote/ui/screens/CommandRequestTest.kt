@@ -5,6 +5,8 @@ import be.cobaltfilms.alphanote.ai.ModeDecision
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.ai.RouteSource
 import be.cobaltfilms.alphanote.domain.MathDocumentEvaluator
+import be.cobaltfilms.alphanote.domain.MathInlineApplier
+import be.cobaltfilms.alphanote.domain.NumberStyle
 import be.cobaltfilms.alphanote.domain.MathEvaluator
 import be.cobaltfilms.alphanote.domain.ReminderRequest
 import be.cobaltfilms.alphanote.ui.screens.NoteViewModel.NoteEdit
@@ -27,6 +29,37 @@ class CommandRequestTest {
         assertEquals("3 x 12", NoteViewModel.numericFragment("3 x 12 stp", evaluator))
         // Un mot inconnu reste refusé : l'évaluateur l'ignorerait en silence.
         assertNull(NoteViewModel.strictExpression("aire d'un cercle de rayon 3", evaluator))
+    }
+
+    /** Calculs du métier (lot C) : la phrase est notée telle quelle, la note la calcule, sans IA. */
+    @Test
+    fun workCalculationsAreWrittenAsMathLines() {
+        assertEquals("2 To à 400 Mo/s =", NoteViewModel.workCalculationLine("2 To à 400 Mo/s ?"))
+        assertEquals("100 € HT en TTC =", NoteViewModel.workCalculationLine("100 € HT en TTC"))
+        assertNull(NoteViewModel.workCalculationLine("copier les rushes à 400 Mo/s"))
+        assertNull(NoteViewModel.workCalculationLine("2 To"))
+        val evaluator = MathDocumentEvaluator(numberStyle = NumberStyle.DOT)
+        assertEquals("math: Calcul\n2 To à 400 Mo/s = 1 h 23 min 20 s",
+            NoteViewModel.mathContent("2 To à 400 Mo/s =", "", "", evaluator))
+        assertEquals("math: Calcul\n01:00:00:00 + 00:00:10:12 à 25 fps = 01:00:10:12",
+            NoteViewModel.mathContent(NoteViewModel.workCalculationLine("01:00:00:00 + 00:00:10:12 à 25 fps")!!, "", "", evaluator))
+    }
+
+    /**
+     * Les mots d'appel ne sont pas écrits (revue S1), et le taux du réglage est écrit dans
+     * une ligne de TVA quand il n'est pas 21 % (revue S3) ; la ligne garde ensuite son résultat.
+     */
+    @Test
+    fun callWordsAreDroppedAndTheVatRateIsWritten() {
+        assertEquals("100 HT en TTC (6 %) =", NoteViewModel.workCalculationLine("calcule 100 HT en TTC", vatRate = 6.0, style = NumberStyle.DOT))
+        assertEquals("100 HT en TTC =", NoteViewModel.workCalculationLine("calcule 100 HT en TTC", vatRate = 21.0))
+        assertEquals("1 Go en Mo =", NoteViewModel.workCalculationLine("convertis 1 Go en Mo", vatRate = 6.0))
+        assertEquals("100 HT en TTC à 12 % =", NoteViewModel.workCalculationLine("calcule 100 HT en TTC à 12 %", vatRate = 6.0))
+        assertNull(NoteViewModel.workCalculationLine("de 14h30 à 16h"))
+        val evaluator = MathDocumentEvaluator(numberStyle = NumberStyle.DOT)
+        val written = NoteViewModel.mathContent("100 HT en TTC (6 %) =", "", "", evaluator)
+        assertEquals("math: Calcul\n100 HT en TTC (6 %) = 106", written)
+        assertEquals(written, MathInlineApplier.withResults(written, evaluator))
     }
 
     /** Passer une note en math est une modification faite ici : ses résultats sont écrits tout de suite (w2-m1). */

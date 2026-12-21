@@ -48,6 +48,9 @@ import be.cobaltfilms.alphanote.domain.ListModeFormatter
 import be.cobaltfilms.alphanote.domain.MathDocumentEvaluator
 import be.cobaltfilms.alphanote.domain.MathEvaluator
 import be.cobaltfilms.alphanote.domain.MathInlineApplier
+import be.cobaltfilms.alphanote.domain.QuantityCalculator
+import be.cobaltfilms.alphanote.domain.MathSettings
+import be.cobaltfilms.alphanote.domain.NumberStyle
 import be.cobaltfilms.alphanote.domain.EmptyNotes
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteGrouping
@@ -1270,6 +1273,14 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      * (seule exception au contrat JEV) → dernier recours déterministe.
      */
     private suspend fun applyMath(question: String, noteId: Long?, request: Int, ai: AISettings): RouteOutcome {
+        // TVA, dates, tailles, débits, images, timecode : la phrase est notée
+        // telle quelle et la note la calcule (QuantityCalculator), sans IA.
+        // Le taux du réglage est lu ici, dans DataStore (jamais une valeur par défaut
+        // en attendant le chargement) : une TVA sans taux le reçoit s'il n'est pas 21 %.
+        val vatRate = appSettingsRepository.settings.first().vatRate
+        workCalculationLine(question, vatRate = vatRate)?.let {
+            return writeMathBlock(it, noteId, request, "Calcul noté, résultat calculé par la note.")
+        }
         strictExpression(question, mathEvaluator)?.let {
             return writeMathBlock("$it =", noteId, request, "Expression notée, résultat calculé par la note.")
         }
@@ -1523,6 +1534,16 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun setConfirmDelete(enabled: Boolean) = viewModelScope.launch { appSettingsRepository.setConfirmDelete(enabled) }
     fun setGrouping(grouping: NoteGrouping) = viewModelScope.launch { appSettingsRepository.setGrouping(grouping) }
     fun setAppcastUrl(url: String) = viewModelScope.launch { appSettingsRepository.setAppcastUrl(url) }
+
+    /**
+     * Taux de TVA que la barre écrit dans une nouvelle ligne (« 21 », « 5,5 », « 6 % ») :
+     * un texte vide, illisible ou hors de 0–100 % est refusé avec un message, et le
+     * taux enregistré ne change pas (MathSettings.parse, testé dans MathUnitVectorTest).
+     */
+    fun setVatRate(text: String) = viewModelScope.launch {
+        val rate = MathSettings.parse(text)
+        if (rate == null || !appSettingsRepository.setVatRate(rate)) showToast("Taux de TVA entre 0 et 100 %.")
+    }
 
     /** Ajoute une ligne de rappel à la note courante ; la planification suit la sauvegarde. */
     fun addReminder(at: java.time.LocalDateTime, kinds: Set<ReminderKind>) {
@@ -1888,6 +1909,23 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
         /** « 3 x 12 » : x entre deux nombres est le signe de multiplication, comme pour l'évaluateur. */
         private val TIMES_SIGN = Regex("""(?<=[\d)%])\s*[xX]\s*(?=[\d(])""")
+
+        /**
+         * TVA, dates, tailles, débits, images, timecode : la ligne écrite dans la note
+         * (la phrase sans mot d'appel ni « ? » ou « = » final, suivie de « = »), ou null.
+         * Une TVA sans taux reçoit [vatRate] quand il n'est pas 21 % (« 100 HT en TTC (6 %) = »).
+         * Comme AIStore.applyMath (macOS, iOS).
+         */
+        internal fun workCalculationLine(
+            question: String,
+            today: QuantityCalculator.Day = QuantityCalculator.Day.current(),
+            vatRate: Double = MathSettings.DEFAULT_VAT_RATE,
+            style: NumberStyle = NumberStyle.system()
+        ): String? {
+            val phrase = QuantityCalculator.cleanedQuestion(question)
+            if (!QuantityCalculator(today = today).recognises(phrase)) return null
+            return QuantityCalculator.commandLine(phrase, vatRate, style) + " ="
+        }
 
         /**
          * La demande, débarrassée des mots d'appel, est déjà une expression

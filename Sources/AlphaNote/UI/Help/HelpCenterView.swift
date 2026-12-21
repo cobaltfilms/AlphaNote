@@ -334,6 +334,14 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - Pourcentages : `prix - 15% =`, variables en % (`tva: 21%` puis `total + tva =`).
             - Unités : `10 kg + 500 g =`, `12 km to mi =`, `72°F to °C =`.
             - Devises : `100 USD to EUR =` (taux BCE, mis en cache une heure ; `…` le temps du chargement).
+            - Nombres belges : `1 250,50 € + 100 € =`, `1.250,50 € * 2 =`.
+            - Les résultats suivent la langue du système : `148,5 Go`, `132 840 images` en français ; `148.5 Go`, `132840 images` en anglais. Une note reçue dans l'autre écriture n'est pas réécrite.
+            - TVA à 21 % sauf taux écrit : `100 HT en TTC =`, `121 TTC en HT =`, `TVA sur 250 =`, `100 HT en TTC (6 %) =`. Au cent près : `19,99 HT en TTC =` → `24,19`. Le réglage (Réglages › Général) est le taux que ⌘K écrit dans une nouvelle ligne.
+            - Dates : `jours jusqu'au 15 mars =`, `dans 45 jours =`.
+            - Durées : `1h32m15s en min =`, `5000 s en durée =` (`1 h 23 min 20 s`), `8 h 30 min * 5 =` (`42 h 30 min` : des jours seulement si la ligne en a). `jours` et `semaines` sont des unités : `3 jours + 4 jours =` → `7 j`.
+            - Tailles et débits : `combien de Go pour 90 min à 220 Mb/s =`, `2 To à 400 Mo/s =`, `1 Go en Mo =` (Go décimaux, Gio binaires, `b` = bit, `o`/`B` = octet).
+            - Images : `1h32m15s en images à 24 fps =`, `132840 images à 24 fps en timecode =`.
+            - Timecode non-drop avec ses fps : `01:00:00:00 + 00:00:10:12 à 25 fps =`, `durée entre 01:00:00:00 et 01:10:00:00 à 25 fps =`. 23,976 et 29,97 comptent comme 24 et 30 images par seconde ; le drop-frame n'est pas pris en charge.
             - `//` commence un commentaire.
 
             ## `list`

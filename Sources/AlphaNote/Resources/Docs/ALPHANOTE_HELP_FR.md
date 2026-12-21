@@ -100,18 +100,82 @@ Activez avec `math` ou `math: Mon titre`.
   pourcentage (`tva: 21%` puis `total + tva =` ajoute 21 % de `total`).
 - Unités : longueurs, surfaces (`m²`, `ha`, `acre`), volumes (`l`, `cl`, `m³`, `gal`,
   `cup` = tasse américaine, `tbsp`, `tsp`), masses (`µg` à `t`, `lb`, `oz`, `st`),
-  températures (`°C`, `°F`, `K`) et durées (`s`, `min`, `h`) : `10 kg + 500 g =`
+  températures (`°C`, `°F`, `K`) et durées (`s`, `min`, `h`, `j`, `semaines`) : `10 kg + 500 g =`
   (résultat dans la première unité), `12 km to mi =`, `10 in to cm =`, `72°F to °C =`.
   Produits et quotients de grandeurs différentes permis (`8 h * 25 € =`) ; sommes
   de natures différentes : `⚠︎ unités incompatibles`.
 - Devises : `100 USD to EUR =`. Taux BCE (Frankfurter) complétés par open.er-api.com,
   mis en cache une heure. Pendant le chargement, la ligne affiche `…` ; une devise
   qu'aucune source ne cote affiche `⚠︎ taux indisponible`.
+- Nombres belges : `1 250,50 € + 100 € =` et `1.250,50 € * 2 =` (milliers à
+  l'espace ou au point, virgule décimale) se lisent toujours, quelle que soit la
+  langue de l'appareil.
+- **L'écriture des résultats suit la langue du système** : en français (et toute
+  langue à virgule décimale), virgule et espace fine entre les milliers
+  (`1 350,5€`, `148,5 Go`, `132 840 images`) ; en anglais, point décimal sans
+  séparateur (`1350.5€`, `148.5 Go`, `132840 images`). Tous les résultats, anciens
+  calculs, devises, unités, TVA et durées compris. Une note reçue d'un appareil
+  réglé dans l'autre langue garde son écriture : un résultat qui a la même valeur
+  et la même unité n'est pas réécrit (sinon les deux appareils se renverraient la
+  note sans fin) ; seul un résultat faux est récrit, dans l'écriture d'ici.
+- TVA : `100 HT en TTC =` donne 121, `121 TTC en HT =` 100, `TVA sur 250 =` 52,5,
+  `100 € HT en TTC =` 121€ (aussi `HTVA` et `TVAC`, codes en majuscules :
+  `100 eur HT en TTC =` → `121 EUR`). **Une ligne sans taux écrit se calcule à
+  21 %**, sur tous les appareils ; `100 HT en TTC (6 %) =` ou `100 HT en TTC à 6 % =`
+  donne le taux de la ligne. Le réglage de Réglages (§6.1) est le taux que la barre
+  ⌘K écrit dans une nouvelle ligne quand il n'est pas 21 % (« 100 HT en TTC » →
+  `100 HT en TTC (6 %) =`) ; le changer ne modifie pas les lignes déjà écrites.
+  Calcul au cent près, arrondi au demi-cent supérieur : `19,99 HT en TTC =` →
+  `24,19`, `1 250,50 € HT en TTC =` → `1 513,11€`. Des variables nommées `ht`,
+  `ttc` ou `tva` ne changent pas ces phrases (`tva: 6%` puis `TVA sur 250 =` utilise
+  la variable, comme `tva of 200 =`).
+- Dates : `jours jusqu'au 15 mars =` (ou `15/03/2027`) compte les jours depuis
+  aujourd'hui (une date sans année passée cette année est celle de l'an prochain) ;
+  `dans 45 jours =`, `dans 3 semaines =`, `dans 2 mois =`, `il y a 10 jours =`
+  donnent la date (`jeudi 4 février 2027`). Ces résultats changent avec le jour :
+  ils sont recalculés à la prochaine modification de la note.
+- Durées : `1h32m15s`, `1 h 23 min 20 s`, `1h30` ou `01:32:15` se lisent comme une
+  seule durée ; `5000 s en durée =` donne `1 h 23 min 20 s` (`en min`, `en h`… pour
+  une seule unité). Une durée reste en heures (`8 h 30 min * 5 =` → `42 h 30 min`)
+  sauf si la ligne a des jours ou des semaines (`2 j 3 h * 2 =` → `4 j 6 h`). Une
+  variable garde son écriture : `d: 1h30` puis `d * 2 =` → `3 h`. `jours`,
+  `semaines` (et `j`, `sem`, `days`, `weeks`) sont des unités de durée, plus des
+  mots ignorés : `3 jours + 4 jours =` → `7 j`, `3 j en h =` → `72 h`.
+- Un mot de tête (`poids`, `taille`, `durée`, `temps`, `débit`) ne choisit l'unité
+  du résultat que si la ligne a une taille, un débit, des images, des fps ou un
+  timecode (`durée 2 To à 400 Mo/s =` → `1 h 23 min 20 s`) ; sinon c'est un mot
+  ignoré (`poids 70 + 5 =` → `75`).
+- Tailles et débits (image, son, stockage) : `Ko Mo Go To Po` (octets, décimaux :
+  1 Go = 10⁹ octets), `KB MB GB TB` (pareil, en anglais), `Kio Mio Gio Tio` et
+  `KiB MiB GiB TiB` (binaires, 1 Gio = 1024³ octets), `kb Mb Gb Tb` ou `Mbit`
+  (bits : la minuscule `b` est un bit, `B` et `o` un octet), débits avec `/s` ou
+  `ps` (`220 Mb/s`, `400 Mo/s`, `1 Gbps`). « à », « pour » ou « en » entre deux
+  grandeurs choisit l'opération qui a un sens (avec un nombre seul d'un côté,
+  `2 To à 5 =`, c'est `⚠︎ unités incompatibles` : écrivez `2 To * 5`) :
+  - `combien de Go pour 90 min à 220 Mb/s =` → `148.5 Go` (débit × durée) ;
+  - `2 To à 400 Mo/s =` → `1 h 23 min 20 s` (taille ÷ débit) ;
+  - `148,5 Go en 90 min en Mb/s =` → `220 Mb/s` (taille ÷ durée) ;
+  - `1 Go en Mo =`, `100 Mb/s en Mo/s =`, `10 Go + 500 Mo =` ; `en GB`, `en Gio`…
+    pour choisir l'unité du résultat, sinon la plus grande qui donne au moins 1.
+- Images et fps : `1h32m15s en images à 24 fps =` → `132840 images` ;
+  `132840 images à 24 fps =` → `1 h 32 min 15 s` (`en timecode` → `01:32:15:00`).
+- Timecode **non-drop** `HH:MM:SS:FF`, toujours avec ses fps (`à 25 fps` ou `@ 25 fps`) :
+  `01:00:00:00 à 25 fps =` → `90000 images` ; `01:00:00:00 + 00:00:10:12 à 25 fps =`
+  → `01:00:10:12` ; `01:10:00:00 - 01:00:00:00 à 25 fps =` → `00:10:00:00` ;
+  `durée entre 01:00:00:00 et 01:10:00:00 à 25 fps =` → `10 min` ; on peut ajouter
+  des images (`+ 250 images`) ou des secondes. Fps acceptés : 23,976, 24, 25, 29,97,
+  30, 48, 50, 59,94 et 60. **23,976, 29,97 et 59,94 se comptent comme 24, 30 et 60
+  images par seconde** (le compte d'images du timecode non-drop ; la durée réelle
+  est 0,1 % plus longue), partout, aussi pour `en images à 23.976 fps`. Le
+  **drop-frame** (`01:00:00;00`) n'est pas pris en charge : la ligne le dit. Un
+  timecode faux (`00:00:00:25 à 25 fps`, minutes ou secondes ≥ 60) affiche
+  `⚠︎ timecode invalide` ; un débit nul, `⚠︎ débit nul`.
 - `//` commence un commentaire. Les mots inconnus sont ignorés (`5 pommes + 3 =`).
   Une conversion sans unité de départ connue (`5 to cm`, `5 pommes to cm`) n'a pas
   de résultat, ni une unité inconnue à exposant (`2 m² + 50 dm² =`).
 - Si une ligne avec `=` ne peut plus être évaluée, un ancien résultat est vidé ; un
-  texte écrit à la main après le `=` est conservé.
+  texte écrit à la main après le `=` est conservé (`Livraison = jeudi 4 février 2027`,
+  `Pause = 12:30:00:00` : sans chiffre ni mot de calcul avant le `=`, c'est du texte).
 - Sur plusieurs appareils, une note reçue s'affiche telle qu'elle est arrivée : ses
   résultats ne sont recalculés qu'à la prochaine modification faite sur cet appareil
   (frappe, collage, `⌘K`, passage en math) ou à l'arrivée des taux de change. Deux
@@ -268,8 +332,20 @@ ouverte ne change pas la règle : la même phrase fait la même chose partout. L
 rédige qu'une chose : une formule, en mode math.
 
 - `math` : l'expression est notée dans la note, calculée par la note
-  (« 12 * 8 », « 3 x 12 », « 100 USD to EUR » : le résultat s'affiche dès que
-  les taux sont chargés). Une demande en mots (« aire d'un cercle de rayon 3 »,
+  (« 12 * 8 », « 3 x 12 », « 3 × 12 € », « 1 250,50 € + 300 € », « 100 USD to EUR » :
+  le résultat s'affiche dès que les taux sont chargés). Les calculs du métier
+  (§5.2) sont reconnus en phrase entière, avant les rappels et sans IA :
+  « 100 HT en TTC », « TVA sur 250 », « jours jusqu'au 15 mars », « dans 45 jours »,
+  « combien de Go pour 90 min à 220 Mb/s », « 2 To à 400 Mo/s »,
+  « 1h32m15s en images à 24 fps », « 01:00:00:00 + 00:00:10:12 à 25 fps » ; la
+  phrase est notée telle quelle et la note la calcule, sans le mot d'appel
+  (« calcule 100 HT en TTC » écrit `100 HT en TTC =`, « convertis 1 Go en Mo »
+  `1 Go en Mo =`) ; une TVA sans taux reçoit le taux du réglage s'il n'est pas
+  21 % (`100 HT en TTC (6 %) =`). Une plage horaire (« de 14h30 à 16h »,
+  « 20h30 à 22h15 ») n'est pas un calcul : Boîte de réception, ou rappel avec un
+  mot de rappel. « réunion dans 45 jours »
+  ou « copier les rushes à 400 Mo/s » (un mot qui n'est pas un calcul) vont dans
+  la Boîte de réception. Une demande en mots (« aire d'un cercle de rayon 3 »,
   « mensualité d'un prêt de 200 000 € à 3 % sur 20 ans ») devient une formule
   rédigée par l'IA (une dizaine de secondes), marquée « formule proposée par
   l'IA, à vérifier ». L'IA n'invente pas de donnée : s'il en manque une
@@ -474,6 +550,13 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 - Afficher dans le Dock / dans la barre des menus (l'un des deux reste actif).
 - Supprimer les notes vides à la fermeture.
 - Minuteur : sonnerie de fin (voir §5.5).
+- Calculs : « TVA de ⌘K », le taux que la barre ⌘K écrit dans une nouvelle ligne
+  `HT en TTC`, `TTC en HT` ou `TVA sur` quand il n'est pas 21 % (de 0 à 100 % ;
+  voir §5.2). Une ligne sans taux écrit se calcule toujours à 21 % : le réglage
+  ne change pas les lignes déjà écrites. Le taux est pris à la validation (Entrée
+  ou sortie du champ) ; un texte invalide revient au taux enregistré. L'écriture
+  des nombres (virgule ou point) suit la langue du système, sans réglage. Sur
+  iPhone : Réglages › Notes ; sur Android : Réglages › Notes.
 
 ### 6.2 Apparence
 

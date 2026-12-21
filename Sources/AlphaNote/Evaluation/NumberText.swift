@@ -4,6 +4,27 @@ import Foundation
 /// Android (cas communs : docs/vectors/math-notes.json). Les résultats sont
 /// écrits dans le texte de la note et synchronisés : deux appareils qui
 /// formatent autrement le même résultat se réécriraient l'un l'autre.
+/// Écriture des résultats selon la langue du système (décision de Paul,
+/// 21 décembre 2026) : `.dot` « 148.5 » (sans séparateur de milliers, l'écriture
+/// d'avant), `.comma` « 148,5 », « 132 840 » (virgule décimale, espace fine
+/// insécable U+202F entre les milliers). La lecture accepte les deux.
+enum NumberStyle: Equatable, Sendable {
+    case dot
+    case comma
+
+    /// Virgule si le séparateur décimal de la langue du système est une virgule.
+    /// Sous XCTest : toujours le point, pour que les tests ne dépendent pas de la
+    /// langue de la machine qui les lance (les cas « fr » donnent le style eux-mêmes).
+    static var system: NumberStyle {
+        if underTests { return .dot }
+        return Locale.current.decimalSeparator == "," ? .comma : .dot
+    }
+
+    private static let underTests = NSClassFromString("XCTestCase") != nil
+
+    var other: NumberStyle { self == .dot ? .comma : .dot }
+}
+
 enum NumberText {
     /// Un nombre : entier ou décimal (point ou virgule), exposant facultatif.
     /// Chiffres ASCII seulement (`\d` accepte aussi les chiffres arabes en ICU, pas en Java).
@@ -49,6 +70,27 @@ enum NumberText {
     /// 0,0001, 4 chiffres significatifs (« 1 mg en kg » = 0.000001, jamais 0 ni -0).
     /// À partir de 1e15 : 15 chiffres significatifs au plus, puis des zéros
     /// (« 1e20 km en mm » = 100000000000000000000000000, pas les chiffres du binaire).
+    static func format(_ value: Double, style: NumberStyle) -> String {
+        let plain = format(value)
+        guard style == .comma, plain.first != "i", plain != "nan", !plain.contains("inf") else { return plain }
+        return localized(plain)
+    }
+
+    /// « -1234567.5 » → « -1 234 567,5 » (U+202F entre les milliers dès 1 000).
+    static func localized(_ plain: String) -> String {
+        var sign = ""
+        var body = Substring(plain)
+        if body.first == "-" { sign = "-"; body = body.dropFirst() }
+        let parts = body.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+        let integer = Array(parts[0])
+        var grouped = ""
+        for (index, digit) in integer.enumerated() {
+            if index > 0, (integer.count - index) % 3 == 0, integer.count >= 4 { grouped.append("\u{202F}") }
+            grouped.append(digit)
+        }
+        return sign + grouped + (parts.count > 1 ? "," + parts[1] : "")
+    }
+
     static func format(_ value: Double) -> String {
         if !value.isFinite { return String(value) }
         if value == value.rounded(.down), Swift.abs(value) < 1e15 { return String(Int64(value)) }

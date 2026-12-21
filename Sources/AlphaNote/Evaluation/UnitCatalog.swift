@@ -7,7 +7,8 @@ import Foundation
 /// Foundation : `Dimension` arrondit (livre 0,453592, tasse 240 ml) et le
 /// téléphone obtiendrait d'autres chiffres pour le même calcul.
 ///
-/// Base : m, m², L, kg, kelvin (avec décalage), s. La tasse est la tasse
+/// Base : m, m², L, kg, kelvin (avec décalage), s (jusqu'au jour et à la semaine).
+/// Tailles, débits, images et fps : `QuantityCalculator`, sensible à la casse (« Mb » ≠ « MB »). La tasse est la tasse
 /// américaine (1/16 de gallon US, 236,5882365 ml), comme le gallon, le quart
 /// et la pinte de la même table.
 enum UnitCatalog {
@@ -40,7 +41,8 @@ enum UnitCatalog {
         unit("lb", "mass", 0.45359237), unit("oz", "mass", 0.028349523125), unit("st", "mass", 6.35029318),
         // Température : base kelvin, (v + décalage) × facteur = K.
         unit("°c", "temperature", 1, 273.15), unit("°f", "temperature", 5.0 / 9.0, 459.67), unit("k", "temperature", 1, 0),
-        unit("s", "duration", 1), unit("min", "duration", 60), unit("h", "duration", 3600)
+        unit("s", "duration", 1), unit("min", "duration", 60), unit("h", "duration", 3600),
+        unit("j", "duration", 86400), unit("sem", "duration", 604_800)
     ])
 
     private static let currencyTokens: Set<String> = ["$", "€", "£", "¥", "usd", "eur", "gbp", "jpy", "chf", "cad"]
@@ -96,7 +98,9 @@ enum UnitCatalog {
             ("k", ["k", "kelvin", "kelvins"]),
             ("s", ["s", "sec", "secs", "second", "seconds"]),
             ("min", ["min", "mins", "mn", "minute", "minutes"]),
-            ("h", ["h", "hr", "hrs", "hour", "hours"])
+            ("h", ["h", "hr", "hrs", "hour", "hours"]),
+            ("j", ["j", "jour", "jours", "day", "days"]),
+            ("sem", ["sem", "semaine", "semaines", "week", "weeks"])
         ]
         var table: [String: String] = [:]
         for (canonical, names) in groups {

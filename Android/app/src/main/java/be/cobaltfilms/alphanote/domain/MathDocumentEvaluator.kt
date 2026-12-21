@@ -8,7 +8,17 @@ import be.cobaltfilms.alphanote.model.Note
  * Port de Evaluation/MathDocumentEvaluator.swift — logique pure, testable ;
  * mêmes textes sur les deux plateformes (cas communs : docs/vectors/math-notes.json).
  */
-class MathDocumentEvaluator(private val converter: Converter = Converter()) {
+class MathDocumentEvaluator(
+    private val converter: Converter = Converter(),
+    /** « Aujourd'hui » (null : la date du jour, lue une fois par passage) ; fixé par les tests. */
+    private val today: QuantityCalculator.Day? = null,
+    /** L'écriture des nombres (null : la langue du système) ; fixée par les tests. */
+    private val numberStyle: NumberStyle? = null
+) {
+    /** Le moteur des grandeurs d'un passage : une date du jour, une écriture des nombres. */
+    private fun quantityCalculator(): QuantityCalculator =
+        QuantityCalculator(today ?: QuantityCalculator.Day.current(), numberStyle ?: NumberStyle.system())
+
 
     data class LineOutcome(val index: Int, val original: String, val transformed: String) {
         val changed: Boolean get() = original != transformed
@@ -30,9 +40,10 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
         // « nom = autre valeur » plus bas les redéfinit au lieu de réafficher l'ancienne.
         val equalDefined = mutableSetOf<String>()
         val outcomes = mutableListOf<LineOutcome>()
+        val quantities = quantityCalculator()
 
         fun calc(expression: String, forcePercentOutput: Boolean = false): Result? =
-            evaluateExpression(expression, variables, variableUnits, percentVariables, forcePercentOutput)
+            evaluateExpression(expression, variables, variableUnits, percentVariables, forcePercentOutput, quantities)
 
         fun define(name: String, expression: String, result: Result, byEquals: Boolean = false) {
             val numeric = result.numericValue ?: return
@@ -68,8 +79,8 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
                     val prefix = line.substring(0, equalAt).trim()
                     val tail = line.substring(equalAt + 1)
                     val transformed = when {
-                        result != null -> "$prefix = ${result.display}"
-                        looksLikeResult(tail) && looksComputable(assignment.expression, variables, variableUnits) -> "$prefix ="
+                        result != null -> if (sameResult(tail, result.display)) line else "$prefix = ${result.display}"
+                        looksLikeResult(tail, assignment.expression) && looksComputable(assignment.expression, variables, variableUnits) -> "$prefix ="
                         else -> line
                     }
                     outcomes.add(LineOutcome(index, line, transformed))
@@ -94,20 +105,23 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
                 // (« tiers = 0.3333 » après « tiers = 1/3 ») : c'est un résultat, pas une valeur
                 // arrondie à reprendre pour la suite.
                 val redefinable = key in equalDefined || (key !in variables && MathEvaluator.isConstant(key))
-                if (tailDefinition != null && redefinable && current?.display != tail.trim()) {
+                if (tailDefinition != null && redefinable && !sameResult(tail, current?.display)) {
                     define(lhs, tail, tailDefinition, byEquals = true)
                     outcomes.add(LineOutcome(index, line, line))
                     return@forEachIndexed
                 }
                 when {
-                    current != null -> outcomes.add(LineOutcome(index, line, "$lhs = ${current.display}"))
+                    // Le résultat déjà écrit dans l'autre écriture (« 148.5 Go » reçu d'un appareil
+                    // en anglais) reste tel quel : pas de va-et-vient.
+                    current != null ->
+                        outcomes.add(LineOutcome(index, line, if (sameResult(tail, current.display)) line else "$lhs = ${current.display}"))
                     tailDefinition != null -> {
                         // « x = 5 », « Réunion = 14h » : une définition, pas un résultat périmé.
                         define(lhs, tail, tailDefinition, byEquals = true)
                         outcomes.add(LineOutcome(index, line, line))
                     }
                     // Expression devenue inévaluable : on vide le résultat qu'elle avait.
-                    looksLikeResult(tail) -> outcomes.add(LineOutcome(index, line, "$lhs ="))
+                    looksLikeResult(tail, lhs) -> outcomes.add(LineOutcome(index, line, "$lhs ="))
                     // Texte écrit à la main après « = » : jamais effacé.
                     else -> outcomes.add(LineOutcome(index, line, line))
                 }
@@ -138,19 +152,44 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
         variables: Map<String, Double> = emptyMap(),
         variableUnits: Map<String, String> = emptyMap(),
         percentVariables: Set<String> = emptySet(),
-        forcePercentOutput: Boolean = false
+        forcePercentOutput: Boolean = false,
+        given: QuantityCalculator? = null
     ): Result? {
+        val quantities = given ?: quantityCalculator()
+        val style = quantities.style
         val grouped = NumberText.normalizeGrouping(expression)
         val expanded = expandRelativePercentVariables(grouped, percentVariables)
+        // « tva », « ht », « ttc » sont les mots d'une phrase de TVA, jamais des variables :
+        // « ht: 50 » ne change pas « 100 HT en TTC ». « tva: 6% » puis « TVA sur 250 » garde
+        // la variable (un taux, comme « tva of 200 »).
+        var usable = variables
+        if (variables.keys.any { it in VAT_WORDS }) {
+            val kind = QuantityCalculator.vatPhrase(expanded)
+            if (kind != null) {
+                usable = variables.filterKeys { key ->
+                    key !in VAT_WORDS || (kind == QuantityCalculator.Companion.VatPhrase.ON && (key == "tva" || key == "vat"))
+                }
+            }
+        }
         // null : une variable à unité élevée à une puissance sans unité correspondante (« km » au cube).
-        val substituted = substituteVariables(expanded, variables, variableUnits) ?: return null
+        val substituted = substituteVariables(expanded, usable, variableUnits) ?: return null
         // « 50 dm² » : un mot à exposant collé à un nombre est une unité, pas un mot à ignorer ;
         // inconnue, elle tomberait en silence (« 2 m² + 50 dm² = 52 m² »).
         if (hasUnknownPoweredUnit(substituted)) return null
 
+        // TVA, dates, tailles, débits, images et timecode : un moteur à dimensions
+        // (QuantityCalculator). Il ne prend que les lignes qu'il reconnaît en entier.
+        quantities.evaluate(substituted)?.let { result ->
+            return if (forcePercentOutput && !result.isError && result.unitHint == null) {
+                Result("${NumberText.format((result.numericValue ?: 0.0) * 100, style)}%", result.numericValue, null)
+            } else {
+                result
+            }
+        }
+
         // Les variables ont leur unité dans le texte (« 5 km ») : conversion, somme de
         // longueurs de natures différentes… tout passe par le même chemin.
-        when (val attempt = converter.attempt(substituted)) {
+        when (val attempt = converter.attempt(substituted, style)) {
             is Converter.Attempt.Converted ->
                 return Result(attempt.conversion.display, attempt.conversion.value, attempt.conversion.unit)
             // Taux pas encore chargé : on affiche une attente plutôt qu'un résultat faux.
@@ -162,14 +201,14 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
         // « 10 km + 5 km to mi » : le calcul d'abord, puis la conversion du total.
         val split = converter.splitConversion(substituted.trim())
         if (split != null) {
-            val left = evaluateArithmetic(split.first, grouped, variableUnits, forcePercentOutput = false)
+            val left = evaluateArithmetic(split.first, grouped, variableUnits, forcePercentOutput = false, style = style)
             if (left != null) {
                 if (left.isError) return left
                 val value = left.numericValue
                 val unit = left.unitHint
                 if (value != null && unit != null) {
                     val literal = "${NumberText.plain(value)} ${Converter.displayUnit(unit)} to ${split.second}"
-                    return when (val attempt = converter.attempt(literal)) {
+                    return when (val attempt = converter.attempt(literal, style)) {
                         is Converter.Attempt.Converted ->
                             Result(attempt.conversion.display, attempt.conversion.value, attempt.conversion.unit)
                         Converter.Attempt.WaitingForRate -> Result("…", null, null)
@@ -184,7 +223,7 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
             }
         }
 
-        return evaluateArithmetic(substituted, grouped, variableUnits, forcePercentOutput)
+        return evaluateArithmetic(substituted, grouped, variableUnits, forcePercentOutput, style)
     }
 
     /** Le calcul lui-même : unités et devises ramenées à une seule, puis évaluation. */
@@ -192,7 +231,8 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
         substituted: String,
         original: String,
         variableUnits: Map<String, String>,
-        forcePercentOutput: Boolean
+        forcePercentOutput: Boolean,
+        style: NumberStyle
     ): Result? {
         val hints = detectExplicitUnitHints(substituted)
         // L'unité écrite dans la ligne l'emporte sur celle d'une variable ;
@@ -224,7 +264,7 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
 
         val normalized = normalizeUnitLiterals(substituted, target)
         val value = evaluator.evaluate(sanitize(normalized)) ?: return null
-        val display = if (forcePercentOutput) "${format(value * 100)}%" else formatWithUnit(value, label)
+        val display = if (forcePercentOutput) "${NumberText.format(value * 100, style)}%" else formatWithUnit(value, label, style)
         return Result(display, value, label)
     }
 
@@ -469,8 +509,8 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
 
     // ---- Format ----
 
-    private fun formatWithUnit(value: Double, unitHint: String?): String {
-        val number = format(value)
+    private fun formatWithUnit(value: Double, unitHint: String?, style: NumberStyle): String {
+        val number = NumberText.format(value, style)
         if (unitHint.isNullOrEmpty()) return number
         if (unitHint in CURRENCY_SYMBOLS) return "$number$unitHint"
         return "$number ${Converter.displayUnit(unitHint)}"
@@ -491,6 +531,17 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
         private val RESULT_LOOK_REGEX = Regex(
             "^[-+]?[0-9]+(?:[.,][0-9]+)?(?:[eE][-+]?[0-9]+)?[\\t\\n\\f\\r\\p{Z}]*(?:%|[€$£¥]|[A-Za-z°²³µμ\"']{1,12})?$"
         )
+        /** « 1 h 23 min 20 s », « 01:32:15:00 », « jeudi 4 février 2027 », « 27,5 Mo/s » (QuantityCalculator). */
+        private val DURATION_RESULT_REGEX = Regex("^-?[0-9]+(?:[.,][0-9]+)? (?:j|h|min|s)(?: [0-9]+(?:[.,][0-9]+)? (?:h|min|s))+$")
+        private val RATE_RESULT_REGEX = Regex("^[-+]?[0-9]+(?:[.,][0-9]+)?[\\t\\n\\f\\r\\p{Z}]*[A-Za-z]{1,6}/s$")
+        /** Un chiffre, un opérateur ou un mot des calculs de grandeurs dans la partie avant « = ». */
+        private val LHS_OPERATOR = Regex("[0-9+\\-*/×÷()]")
+        private val LHS_KEYWORD = Regex("(?<![a-z])(?:en|in|to|a|fps|ips|timecode|tc|jusqu|dans|entre|between|until|ago|il y a)(?![a-z])")
+        private val DIGIT_COMMA_DIGIT = Regex("(?<=[0-9]),(?=[0-9])")
+        private val VAT_WORDS = setOf("tva", "ht", "ttc", "htva", "tvac", "tvai", "vat")
+        private val TIMECODE_RESULT_REGEX = Regex("^-?[0-9]{2,}:[0-9]{2}:[0-9]{2}:[0-9]{2}$")
+        private val DATE_RESULT_REGEX = Regex("^(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche) [0-9]{1,2}(?:er)? \\p{L}+ [0-9]{4}$")
+        private val TIME_AFTER_COLON = Regex("^[0-9]{2}:[0-9]{2}")
         private val PERCENT_DEFINITION_REGEX = Regex("^[-+]?[0-9]+(?:[.,][0-9]+)?[\\t\\n\\f\\r\\p{Z}]*%$")
 
         /** Les lignes de la note, coupées à chaque `\n`, `\r`, U+2028… (« \r\n » compte pour deux coupures). */
@@ -518,12 +569,35 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
          * unité, devise ou %, « … », « ⚠︎ … »), donc à vider quand l'expression ne s'évalue
          * plus ; faux pour du texte tapé à la main.
          */
-        fun looksLikeResult(tail: String): Boolean {
-            val text = tail.trim()
+        fun looksLikeResult(tail: String, lhs: String? = null): Boolean {
+            val text = NumberText.normalizeGrouping(tail.trim())
             if (text.isEmpty()) return false
             if (text == "…" || text.startsWith("⚠︎")) return true
-            return RESULT_LOOK_REGEX.matches(text)
+            if (RESULT_LOOK_REGEX.matches(text)) return true
+            // « Livraison = jeudi 4 février 2027 », « Pause = 12:30:00:00 » : du texte.
+            if (lhs != null && !lhsComputes(lhs)) return false
+            return DURATION_RESULT_REGEX.matches(text) || TIMECODE_RESULT_REGEX.matches(text) ||
+                DATE_RESULT_REGEX.matches(text) || RATE_RESULT_REGEX.matches(text)
         }
+
+        private fun lhsComputes(lhs: String): Boolean =
+            LHS_OPERATOR.containsMatchIn(lhs) || LHS_KEYWORD.containsMatchIn(QuantityCalculator.fold(lhs))
+
+        /**
+         * Vrai si le texte après « = » est déjà ce résultat, dans l'une ou l'autre écriture
+         * des nombres (« 148.5 Go » et « 148,5 Go », « 132840 images » et « 132 840 images ») :
+         * la ligne n'est pas réécrite. Sans cette règle, deux appareils de langues
+         * différentes se renverraient la note sans fin.
+         */
+        fun sameResult(tail: String, display: String?): Boolean {
+            if (display == null) return false
+            val written = tail.trim()
+            if (written == display) return true
+            return canonicalNumbers(written) == canonicalNumbers(display)
+        }
+
+        /** Les nombres d'un texte en écriture à point, sans séparateur de milliers. */
+        fun canonicalNumbers(text: String): String = DIGIT_COMMA_DIGIT.replace(NumberText.normalizeGrouping(text), ".")
 
         /** « 15% » seul, ou le nom d'un pourcentage déjà défini. */
         fun isPercentDefinition(expression: String, percentVariables: Set<String>): Boolean {
@@ -537,6 +611,8 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
             if (colonIndex < 0) return null
             val name = line.substring(0, colonIndex).trim()
             if (!isVariableName(name)) return null
+            // « durée entre 01:00:00:00 et … » : le deux-points est celui d'un timecode ou d'une heure.
+            if (name.last().isDigit() && TIME_AFTER_COLON.containsMatchIn(line.substring(colonIndex + 1))) return null
             var expression = line.substring(colonIndex + 1).trim()
             var showsResult = false
             val equalIndex = expression.indexOf('=')
@@ -545,6 +621,7 @@ class MathDocumentEvaluator(private val converter: Converter = Converter()) {
             return Assignment(name, expression, showsResult)
         }
 
+        /** L'écriture à point (les cas de docs/vectors/math-notes.json « format »). */
         fun format(value: Double): String = NumberText.format(value)
     }
 }

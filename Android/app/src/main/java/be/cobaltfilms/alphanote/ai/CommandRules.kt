@@ -1,6 +1,7 @@
 package be.cobaltfilms.alphanote.ai
 
 import be.cobaltfilms.alphanote.domain.Converter
+import be.cobaltfilms.alphanote.domain.QuantityCalculator
 import be.cobaltfilms.alphanote.domain.ReminderRequest
 import java.time.LocalDateTime
 
@@ -44,6 +45,10 @@ enum class CommandRule(val raw: String) {
             val text = question.trim()
             if (text.isEmpty()) return null
             if (KeywordIntentRouter.isBareLink(text)) return BARE_LINK
+            // Avant les rappels : « dans 45 jours » est une date, « 2 To à 400 Mo/s »
+            // une durée. Seule une phrase entière faite de nombres, d'unités et de
+            // mots de calcul compte (« Anne arrive le 24/12 » n'en est pas une).
+            if (QuantityCalculator(today = QuantityCalculator.Day.current(now.toLocalDate())).recognises(text)) return MATH
             if (ReminderRequest.parse(text, now, requireMarker = true) != null) return REMINDER
             // Avant les listes et les calculs : « écris une fonction qui trie une
             // liste » n'est pas une liste, c'est du code qu'AlphaNote n'écrit pas.
@@ -64,8 +69,8 @@ enum class CommandRule(val raw: String) {
 
         private val STRICT_TIMER = Regex("""^(?:(?:a|vers|pour|at|dans|pendant|in)\s+)?(?:\d{1,2}\s*(?:h|:)\s*\d{0,2}|\d{1,2}\s*(?:am|pm)|midi|minuit|\d+\s*(?:heures?|hours?|h|minutes?|mins?|mn|secondes?|seconds?|secs?)(?:\s*\d{1,2}\s*(?:minutes?|mins?|mn|m|secondes?|seconds?|secs?|s)?)?)\s*$""")
         private val STRICT_CONVERSION = Regex("""^[-+]?\d+(?:[.,]\d+)?\s*[a-z°"'²³$€£¥]+\s+(?:to|in|en)\s+[a-z°"'²³$€£¥]+\s*=?\s*\??$""")
-        private val ARITHMETIC_CHARS = Regex("""^[0-9\s.,()+\-*/^x×÷%=?]+$""")
-        private val ARITHMETIC_OPERATION = Regex("""\d\s*[+\-*/^x×÷]\s*[\d(]""")
+        private val ARITHMETIC_CHARS = Regex("""^[0-9\s.,()+\-*/^x×÷%=?€${'$'}£¥]+$""")
+        private val ARITHMETIC_OPERATION = Regex("""\d\s*[€${'$'}£¥]?\s*[+\-*/^x×÷]\s*[€${'$'}£¥]?\s*[\d(]""")
         private val WORD_SPLIT = Regex("""\s+""")
 
         /** La phrase entière est une heure ou une durée : « à 20h », « 25 min », « 7:30 », « midi ». */
@@ -74,7 +79,7 @@ enum class CommandRule(val raw: String) {
         /** La phrase entière est une conversion : « 12 km to mi », « 100 usd en eur = ». */
         fun isStrictConversion(folded: String): Boolean = STRICT_CONVERSION.matches(folded)
 
-        /** La phrase entière est un calcul : « 3 x 12 », « 1920x1080 », « 24/12 = ». */
+        /** La phrase entière est un calcul : « 3 x 12 », « 1920x1080 », « 24/12 = », « 3 × 12 € », « 1 250,50 € + 300 € ». */
         fun isStrictArithmetic(folded: String): Boolean =
             ARITHMETIC_CHARS.matches(folded) && ARITHMETIC_OPERATION.containsMatchIn(folded)
 
