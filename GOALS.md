@@ -50,9 +50,9 @@
 
 ### Organising the list
 - The note list can be grouped (`NoteGrouping`, `NoteOrganizer`): by date (default), by shelf (theme), by shape, by creation month, or "tri à faire" (probable junk: likely duplicates, timers, lone links, one-liners; bulk archive/delete per section).
-- A `thème : X` line in the note is its theme (`NoteThemes`), synced as text like reminders.
-- Notes without that line get a **proposed** shelf from `ThemeSorter` (local, deterministic, no AI, no network): similarity to notes already themed (TF-IDF cosine), then the word catalog of five shelves (Informatique, Image & son, Argent & papiers, Vie perso, Cuisine), then code-shaped notes → "Informatique"; otherwise "Sans thème".
-- Apple Notes import maps the folder to the theme, keeps original dates and skips "Recently Deleted".
+- A note's theme is its **shelf**, a field outside the text (`Note.shelf`, `shelfUpdatedAt`; `NoteShelves`, Lot E, decided by Paul 2026-12-21/22, docs/ETAGERES-HORS-CONTENU.md). Shelving never changes the text, `updatedAt` or `lastModifiedByDeviceId`, so it never causes a text conflict; shelves merge on their own (newest `shelfUpdatedAt` wins; on a tie a name beats none, then the smaller `NoteThemes.key`). Typing a `thème : X` line still works: it is absorbed into the shelf when the note is left; lines written by a 0.7.0 device are absorbed by the sync and by the pass that runs at every launch. Only in ordinary text notes (never code, math, list, timer or vault notes) and only when the written name is already normalised (≤ 40 characters, no spaces to collapse); otherwise the line stays as text, untouched. Vault notes never have a shelf. Shared cases: `docs/vectors/shelves-v1.json`.
+- Notes without a shelf get a **proposed** shelf from `ThemeSorter` (local, deterministic, no AI, no network): similarity to notes already themed (TF-IDF cosine), then the word catalog of five shelves (Informatique, Image & son, Argent & papiers, Vie perso, Cuisine), then code-shaped notes → "Informatique"; otherwise "Sans thème".
+- Apple Notes import maps the folder to the shelf, keeps original dates and skips "Recently Deleted". File imports read a final `thème : X` line (what the Markdown export writes) into the shelf.
 
 ## AI (JEV contract)
 
@@ -193,9 +193,9 @@ set aside as `.bak`, never overwritten; entry count,
 
 **Shelf classification on demand (decided by Paul, 2026-11-10).** "Ranger avec
 JEV" sends the title and first 700 characters of each note that has no written
-theme to `POST /v1/decision` (one enum field `rayon`, six choices described in
-sentences — `ThemeClassificationFeature`) and writes the chosen shelf as a
-`thème : …` line. This is still classification, but it is the only place where
+shelf to `POST /v1/decision` (one enum field `rayon`, six choices described in
+sentences — `ThemeClassificationFeature`) and puts the note on the chosen shelf
+(the shelf field only, never a line of text, since Lot E). This is still classification, but it is the only place where
 note **content** leaves the device for the AI, so: user-triggered only, a
 confirmation states how many notes go to which server, vault notes and notes
 already themed never go, "fourre_tout" or a missing answer leaves the note

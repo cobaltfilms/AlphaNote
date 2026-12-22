@@ -17,11 +17,15 @@ final class LANFakeNoteStore: LANNoteStore {
     /// Comme la base : écrite seulement si la version reçue l'emporte et diffère.
     func mergeReportingWrite(incoming: CloudNoteDTO, now: Date) -> LANMergeOutcome? {
         if failsToStore { return nil }
-        guard let local = notes[incoming.uuid] else {
-            notes[incoming.uuid] = incoming
-            return LANMergeOutcome(stored: incoming, written: true)
+        guard var local = notes[incoming.uuid] else {
+            let stored = NoteShelves.mergedVersion(local: nil, incoming: incoming)
+            notes[incoming.uuid] = stored
+            return LANMergeOutcome(stored: stored, written: true)
         }
-        let winner = SyncEngine.resolveConflict(local, incoming)
+        // Comme une ligne de la base : son étagère est toujours connue.
+        if local.shelf == nil { local.shelf = .never }
+        // Texte par la règle de toujours, étagère à part (comme `Note.mergeFromSync`).
+        let winner = NoteShelves.mergedVersion(local: local, incoming: incoming)
         notes[incoming.uuid] = winner
         return LANMergeOutcome(stored: winner, written: winner != local)
     }
@@ -187,7 +191,9 @@ final class LANSyncTests: XCTestCase {
             "position": 0, "isPinned": false, "archived": false, "isDeleted": false,
             "createdAt": formatter.string(from: t0),
             "updatedAt": formatter.string(from: updatedAt),
-            "lastModifiedByDeviceId": device
+            "lastModifiedByDeviceId": device,
+            // Un téléphone à jour écrit toujours les clés de l'étagère.
+            "shelf": NSNull(), "shelfUpdatedAt": NSNull()
         ]
         let data = try! JSONSerialization.data(withJSONObject: json)
         return try! LANSyncRouter.decoder.decode(CloudNoteDTO.self, from: data)

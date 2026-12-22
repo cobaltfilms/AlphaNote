@@ -105,7 +105,7 @@ struct NoteListView: View {
             .sheet(item: $themingNote) { note in
                 ThemeSheet(
                     current: store.theme(of: note),
-                    isExplicit: NoteThemes.explicit(in: note.content) != nil,
+                    isExplicit: note.shelf != nil,
                     themes: store.themeNames,
                     onPick: { theme in store.setTheme(theme, for: note); themingNote = nil },
                     onCancel: { themingNote = nil }
@@ -116,7 +116,7 @@ struct NoteListView: View {
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
             } message: { prompt in
-                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
+                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon devient l'étagère de la note, son texte ne change pas. Les notes sécurisées et celles qui sont déjà sur une étagère ne partent pas.")
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -389,6 +389,9 @@ struct NoteListView: View {
 
     fileprivate func windowWillHide() {
         store.flushPendingSaves()
+        // Fenêtre cachée ou app quittée : on quitte la note, une ligne
+        // « thème : X » tapée devient l'étagère.
+        store.leaveOpenNote()
         // Une lecture ne continue pas, fenêtre cachée, sans rien pour l'arrêter.
         voicePlayer.stop()
         if autoCleanup { store.deleteEmptyNotes() }
@@ -1125,6 +1128,8 @@ struct NoteListView: View {
         // Note sécurisée : seul son titre est cherchable.
         let textMatches = store.notes.filter {
             ($0.isVault ? $0.effectiveTitle : $0.content).lowercased().contains(lower) || $0.title.lowercased().contains(lower)
+                // L'étagère n'est plus dans le texte : « cuisine » trouve les notes rangées là.
+                || ($0.shelf?.lowercased().contains(lower) ?? false)
         }
         return textMatches
     }

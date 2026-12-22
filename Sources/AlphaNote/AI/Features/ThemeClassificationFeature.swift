@@ -5,13 +5,13 @@ import Foundation
 ///
 /// Uniquement à la demande (« Ranger avec JEV ») : c'est le seul endroit où le
 /// **contenu** de notes part vers le serveur (titre et début du texte). Une note
-/// sécurisée ne part jamais, une note qui a déjà un thème écrit non plus. Une
+/// sécurisée ne part jamais, une note déjà sur une étagère non plus. Une
 /// réponse manquante ou « fourre_tout » laisse la note sans thème : pas de
 /// classement forcé.
 struct ThemeClassificationFeature {
     struct Shelf: Sendable {
         let choice: String
-        /// Nom écrit dans la note (`thème : …`). Nil : la note n'est pas rangée.
+        /// Étagère donnée à la note (`Note.shelf`). Nil : la note n'est pas rangée.
         let theme: String?
         let description: String
     }
@@ -49,11 +49,11 @@ struct ThemeClassificationFeature {
     static let excerptLength = 700
     static let batchSize = 8
 
-    /// Notes à proposer au serveur : ni sécurisées, ni déjà rangées à la main,
+    /// Notes à proposer au serveur : ni sécurisées, ni déjà sur une étagère,
     /// ni vides.
     static func candidates(_ notes: [Note]) -> [Note] {
         notes.filter { note in
-            !note.isVault && !note.isDeleted && NoteThemes.explicit(in: note.content) == nil
+            !note.isVault && !note.isDeleted && note.shelf == nil
                 && !NoteOrganizer.meaningfulLines(note).isEmpty
         }
     }

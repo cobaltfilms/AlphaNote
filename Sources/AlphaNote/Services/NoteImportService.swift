@@ -220,12 +220,22 @@ final class NoteImportService {
 
             var note = Note(position: nextPosition)
             note.title = storedTitle
-            // Le texte garde sa ligne « thème : … » ; le dossier d'origine ne
-            // donne un thème qu'à une note qui n'en a pas (comme `complete`).
-            note.content = entry.theme != nil && NoteThemes.explicit(in: cleanedContent) == nil
-                ? NoteThemes.settingTheme(entry.theme, in: cleanedContent)
-                : cleanedContent
+            note.content = cleanedContent
             note.detectKeyword()
+            // Une dernière ligne « thème : … » (export Markdown) devient
+            // l'étagère ; le dossier d'origine n'en donne une qu'à une note qui
+            // n'en a pas (comme `complete`). Une note sécurisée n'en a jamais.
+            if !note.isVault {
+                let absorbed = NoteShelves.finalLine(cleanedContent)
+                if let absorbed {
+                    note.content = absorbed.content
+                    note.detectKeyword()
+                }
+                if let shelf = absorbed?.shelf ?? entry.theme {
+                    note.shelf = NoteShelves.normalizedName(shelf)
+                    note.shelfUpdatedAt = CloudNoteDTO.wholeMilliseconds(Date())
+                }
+            }
             // Note sécurisée : écrite chiffrée, jamais en clair (la synchro
             // l'enverrait). Coffre fermé : laissée de côté, le compte rendu le
             // dit, un nouvel import la reprendra.
@@ -267,17 +277,18 @@ final class NoteImportService {
         return report
     }
 
-    /// Complète une note importée par une version précédente : thème tiré du
-    /// dossier si elle n'en a pas, date de création d'origine. Faux : rien à faire.
+    /// Complète une note importée par une version précédente : étagère tirée
+    /// du dossier si elle n'en a pas, date de création d'origine. Faux : rien à faire.
     private func complete(_ note: Note, with entry: ImportEntry) -> Bool {
-        var completed = note
-        if let theme = entry.theme, NoteThemes.explicit(in: note.content) == nil {
-            completed.content = NoteThemes.settingTheme(theme, in: note.content)
+        var shelved = false
+        if let theme = entry.theme, note.shelf == nil, !note.isVault {
+            shelved = Note.setShelf(theme, forUUID: note.uuid)
         }
+        var completed = note
         if let createdAt = entry.createdAt, abs(note.createdAt.timeIntervalSince(createdAt)) > 86_400 {
             completed.createdAt = createdAt
         }
-        guard completed != note else { return false }
+        guard completed != note else { return shelved }
         Note.update(completed)
         return true
     }

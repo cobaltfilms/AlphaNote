@@ -19,7 +19,7 @@ actor EmbeddingStore {
     static let shared = EmbeddingStore()
 
     /// Réindexe la note si son embedding manque, vient d'un ancien modèle, ou
-    /// est antérieur à sa dernière modification.
+    /// est antérieur à sa dernière modification (texte ou étagère).
     func upsertEmbedding(for note: Note, force: Bool = false) {
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
@@ -27,11 +27,11 @@ actor EmbeddingStore {
                 let existing = try EmbeddingRecord.filter(Column("noteUUID") == note.uuid).fetchOne(db)
                 if !force, let existing,
                    existing.modelID == HashEmbedding.modelID,
-                   existing.updatedAt >= note.updatedAt {
+                   existing.updatedAt >= max(note.updatedAt, note.shelfUpdatedAt ?? note.updatedAt) {
                     return
                 }
 
-                let vectorJSON = Self.encode(HashEmbedding.embed(text: note.effectiveTitle + "\n" + note.content))
+                let vectorJSON = Self.encode(HashEmbedding.embed(text: note.searchableText))
                 if var existing {
                     existing.modelID = HashEmbedding.modelID
                     existing.vectorJSON = vectorJSON

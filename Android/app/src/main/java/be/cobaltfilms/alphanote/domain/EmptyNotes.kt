@@ -10,10 +10,11 @@ import be.cobaltfilms.alphanote.model.isAppleWhitespaceOrNewline
  * sauf la note d'une note vocale en cours (voir NoteViewModel). Même règle
  * que `Note.isDisposable` (macOS/iOS), avec les mêmes espaces
  * (CharacterSet.whitespacesAndNewlines, docs/vectors/empty-notes.json) : les
- * mêmes notes sont nettoyées sur chaque appareil.
+ * mêmes notes sont nettoyées sur chaque appareil. Une note rangée n'est jamais
+ * vide (« thème : Courses » seul, absorbé, laisse un texte vide et une étagère).
  */
 object EmptyNotes {
     fun isDisposable(note: Note): Boolean =
         note.content.all(::isAppleWhitespaceOrNewline) && note.title.all(::isAppleWhitespaceOrNewline) &&
-            !note.isPinned && !note.archived
+            !note.isPinned && !note.archived && note.shelfName == null
 }

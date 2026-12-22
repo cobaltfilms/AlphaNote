@@ -148,7 +148,7 @@ struct NoteListView: View {
             .sheet(item: $theming) { note in
                 ThemeSheet(
                     current: store.theme(of: note),
-                    isExplicit: NoteThemes.explicit(in: note.content) != nil,
+                    isExplicit: note.shelf != nil,
                     themes: store.themeNames,
                     onPick: { theme in store.setTheme(theme, for: note); theming = nil },
                     onCancel: { theming = nil }
@@ -160,7 +160,7 @@ struct NoteListView: View {
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
             } message: { prompt in
-                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.")
+                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon devient l'étagère de la note, son texte ne change pas. Les notes sécurisées et celles qui sont déjà sur une étagère ne partent pas.")
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -309,6 +309,7 @@ struct NoteListView: View {
         let exact = all.filter {
             ($0.isVault ? $0.effectiveTitle : $0.content).localizedCaseInsensitiveContains(query)
                 || $0.title.localizedCaseInsensitiveContains(query)
+                || ($0.shelf?.localizedCaseInsensitiveContains(query) ?? false)
         }
         let exactIDs = Set(exact.map(\.uuid))
         let liveByUUID = Dictionary(all.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })

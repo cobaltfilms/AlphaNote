@@ -1,5 +1,5 @@
 {
-  "comment": "Écrire ou retirer le thème (NoteThemes.settingTheme, NoteAttachments.addingVoiceNote). Lu par ThemesAndVoiceTests.swift (Mac, iOS) et NoteThemesTest.kt (Android). La lecture ne change pas : le thème est la dernière ligne « thème : … » (explicit). L'écriture ne retire que ce thème-là : sa ligne et celles qui répètent le même thème ; une autre ligne qui ressemble à un thème (« theme: dark » d'un fichier de réglages, une phrase « Thème : … ») reste, c'est du texte. 'theme' null : retirer.",
+  "comment": "Écrire ou retirer le thème (NoteThemes.settingTheme, NoteAttachments.addingVoiceNote). Depuis le Lot E, le thème choisi est l'étagère, hors du texte (docs/vectors/shelves-v1.json) : l'app n'écrit plus de ligne de thème que dans l'export Markdown (appendingThemeLine) ; une note vocale laisse toute ligne de thème à sa place. Lu par ThemesAndVoiceTests.swift (Mac, iOS) et NoteThemesTest.kt (Android). La lecture ne change pas : le thème est la dernière ligne « thème : … » (explicit). L'écriture ne retire que ce thème-là : sa ligne et celles qui répètent le même thème ; une autre ligne qui ressemble à un thème (« theme: dark » d'un fichier de réglages, une phrase « Thème : … ») reste, c'est du texte. 'theme' null : retirer.",
   "set": [
     {
       "name": "remplacer",
@@ -46,11 +46,11 @@
   ],
   "voice": [
     {
-      "name": "note vocale : la ligne de réglages reste, le thème reste en dernier",
+      "name": "note vocale : les lignes de thème restent à leur place (l'étagère est hors du texte)",
       "content": "code\ntheme: dark\nthème : Travail",
       "audio": "a.m4a",
       "transcript": "Appeler le client",
-      "expected": "code\ntheme: dark\n\nAppeler le client\nthème : Travail\n![audio](att:a.m4a)"
+      "expected": "code\ntheme: dark\nthème : Travail\n\nAppeler le client\n![audio](att:a.m4a)"
     }
   ]
 }

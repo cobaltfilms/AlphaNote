@@ -50,11 +50,10 @@ enum ImageText {
     static func inserting(_ block: String, forImage name: String, into content: String) -> String? {
         let refs = NoteAttachments.attachmentNames(in: content)
         guard refs.contains(name) else { return nil }
-        let theme = NoteThemes.explicit(in: content)
-        var body = NoteAttachments.visibleText(NoteThemes.removingTheme(from: content))
+        // Une ligne « thème : … » reste à sa place : l'étagère n'est plus dans le texte.
+        var body = NoteAttachments.visibleText(content)
         while body.hasSuffix("\n") || body.hasSuffix(" ") { body.removeLast() }
         body += body.isEmpty ? block : "\n\n" + block
-        body = NoteThemes.appendingThemeLine(theme, to: body)
         return body + "\n" + refs.map(NoteAttachments.markdown).joined(separator: "\n")
     }
 

@@ -176,12 +176,14 @@ class NoteOrganizerTest {
     @Test fun candidatesSkipVaultThemedAndEmptyNotes() {
         val notes = listOf(
             note("Une note à ranger", uuid = "a"),
-            note("Déjà rangée\nthème : Cuisine", uuid = "b"),
+            // Rangée : son étagère (Lot E) ; une ligne « thème : » pas encore absorbée ne compte plus.
+            note("Déjà rangée", uuid = "b").copy(shelf = "Cuisine", shelfUpdatedAt = 1L),
+            note("Ligne tapée\nthème : Cuisine", uuid = "f"),
             note("vault\nsecret", uuid = "c"),
             note("  \n", uuid = "d"),
             note("Supprimée", uuid = "e").copy(isDeleted = true),
         )
-        assertEquals(listOf("a"), ThemeClassificationFeature.candidates(notes).map { it.uuid })
+        assertEquals(listOf("a", "f"), ThemeClassificationFeature.candidates(notes).map { it.uuid })
     }
 
     @Test fun fragmentIsTitleAndStartOfText() {

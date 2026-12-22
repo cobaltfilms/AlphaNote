@@ -41,7 +41,9 @@ enum ToastAction: Equatable, Hashable {
 final class NoteStore: ObservableObject {
     @Published var notes: [Note] = []
     @Published var archivedNotes: [Note] = []
-    @Published var currentIndex: Int = 0
+    @Published var currentIndex: Int = 0 {
+        didSet { trackOpenNote() }
+    }
 
     // État IA — géré par AIStore, publié ici pour SwiftUI.
     @Published var isAIProcessing = false
@@ -239,7 +241,7 @@ final class NoteStore: ObservableObject {
     func addNote(content: String = "") -> Note? {
         // Une note sécurisée naît vide puis passe par updateNote (chiffrement).
         let protect = Note(content: content).isVault && !VaultEnvelope.isSealed(content)
-        var created = Note.create(Note(content: protect ? "" : content, position: nextPosition()))
+        var created = Note.create(Note.shelvingTypedLine(Note(content: protect ? "" : content, position: nextPosition())))
         if protect, created.id != nil {
             created.content = content
             updateNote(created)
@@ -256,7 +258,7 @@ final class NoteStore: ObservableObject {
     func createNote(keyword: String, content: String) -> Bool {
         let protect = Note(content: content).isVault && !VaultEnvelope.isSealed(content)
         var note = Note(content: protect ? "" : content, keyword: keyword, position: nextPosition())
-        note = Note.create(note)
+        note = Note.create(Note.shelvingTypedLine(note))
         guard let createdID = note.id else { return false }
         if protect {
             note.content = content
@@ -270,7 +272,7 @@ final class NoteStore: ObservableObject {
     /// Note créée sans quitter la note ouverte (Boîte de réception de la barre ⌘K).
     @discardableResult
     func createNoteKeepingSelection(content: String) -> Note? {
-        let created = Note.create(Note(content: content, position: nextPosition()))
+        let created = Note.create(Note.shelvingTypedLine(Note(content: content, position: nextPosition())))
         guard created.id != nil else { return nil }
         SyncEngine.shared.notifyLocalChange()
         reloadNotes(selecting: currentNote?.id)
@@ -540,8 +542,39 @@ final class NoteStore: ObservableObject {
 
     // MARK: - Thèmes
 
-    /// Thème d'une note : écrit dans son texte, sinon proposé, sinon nil.
+    /// Thème d'une note : son étagère, sinon le thème proposé, sinon nil.
     func theme(of note: Note) -> String? { themeByUUID[note.uuid] }
+
+    /// La note ouverte et son texte à l'ouverture : une ligne « thème : X »
+    /// tapée depuis devient l'étagère quand on la quitte (`leaveOpenNote`).
+    private var openedNote: (id: Int64, baseline: String)?
+
+    /// Suit la note ouverte : en changer, c'est quitter la précédente.
+    private func trackOpenNote() {
+        let current = currentNote
+        guard current?.id != openedNote?.id else { return }
+        if let previous = openedNote { absorbTypedShelfLine(id: previous.id, baseline: previous.baseline) }
+        openedNote = current.flatMap { note in note.id.map { ($0, note.content) } }
+    }
+
+    /// On quitte la note ouverte sans en ouvrir une autre (fenêtre cachée,
+    /// app quittée, retour à la liste sur iPhone) : sa ligne « thème : X »
+    /// tapée devient l'étagère, et la note reste ouverte avec ce texte comme départ.
+    func leaveOpenNote() {
+        guard let opened = openedNote else { return }
+        absorbTypedShelfLine(id: opened.id, baseline: opened.baseline)
+        openedNote = currentNote.flatMap { note in note.id.map { ($0, note.content) } }
+    }
+
+    private func absorbTypedShelfLine(id: Int64, baseline: String) {
+        if pendingNotes[id] != nil {
+            pendingSaveTasks[id]?.cancel()
+            persistPending(id: id)
+        }
+        guard let absorbed = Note.absorbTypedShelfLine(id: id, baseline: baseline) else { return }
+        replaceInMemory(absorbed)
+        SyncEngine.shared.notifyLocalChange()
+    }
 
     /// Thèmes présents, par ordre alphabétique.
     var themeNames: [String] {
@@ -552,15 +585,21 @@ final class NoteStore: ObservableObject {
         return seen.keys.sorted().compactMap { seen[$0] }
     }
 
-    /// Écrit le thème dans la note (`nil` : retire la ligne, le thème redevient proposé).
+    /// Range la note sur une étagère (`nil` : la retire, le thème redevient
+    /// proposé). Seule l'étagère change : ni le texte, ni sa date, ni l'appareil.
     func setTheme(_ theme: String?, for note: Note) {
         flushPendingSaves()
-        guard !note.isVault, let id = note.id,
-              var fresh = (notes + archivedNotes).first(where: { $0.id == id }) else { return }
-        let content = NoteThemes.settingTheme(theme, in: fresh.content)
-        guard content != fresh.content else { return }
-        fresh.content = content
-        updateNote(fresh)
+        guard !note.isVault, let id = note.id else { return }
+        // Une ligne « thème : … » tapée et pas encore absorbée passe d'abord :
+        // sinon, en quittant la note, elle remplacerait le choix fait ici.
+        if openedNote?.id == id, let baseline = openedNote?.baseline {
+            absorbTypedShelfLine(id: id, baseline: baseline)
+            openedNote = currentNote.flatMap { note in note.id.map { ($0, note.content) } }
+        }
+        guard let fresh = (notes + archivedNotes).first(where: { $0.id == id }),
+              Note.setShelf(theme, forUUID: fresh.uuid) else { return }
+        if let stored = Note.fetchByID(id) { replaceInMemory(stored) }
+        SyncEngine.shared.notifyLocalChange()
     }
 
     /// Recalcul différé : une frappe ne relance pas le classement à chaque lettre.
@@ -571,7 +610,7 @@ final class NoteStore: ObservableObject {
             guard !Task.isCancelled, let self else { return }
             // Une note sécurisée n'est jamais classée : son texte est chiffré.
             let items = (self.notes + self.archivedNotes).filter { !$0.isVault }.map {
-                ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword)
+                ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword, shelf: $0.shelf)
             }
             let themes = await Task.detached(priority: .utility) { ThemeSorter.assign(items) }.value
             guard !Task.isCancelled else { return }
@@ -604,8 +643,9 @@ final class NoteStore: ObservableObject {
     /// Un rangement par JEV peut partir : IA activée et adresse indiquée.
     var canClassifyWithJEV: Bool { isAIEnabled && jevServerName != nil }
 
-    /// Envoie au serveur JEV les notes sans thème écrit (jamais les notes
-    /// sécurisées) et écrit le rayon décidé dans chacune (`thème : …`).
+    /// Envoie au serveur JEV les notes sans étagère (jamais les notes
+    /// sécurisées) et range chacune sur le rayon décidé (`Note.setShelf` :
+    /// l'étagère seule, jamais une ligne du texte).
     /// Déclenché par l'utilisateur seulement.
     func classifyWithJEV(transport: JEVTransport = URLSessionJEVTransport()) async {
         guard classification == nil else { return }
@@ -629,10 +669,8 @@ final class NoteStore: ObservableObject {
         var written = 0
         for (uuid, theme) in outcome.themes {
             // Relue : la note a pu être rangée à la main ou supprimée entre-temps.
-            guard var fresh = Note.fetchByUUID(uuid), !fresh.isDeleted, !fresh.isVault,
-                  NoteThemes.explicit(in: fresh.content) == nil else { continue }
-            fresh.content = NoteThemes.settingTheme(theme, in: fresh.content)
-            Note.update(fresh)
+            guard let fresh = Note.fetchByUUID(uuid), !fresh.isDeleted, !fresh.isVault, fresh.shelf == nil,
+                  Note.setShelf(theme, forUUID: uuid) else { continue }
             written += 1
         }
         if written > 0 {
@@ -1103,6 +1141,8 @@ final class NoteStore: ObservableObject {
         duplicated.aiSummary = ""
         duplicated.aiLastProcessedAt = nil
         duplicated.position = nextPosition()
+        // La copie reste sur la même étagère, rangée maintenant.
+        duplicated.shelfUpdatedAt = duplicated.shelf == nil ? nil : CloudNoteDTO.wholeMilliseconds(Date())
 
         let created = Note.create(duplicated)
         guard let createdID = created.id else {

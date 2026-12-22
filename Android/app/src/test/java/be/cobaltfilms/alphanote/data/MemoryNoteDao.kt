@@ -48,6 +48,36 @@ class MemoryNoteDao : NoteDao {
 
     override suspend fun update(note: Note) { if (rows.value.containsKey(note.id)) write(note) }
 
+    /** Comme Room (@Update(entity = Note::class) partiel) : l'étagère de la ligne reste. */
+    override suspend fun updateExceptShelf(note: NoteWithoutShelf) = change(note.id) {
+        Note(
+            id = note.id, uuid = note.uuid, content = note.content, keyword = note.keyword, title = note.title, position = note.position,
+            isPinned = note.isPinned, archived = note.archived, isDeleted = note.isDeleted, deletedAt = note.deletedAt,
+            lastSyncedAt = note.lastSyncedAt, lastModifiedByDeviceId = note.lastModifiedByDeviceId,
+            createdAt = note.createdAt, updatedAt = note.updatedAt, shelf = it.shelf, shelfUpdatedAt = it.shelfUpdatedAt
+        )
+    }
+
+    override suspend fun setShelf(id: Long, shelf: String, at: Long): Int {
+        if (!rows.value.containsKey(id)) return 0
+        change(id) { it.copy(shelf = shelf, shelfUpdatedAt = at) }
+        return 1
+    }
+
+    override suspend fun clearShelf(id: Long, now: Long): Int {
+        val row = rows.value[id] ?: return 0
+        if (row.shelf.isEmpty()) return 0
+        write(row.copy(shelf = "", shelfUpdatedAt = maxOf(now, (row.shelfUpdatedAt ?: now - 1) + 1)))
+        return 1
+    }
+
+    override suspend fun applyShelfMigration(id: Long, content: String, keyword: String, updatedAt: Long, shelf: String, shelfUpdatedAt: Long): Int {
+        val row = rows.value[id] ?: return 0
+        if (row.shelfUpdatedAt != null) return 0
+        write(row.copy(content = content, keyword = keyword, updatedAt = updatedAt, shelf = shelf, shelfUpdatedAt = shelfUpdatedAt))
+        return 1
+    }
+
     override suspend fun softDelete(id: Long, deviceId: String, now: Long) =
         change(id) { it.copy(isDeleted = true, deletedAt = now, updatedAt = now, lastModifiedByDeviceId = deviceId) }
 
@@ -70,6 +100,7 @@ class MemoryNoteDao : NoteDao {
     override suspend fun softDeleteIfStillEmpty(id: Long, content: String, title: String, deviceId: String, now: Long): Int {
         val row = rows.value[id] ?: return 0
         if (row.content != content || row.title != title || row.isDeleted || row.archived || row.isPinned ||
+            (row.shelf.isNotEmpty() && row.shelfUpdatedAt != null) ||
             row.lastModifiedByDeviceId !in setOf("", deviceId)) return 0
         write(row.copy(isDeleted = true, deletedAt = now, updatedAt = row.updatedAt + 1))
         return 1

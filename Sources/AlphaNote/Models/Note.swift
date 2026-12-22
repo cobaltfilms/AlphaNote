@@ -18,6 +18,12 @@ struct Note: Codable, Identifiable, Equatable {
     var aiLastProcessedAt: Date?
     var createdAt: Date
     var updatedAt: Date
+    /// Étagère (thème) de la note, hors de son texte (`NoteShelves`). Nil :
+    /// pas d'étagère. Jamais de nom pour une note du coffre.
+    var shelf: String?
+    /// Date du dernier rangement, nil : jamais rangée. Ranger ne touche ni
+    /// `updatedAt` ni `lastModifiedByDeviceId`.
+    var shelfUpdatedAt: Date?
 
     static let knownKeywords: Set<String> = ["math", "list", "code", "timer", VaultEnvelope.keyword]
 
@@ -27,12 +33,13 @@ struct Note: Codable, Identifiable, Equatable {
     /// Note vide, qu'on peut jeter sans rien perdre : ni texte (une pièce
     /// jointe compte comme du texte), ni titre, ni épingle, pas archivée. Le
     /// nettoyage des notes vides et la navigation ne suppriment qu'elles, et
-    /// seules elles se suppriment sans confirmation. Même règle qu'Android
-    /// (domain/EmptyNotes.kt).
+    /// seules elles se suppriment sans confirmation. Une note rangée n'est
+    /// jamais vide (« thème : Courses » seul, absorbé, laisse un texte vide et
+    /// une étagère). Même règle qu'Android (domain/EmptyNotes.kt).
     var isDisposable: Bool {
         content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !isPinned && !archived
+            && !isPinned && !archived && shelf == nil
     }
 
     init(
@@ -51,7 +58,9 @@ struct Note: Codable, Identifiable, Equatable {
         aiSummary: String = "",
         aiLastProcessedAt: Date? = nil,
         createdAt: Date = Date(),
-        updatedAt: Date = Date()
+        updatedAt: Date = Date(),
+        shelf: String? = nil,
+        shelfUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.uuid = uuid
@@ -69,27 +78,32 @@ struct Note: Codable, Identifiable, Equatable {
         self.aiLastProcessedAt = aiLastProcessedAt
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.shelf = NoteShelves.normalizedName(shelf)
+        self.shelfUpdatedAt = shelfUpdatedAt
         detectKeyword()
     }
 
     mutating func detectKeyword() {
+        keyword = Note.detectedKeyword(in: content)
+    }
+
+    /// Mot-clé (mode) que donne la première ligne de `content`, "" : texte ordinaire.
+    static func detectedKeyword(in content: String) -> String {
         let rawFirstLine = content.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
         let firstLine = rawFirstLine.lowercased()
 
         if Note.knownKeywords.contains(firstLine) {
-            keyword = firstLine
-            return
+            return firstLine
         }
 
         if let colonIndex = rawFirstLine.firstIndex(of: ":") {
             let possibleKeyword = String(rawFirstLine[..<colonIndex]).trimmingCharacters(in: .whitespaces).lowercased()
             if Note.knownKeywords.contains(possibleKeyword) {
-                keyword = possibleKeyword
-                return
+                return possibleKeyword
             }
         }
 
-        keyword = ""
+        return ""
     }
 
     var effectiveTitle: String {
@@ -146,6 +160,8 @@ extension Note: TableRecord, FetchableRecord, MutablePersistableRecord {
         aiLastProcessedAt = row["aiLastProcessedAt"]
         createdAt = row["createdAt"]
         updatedAt = row["updatedAt"]
+        shelf = row["shelf"]
+        shelfUpdatedAt = row["shelfUpdatedAt"]
     }
 
     func encode(to container: inout PersistenceContainer) {
@@ -165,7 +181,17 @@ extension Note: TableRecord, FetchableRecord, MutablePersistableRecord {
         container["aiLastProcessedAt"] = aiLastProcessedAt
         container["createdAt"] = createdAt
         container["updatedAt"] = updatedAt
+        container["shelf"] = isVault ? nil : shelf
+        container["shelfUpdatedAt"] = shelfUpdatedAt
     }
+
+    /// Colonnes qu'une mise à jour ordinaire écrit : toutes sauf l'étagère,
+    /// qui ne s'écrit que par `Note.setShelf` (ou par la fusion d'une synchro).
+    /// Une copie en mémoire restée en retard ne ramène jamais une étagère en arrière.
+    static let columnsExceptShelf: [String] = [
+        "id", "uuid", "content", "keyword", "title", "position", "isPinned", "archived", "isDeleted", "deletedAt",
+        "lastSyncedAt", "lastModifiedByDeviceId", "aiSummary", "aiLastProcessedAt", "createdAt", "updatedAt",
+    ]
 }
 
 // MARK: - CRUD
@@ -245,6 +271,7 @@ extension Note {
             newNote.updatedAt = Date()
         }
         newNote.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
+        if newNote.isVault { newNote.shelf = nil }
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             try dbQueue.write { db in
@@ -265,10 +292,88 @@ extension Note {
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             try dbQueue.write { db in
-                try updated.update(db)
+                try updated.update(db, columns: columnsExceptShelf)
+                if updated.isVault, let id = updated.id { try clearShelfOfVaultNote(db, id: id, now: updated.updatedAt) }
             }
         } catch {
             print("[Note] update error: \(error)")
+        }
+    }
+
+    /// Une note qui passe au coffre perd son étagère, datée de maintenant (et
+    /// après le rangement d'avant, `NoteShelves.stamp`) pour que le retrait se
+    /// propage. Rien quand elle n'en avait pas.
+    private static func clearShelfOfVaultNote(_ db: Database, id: Int64, now: Date) throws {
+        guard let row = try Row.fetchOne(db, sql: "SELECT shelfUpdatedAt FROM note WHERE id = ? AND shelf IS NOT NULL",
+                                         arguments: [id]) else { return }
+        let previous = Date.fromDatabaseValue(row[0] as DatabaseValue)
+        try db.execute(
+            sql: "UPDATE note SET shelf = NULL, shelfUpdatedAt = ? WHERE id = ?",
+            arguments: [NoteShelves.stamp(now: now, after: previous), id]
+        )
+    }
+
+    /// Range la note (`nil` : la retire de son étagère). Seuls `shelf` et
+    /// `shelfUpdatedAt` changent : ni le texte, ni `updatedAt`, ni
+    /// `lastModifiedByDeviceId` — pas de conflit de texte. La date est `now`,
+    /// et toujours après le rangement d'avant (`NoteShelves.stamp`). Une note
+    /// du coffre n'est jamais rangée. Faux : rien n'a changé (même étagère,
+    /// coffre, note absente).
+    @discardableResult
+    static func setShelf(_ name: String?, forUUID uuid: String, at now: Date = Date()) -> Bool {
+        let shelf = NoteShelves.normalizedName(name)
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            return try dbQueue.write { db -> Bool in
+                guard let row = try Note.filter(Column("uuid") == uuid).fetchOne(db), !row.isVault,
+                      row.shelf != shelf else { return false }
+                try db.execute(
+                    sql: "UPDATE note SET shelf = ?, shelfUpdatedAt = ? WHERE uuid = ?",
+                    arguments: [shelf, NoteShelves.stamp(now: now, after: row.shelfUpdatedAt), uuid]
+                )
+                return true
+            }
+        } catch {
+            print("[Note] setShelf error: \(error)")
+            return false
+        }
+    }
+
+    /// Note créée ici avec une ligne « thème : X » (barre ⌘K, partage, note
+    /// nouvelle avec du texte) : rangée tout de suite, la ligne devient
+    /// l'étagère. L'import a sa propre règle (`NoteShelves.finalLine`).
+    static func shelvingTypedLine(_ note: Note, now: Date = Date()) -> Note {
+        guard !note.isVault, note.shelf == nil, let absorbed = NoteShelves.absorb(note.content, previous: nil) else { return note }
+        var shelved = note
+        shelved.content = absorbed.content
+        shelved.detectKeyword()
+        shelved.shelf = absorbed.shelf
+        shelved.shelfUpdatedAt = CloudNoteDTO.wholeMilliseconds(now)
+        return shelved
+    }
+
+    /// Ligne « thème : X » tapée dans la note depuis son ouverture (`baseline`) :
+    /// elle quitte le texte et devient l'étagère, quand on quitte la note. Le
+    /// texte change comme une frappe (date, appareil). Nil : rien à absorber.
+    @discardableResult
+    static func absorbTypedShelfLine(id: Int64, baseline: String?, now: Date = Date()) -> Note? {
+        let dbQueue = DatabaseManager.shared.getDBQueue()
+        do {
+            return try dbQueue.write { db -> Note? in
+                guard var row = try Note.fetchOne(db, key: id), !row.isDeleted, !row.isVault,
+                      let absorbed = NoteShelves.absorb(row.content, previous: baseline) else { return nil }
+                row.content = absorbed.content
+                row.detectKeyword()
+                row.updatedAt = now
+                row.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
+                row.shelfUpdatedAt = NoteShelves.stamp(now: now, after: row.shelfUpdatedAt)
+                row.shelf = absorbed.shelf
+                try row.update(db)
+                return row
+            }
+        } catch {
+            print("[Note] absorbTypedShelfLine error: \(error)")
+            return nil
         }
     }
 
@@ -319,6 +424,7 @@ extension Note {
                     """,
                     arguments: [typed.content, typed.keyword, Date(), DeviceIdentity.currentDeviceID, id]
                 )
+                if typed.isVault { try clearShelfOfVaultNote(db, id: id, now: Date()) }
             }
         } catch {
             print("[Note] updateText error: \(error)")
@@ -352,35 +458,6 @@ extension Note {
         }
     }
 
-    /// Enregistre une note reçue d'une synchro (Wi-Fi ou Nextcloud). Une note
-    /// dont l'UUID n'est pas valide est refusée : cet UUID deviendrait un nom
-    /// de dossier (`NoteIdentifier`). Écrase la ligne sans comparer : les
-    /// synchros passent par `mergeFromSync`.
-    @discardableResult
-    static func saveFromSync(_ note: Note) -> Bool {
-        guard NoteIdentifier.isValidUUID(note.uuid) else {
-            NSLog("AlphaNote — synchro : note refusée, identifiant invalide.")
-            return false
-        }
-        let dbQueue = DatabaseManager.shared.getDBQueue()
-        do {
-            try dbQueue.write { db in
-                if var existing = try Note.filter(Column("uuid") == note.uuid).fetchOne(db) {
-                    existing.takeSyncedFields(of: note)
-                    try existing.update(db)
-                } else {
-                    var inserted = note
-                    inserted.id = nil
-                    try inserted.insert(db)
-                }
-            }
-            return true
-        } catch {
-            print("[Note] saveFromSync error: \(error)")
-            return false
-        }
-    }
-
     /// Ce qu'a donné une note reçue d'une synchro.
     struct SyncMergeResult: Equatable {
         /// La note telle qu'elle est en base après coup : la version reçue si
@@ -407,12 +484,13 @@ extension Note {
         do {
             return try dbQueue.write { db -> SyncMergeResult in
                 guard var existing = try Note.filter(Column("uuid") == incoming.uuid).fetchOne(db) else {
-                    var inserted = incoming.toNote(existingID: nil, lastSyncedAt: lastSyncedAt)
+                    var inserted = NoteShelves.mergedVersion(local: nil, incoming: incoming)
+                        .toNote(existingID: nil, lastSyncedAt: lastSyncedAt)
                     try inserted.insert(db)
                     return SyncMergeResult(stored: CloudNoteDTO(note: inserted), written: true, deletedHere: false)
                 }
                 let current = CloudNoteDTO(note: existing)
-                let winner = SyncEngine.resolveConflict(current, incoming)
+                let winner = NoteShelves.mergedVersion(local: current, incoming: incoming)
                 guard winner != current else {
                     return SyncMergeResult(stored: current, written: false, deletedHere: false)
                 }
@@ -478,6 +556,8 @@ extension Note {
         }
         createdAt = note.createdAt
         updatedAt = note.updatedAt
+        shelf = note.shelf
+        shelfUpdatedAt = note.shelfUpdatedAt
     }
 
     static func markLastSynced(forUUID uuid: String, at date: Date) {

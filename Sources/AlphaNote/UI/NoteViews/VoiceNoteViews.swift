@@ -148,7 +148,7 @@ struct ThemeSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Thème de la note").font(.headline)
             if let current {
-                Text(isExplicit ? "Thème actuel : \(current)" : "Thème proposé : \(current) (non écrit dans la note)")
+                Text(isExplicit ? "Étagère : \(current)" : "Thème proposé : \(current) (la note n'est pas encore rangée)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

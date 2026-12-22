@@ -219,6 +219,8 @@ targets:
           - WritingFeatureTests.swift
           - ImageTextTests.swift
           - CommandJournalTests.swift
+          - ShelfVectorTests.swift
+          - ShelfDatabaseTests.swift
     dependencies:
       - target: AlphaNote
     settings:

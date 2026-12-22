@@ -32,11 +32,11 @@
       "expected": "— vault\n![audio](att:v.m4a)"
     },
     {
-      "name": "le thème de la note reste le sien",
+      "name": "une ligne de thème de la note reste à sa place, la dictée n'en est pas une",
       "content": "Réunion\nthème : Perso",
       "audio": "v.m4a",
       "transcript": "thème : Travail",
-      "expected": "Réunion\n\n— thème : Travail\nthème : Perso\n![audio](att:v.m4a)"
+      "expected": "Réunion\nthème : Perso\n\n— thème : Travail\n![audio](att:v.m4a)"
     }
   ]
 }

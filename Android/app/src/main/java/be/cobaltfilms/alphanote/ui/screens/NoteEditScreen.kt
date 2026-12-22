@@ -471,8 +471,9 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 
     if (showTheme && note != null) {
         ThemeDialog(
-            current = themes[note.uuid] ?: NoteThemes.explicit(note.content),
-            isExplicit = NoteThemes.explicit(note.content) != null,
+            // Le thème choisi est l'étagère de la note, plus une ligne de son texte.
+            current = note.shelfName ?: themes[note.uuid],
+            isExplicit = note.shelfName != null,
             themes = remember(themes) { NoteThemes.distinctNames(themes.values) },
             onPick = { viewModel.setTheme(note, it); showTheme = false },
             onDismiss = { showTheme = false }

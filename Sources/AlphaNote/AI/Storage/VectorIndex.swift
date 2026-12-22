@@ -16,7 +16,7 @@ actor VectorIndex {
 
         let scored: [SemanticSearchHit] = notes.compactMap { note in
             guard let vector = byUUID[note.uuid], !vector.isEmpty,
-                  Self.sharesWord(query: query, text: note.effectiveTitle + "\n" + note.content) else { return nil }
+                  Self.sharesWord(query: query, text: note.searchableText) else { return nil }
             let lexical = lexicalScore(query: query, note: note)
             let semantic = HashEmbedding.cosineSimilarity(queryVector, vector)
             let score = (0.65 * semantic) + (0.35 * lexical)
@@ -40,7 +40,7 @@ actor VectorIndex {
 
     private func lexicalScore(query: String, note: Note) -> Double {
         let q = query.lowercased()
-        let text = (note.effectiveTitle + "\n" + note.content).lowercased()
+        let text = note.searchableText.lowercased()
         guard !q.isEmpty else { return 0 }
         if text.contains(q) { return 1.0 }
 

@@ -200,7 +200,11 @@ Routes à l'intérieur du canal :
 | `PUT /notes/<uuid>` | envoie une note ; réponse : la version qui fait autorité |
 
 Le format d'une note est celui de la synchro Nextcloud (`schemaVersion` 1, dates
-ISO 8601 à la milliseconde). L'UUID doit être un identifiant
+ISO 8601 à la milliseconde). Depuis le Lot E (étagères hors du texte), il porte
+aussi `shelf` (nom de l'étagère ou `null`) et `shelfUpdatedAt` (date du dernier
+rangement ou `null`), toujours écrits, `null` compris ; une note sans ces deux
+clés vient d'une 0.7.0, qui ignore les clés inconnues (docs/ETAGERES-HORS-CONTENU.md,
+docs/vectors/shelves-v1.json). Une note du coffre n'a jamais de nom d'étagère. L'UUID doit être un identifiant
 (`^[a-z0-9_-]{1,100}$`, en minuscules : le disque d'un Mac ne distingue pas la
 casse) et égal à celui du chemin, sinon `400`. Une note de
 plus de 5 Mio est refusée ; le téléphone la saute et synchronise les autres.
@@ -241,6 +245,17 @@ la version la plus récente gagne ; à égalité, l'identifiant d'appareil le pl
 petit ; une suppression l'emporte sur une note active. Chaque note reçue est
 relue et écrite en une seule transaction : une modification faite entre-temps
 n'est jamais remplacée par une version plus ancienne.
+
+L'étagère se fusionne à part (`NoteShelves.merge`) : le `shelfUpdatedAt` le plus
+récent gagne ; à égalité, un nom l'emporte sur `null`, puis la plus petite clé
+de thème. Une copie sans les clés n'a pas d'avis : l'étagère d'ici reste ; si
+elle gagne sur le texte et apporte une nouvelle ligne `thème : X`, la ligne est
+absorbée (texte + 1 ms, même appareil), seulement dans une note de texte
+ordinaire et pour un nom exact (`NoteShelves.absorb`) : une note code, liste,
+calcul ou minuteur, ou une phrase longue, garde son texte tel quel. Le téléphone envoie aussi une note dont
+l'étagère l'emporte sur celle du Mac, mais **jamais** pour remettre une étagère
+dans une copie sans les clés : face à un Mac en 0.7.0, chaque passe de 2 minutes
+renverrait sinon toutes les notes rangées (`ShelfUploadPolicy.lan`).
 
 Une passe côté téléphone :
 1. ouverture de session avec le Mac appairé ;

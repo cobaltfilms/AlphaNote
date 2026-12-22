@@ -15,6 +15,10 @@ struct CloudNoteDTO: Codable, Equatable {
     let createdAt: Date
     let updatedAt: Date
     let lastModifiedByDeviceId: String
+    /// Étagère de la note (clés `shelf` et `shelfUpdatedAt`). Nil : la copie
+    /// n'a pas les clés (écrite par une 0.7.0), son étagère est inconnue.
+    /// Toujours écrite, `null` compris (`encode(to:)`).
+    var shelf: ShelfState?
 
     init(note: Note) {
         self.schemaVersion = 1
@@ -30,10 +34,103 @@ struct CloudNoteDTO: Codable, Equatable {
         self.createdAt = Self.wholeMilliseconds(note.createdAt)
         self.updatedAt = Self.wholeMilliseconds(note.updatedAt)
         self.lastModifiedByDeviceId = note.lastModifiedByDeviceId
+        // Une note du coffre n'a jamais de nom d'étagère en clair, ni en base ni sur le fil.
+        self.shelf = ShelfState(name: note.isVault ? nil : note.shelf, updatedAt: note.shelfUpdatedAt)
+    }
+
+    private init(copying other: CloudNoteDTO, content: String, keyword: String, updatedAt: Date) {
+        schemaVersion = other.schemaVersion
+        uuid = other.uuid
+        self.content = content
+        self.keyword = keyword
+        title = other.title
+        position = other.position
+        isPinned = other.isPinned
+        archived = other.archived
+        isDeleted = other.isDeleted
+        deletedAt = other.deletedAt
+        createdAt = other.createdAt
+        self.updatedAt = Self.wholeMilliseconds(updatedAt)
+        lastModifiedByDeviceId = other.lastModifiedByDeviceId
+        shelf = other.shelf
+    }
+
+    /// La même version avec un autre texte et une autre date (absorption d'une
+    /// ligne de thème) : l'appareil d'origine ne change pas.
+    func withText(content newContent: String, updatedAt newDate: Date) -> CloudNoteDTO {
+        var probe = Note(content: newContent)
+        probe.detectKeyword()
+        return CloudNoteDTO(copying: self, content: newContent, keyword: probe.keyword, updatedAt: newDate)
+    }
+
+    /// Note sécurisée (en-tête « vault » ou texte scellé), comme `Note.isVault`.
+    var isVaultNote: Bool { keyword == VaultEnvelope.keyword || VaultEnvelope.isSealed(content) }
+
+    /// Mêmes champs de texte (tout sauf l'étagère).
+    func hasSameText(as other: CloudNoteDTO) -> Bool {
+        var lhs = self, rhs = other
+        lhs.shelf = nil
+        rhs.shelf = nil
+        return lhs == rhs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, uuid, content, keyword, title, position, isPinned, archived, isDeleted, deletedAt
+        case createdAt, updatedAt, lastModifiedByDeviceId, shelf, shelfUpdatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        uuid = try container.decode(String.self, forKey: .uuid)
+        content = try container.decode(String.self, forKey: .content)
+        keyword = try container.decode(String.self, forKey: .keyword)
+        title = try container.decode(String.self, forKey: .title)
+        position = try container.decode(Int.self, forKey: .position)
+        isPinned = try container.decode(Bool.self, forKey: .isPinned)
+        archived = try container.decode(Bool.self, forKey: .archived)
+        isDeleted = try container.decode(Bool.self, forKey: .isDeleted)
+        deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lastModifiedByDeviceId = try container.decode(String.self, forKey: .lastModifiedByDeviceId)
+        if container.contains(.shelf) || container.contains(.shelfUpdatedAt) {
+            // Un nom illisible (autre type) vaut « pas d'étagère », pas une note refusée.
+            let name = (try? container.decodeIfPresent(String.self, forKey: .shelf)) ?? nil
+            let date = try container.decodeIfPresent(Date.self, forKey: .shelfUpdatedAt)
+            let vault = keyword == VaultEnvelope.keyword || VaultEnvelope.isSealed(content)
+            // Reçue pour une note du coffre : le nom est ignoré.
+            shelf = ShelfState(name: vault ? nil : name, updatedAt: date)
+        } else {
+            shelf = nil
+        }
+    }
+
+    /// Le code généré omettrait les `nil` : les deux clés de l'étagère sont
+    /// toujours écrites, `null` compris (une clé absente veut dire « 0.7.0 »).
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(uuid, forKey: .uuid)
+        try container.encode(content, forKey: .content)
+        try container.encode(keyword, forKey: .keyword)
+        try container.encode(title, forKey: .title)
+        try container.encode(position, forKey: .position)
+        try container.encode(isPinned, forKey: .isPinned)
+        try container.encode(archived, forKey: .archived)
+        try container.encode(isDeleted, forKey: .isDeleted)
+        try container.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(lastModifiedByDeviceId, forKey: .lastModifiedByDeviceId)
+        let name = isVaultNote ? nil : shelf?.name
+        if let name { try container.encode(name, forKey: .shelf) } else { try container.encodeNil(forKey: .shelf) }
+        if let date = shelf?.updatedAt { try container.encode(date, forKey: .shelfUpdatedAt) } else { try container.encodeNil(forKey: .shelfUpdatedAt) }
     }
 
     func toNote(existingID: Int64?, lastSyncedAt: Date?) -> Note {
-        Note(
+        let known = shelf ?? .never
+        return Note(
             id: existingID,
             uuid: uuid,
             content: content,
@@ -47,7 +144,9 @@ struct CloudNoteDTO: Codable, Equatable {
             lastSyncedAt: lastSyncedAt,
             lastModifiedByDeviceId: lastModifiedByDeviceId,
             createdAt: createdAt,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            shelf: isVaultNote ? nil : known.name,
+            shelfUpdatedAt: known.updatedAt
         )
     }
 
@@ -103,6 +202,12 @@ struct CloudNoteDTO: Codable, Equatable {
         add(String(Self.milliseconds(createdAt)))
         add(String(Self.milliseconds(updatedAt)))
         add(lastModifiedByDeviceId)
+        // L'étagère n'entre dans l'empreinte qu'une fois la note rangée : une
+        // note jamais rangée garde l'empreinte de la 0.7.0 (rien ne repart).
+        if let shelf, let date = shelf.updatedAt {
+            add(shelf.name ?? "")
+            add(String(Self.milliseconds(date)))
+        }
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 }

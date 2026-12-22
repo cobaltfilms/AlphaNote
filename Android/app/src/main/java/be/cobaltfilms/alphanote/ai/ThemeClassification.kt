@@ -11,12 +11,12 @@ import be.cobaltfilms.alphanote.model.Note
  *
  * Uniquement à la demande (« Ranger avec JEV ») : c'est le seul endroit où le
  * **contenu** de notes part vers le serveur (titre et début du texte). Une note
- * sécurisée ne part jamais, une note qui a déjà un thème écrit non plus. Une
+ * sécurisée ne part jamais, une note déjà sur une étagère non plus. Une
  * réponse manquante ou « fourre_tout » laisse la note sans thème : pas de
  * classement forcé.
  */
 object ThemeClassificationFeature {
-    /** [theme] : nom écrit dans la note (`thème : …`). Null : la note n'est pas rangée. */
+    /** [theme] : l'étagère donnée à la note (Note.shelf, jamais une ligne du texte). Null : la note n'est pas rangée. */
     class Shelf(val choice: String, val theme: String?, val description: String)
 
     /**
@@ -54,7 +54,7 @@ Réponds uniquement selon le schéma, sans rédiger. En cas de doute, fourre_tou
 
     /** Notes à proposer au serveur : ni sécurisées, ni déjà rangées à la main, ni vides. */
     fun candidates(notes: List<Note>): List<Note> = notes.filter { note ->
-        !note.isVault && !note.isDeleted && NoteThemes.explicit(note.content) == null &&
+        !note.isVault && !note.isDeleted && note.shelfName == null &&
             NoteOrganizer.meaningfulLines(note).isNotEmpty()
     }
 

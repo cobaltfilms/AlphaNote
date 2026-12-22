@@ -88,17 +88,15 @@ object NoteAttachments {
     /**
      * Ajoute une note vocale : la transcription rejoint le texte (paragraphe à
      * part), la référence du fichier va en fin de note avec les autres pièces
-     * jointes. Le thème éventuel reste la dernière ligne de texte.
+     * jointes. Une ligne « thème : … » reste à sa place (l'étagère n'est plus
+     * dans le texte).
      */
     fun addingVoiceNote(content: String, audioName: String, transcript: String): String {
-        val theme = NoteThemes.explicit(content)
-        val lines = NoteThemes.removingTheme(content).split("\n")
+        val lines = content.split("\n")
         var body = lines.filterNot(::isImageLine).joinToString("\n").trimEnd('\n', ' ')
         // Nettoyée : une ligne dictée ne devient jamais un rappel, un thème ou un en-tête (ExternalText).
         val spoken = ExternalText.transcript(transcript)
         if (spoken.isNotEmpty()) body += if (body.isEmpty()) spoken else "\n\n$spoken"
-        // Le thème a déjà été retiré : rien d'autre ne part (une ligne « theme: … » du texte reste).
-        body = NoteThemes.appendingThemeLine(theme, body)
         val tail = (attachmentNames(content) + audioName).joinToString("\n") { markdown(it) }
         return if (body.isEmpty()) tail else body + "\n" + tail
     }

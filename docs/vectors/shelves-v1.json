@@ -1,0 +1,2086 @@
+{
+  "comment": "Étagères hors du texte (Lot E, docs/ETAGERES-HORS-CONTENU.md). Lu par ShelfVectorTests.swift (Mac, iOS) et NoteShelvesVectorTest.kt (Android). Dates ISO 8601 à la milliseconde. Dans 'local' et 'incoming', les clés 'shelf' et 'shelfUpdatedAt' absentes veulent dire : copie écrite par une 0.7.0 (étagère inconnue, pas d'avis). Une note locale connaît toujours son étagère (absente = null).",
+  "merge": {
+    "comment": "NoteShelves.merge(a, b) : le shelfUpdatedAt le plus récent gagne (null = jamais rangée, le plus ancien) ; à égalité un nom l'emporte sur null, puis la plus petite NoteThemes.key, puis le plus petit nom (points de code). null pour a ou b : pas d'avis. Le résultat doit être le même dans les deux ordres (les tests le vérifient).",
+    "cases": [
+      {
+        "name": "le plus récent gagne",
+        "a": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": "Vie perso",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": {
+          "shelf": "Vie perso",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "un retrait plus récent gagne",
+        "a": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": {
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "jamais rangée perd contre une date",
+        "a": {
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "b": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "expected": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "égalité : un nom l'emporte sur null",
+        "a": {
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "égalité : la plus petite clé",
+        "a": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "égalité : la clé ignore accents et casse",
+        "a": {
+          "shelf": "Éte",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": "Divers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "shelf": "Divers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "égalité : même clé, le plus petit nom",
+        "a": {
+          "shelf": "cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "copie sans les clés : pas d'avis",
+        "a": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "b": null,
+        "expected": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "deux copies sans les clés",
+        "a": null,
+        "b": null,
+        "expected": null
+      }
+    ]
+  },
+  "absorb": {
+    "comment": "NoteShelves.absorb(content, previous) : seulement dans une note de texte ordinaire (pas d'en-tête de mode code, math, list, timer ou vault en première ligne, pas de texte scellé : NoteShelves.takesThemeLines). La dernière ligne de thème du texte décide : elle devient l'étagère si son nom est exact (NoteShelves.exactName : le nom écrit, sans les espaces qui l'entourent, est déjà normalisé — pas d'espaces à resserrer, pas plus de 40 caractères, pas d'espace autre que U+0020) et si le texte a plus de lignes exactes de ce nom (même NoteThemes.key) que 'previous' (null : aucun texte avant). Le texte perd ces lignes exactes, rien d'autre. Sinon le texte reste tel quel, au caractère près. expected null : rien à absorber.",
+    "cases": [
+      {
+        "name": "ligne tapée",
+        "content": "Tarte\n200 g de farine\nthème : Cuisine",
+        "previous": "Tarte\n200 g de farine",
+        "expected": {
+          "content": "Tarte\n200 g de farine",
+          "shelf": "Cuisine"
+        }
+      },
+      {
+        "name": "pas de ligne",
+        "content": "Tarte\n200 g de farine",
+        "previous": null,
+        "expected": null
+      },
+      {
+        "name": "une ligne déjà là reste du texte",
+        "content": "code\ntheme: dark\nfont: mono",
+        "previous": "code\ntheme: dark",
+        "expected": null
+      },
+      {
+        "name": "note code : une ligne tapée reste du texte",
+        "content": "code\ntheme: dark\nthème : Outils",
+        "previous": "code\ntheme: dark",
+        "expected": null
+      },
+      {
+        "name": "note code avec seulement « theme: dark » : gardée",
+        "content": "code\ntheme: dark",
+        "previous": null,
+        "expected": null
+      },
+      {
+        "name": "note ordinaire avec seulement « theme: dark » : étagère « dark »",
+        "content": "Réglages du terminal\ntheme: dark",
+        "previous": null,
+        "expected": {
+          "content": "Réglages du terminal",
+          "shelf": "dark"
+        }
+      },
+      {
+        "name": "note liste : « thème : Maison » reste",
+        "content": "list\n- pain\nthème : Maison",
+        "previous": "list\n- pain",
+        "expected": null
+      },
+      {
+        "name": "note math : la ligne reste",
+        "content": "math\n2+2\nthème : Calculs",
+        "previous": null,
+        "expected": null
+      },
+      {
+        "name": "note minuteur : la ligne reste",
+        "content": "timer\ncountdown 10:00\nthème : Cuisine",
+        "previous": null,
+        "expected": null
+      },
+      {
+        "name": "phrase longue : reste du texte, intacte",
+        "content": "Notes\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+        "previous": "Notes",
+        "expected": null
+      },
+      {
+        "name": "la dernière ligne décide : longue, rien n'est pris",
+        "content": "Notes\nthème : Cuisine\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+        "previous": "Notes",
+        "expected": null
+      },
+      {
+        "name": "espaces à resserrer : reste du texte",
+        "content": "x\nthème : Ma  cuisine",
+        "previous": "x",
+        "expected": null
+      },
+      {
+        "name": "espace insécable dans le nom : reste du texte",
+        "content": "x\nthème : Ma cuisine",
+        "previous": "x",
+        "expected": null
+      },
+      {
+        "name": "espaces autour du nom : retirés",
+        "content": "x\n  thème :   Cuisine  ",
+        "previous": "x",
+        "expected": {
+          "content": "x",
+          "shelf": "Cuisine"
+        }
+      },
+      {
+        "name": "seule la ligne exacte part, une ligne longue du même début (même clé une fois coupée à 40) reste",
+        "content": "Thème : Préparation du tournage de la série Nord, épisodes 1 à 4\nthème : Préparation du tournage de la série Nord",
+        "previous": null,
+        "expected": {
+          "content": "Thème : Préparation du tournage de la série Nord, épisodes 1 à 4",
+          "shelf": "Préparation du tournage de la série Nord"
+        }
+      },
+      {
+        "name": "le même thème tapé une seconde fois",
+        "content": "a\nthème : Travail\nb\nthème : Travail",
+        "previous": "a\nthème : Travail\nb",
+        "expected": {
+          "content": "a\nb",
+          "shelf": "Travail"
+        }
+      },
+      {
+        "name": "ligne répétée, sans texte d'avant",
+        "content": "Idée\nthème : Travail\nsuite\nThème : travail",
+        "previous": null,
+        "expected": {
+          "content": "Idée\nsuite",
+          "shelf": "travail"
+        }
+      },
+      {
+        "name": "avant les pièces jointes",
+        "content": "Repérage\nthème : Tournage\n![image](att:p.jpg)",
+        "previous": "Repérage\n![image](att:p.jpg)",
+        "expected": {
+          "content": "Repérage\n![image](att:p.jpg)",
+          "shelf": "Tournage"
+        }
+      },
+      {
+        "name": "nom à resserrer et à couper : reste du texte, intact",
+        "content": "x\nthème :   Un   nom   beaucoup   trop   long   pour   une   étagère",
+        "previous": "x",
+        "expected": null
+      },
+      {
+        "name": "ligne retirée : rien",
+        "content": "Tarte",
+        "previous": "Tarte\nthème : Cuisine",
+        "expected": null
+      }
+    ]
+  },
+  "importFinalLine": {
+    "comment": "Import (fichiers, Nextcloud Notes, export Markdown) : NoteShelves.finalLine. Seule une dernière ligne « thème : X » (avant les pièces jointes et les lignes vides de la fin) devient l'étagère, comme l'écrit l'export Markdown, aux mêmes conditions qu'absorb (note de texte ordinaire, nom exact) ; seule cette ligne quitte le texte. Ailleurs, une telle ligne reste du texte. expected null : pas d'étagère lue.",
+    "cases": [
+      {
+        "name": "dernière ligne",
+        "content": "Tarte\n200 g de farine\nthème : Cuisine",
+        "expected": {
+          "content": "Tarte\n200 g de farine",
+          "shelf": "Cuisine"
+        }
+      },
+      {
+        "name": "avant les pièces jointes",
+        "content": "Repérage\nthème : Tournage\n![image](att:p.jpg)",
+        "expected": {
+          "content": "Repérage\n![image](att:p.jpg)",
+          "shelf": "Tournage"
+        }
+      },
+      {
+        "name": "lignes vides à la fin",
+        "content": "Tarte\nthème : Cuisine\n",
+        "expected": {
+          "content": "Tarte\n",
+          "shelf": "Cuisine"
+        }
+      },
+      {
+        "name": "au milieu : du texte",
+        "content": "Fête\nThème : pirates\nGâteau, ballons",
+        "expected": null
+      },
+      {
+        "name": "pas de ligne",
+        "content": "Tarte",
+        "expected": null
+      },
+      {
+        "name": "note liste : la ligne reste",
+        "content": "list\n- pain\nthème : Maison",
+        "expected": null
+      },
+      {
+        "name": "phrase longue : reste",
+        "content": "Notes\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+        "expected": null
+      }
+    ]
+  },
+  "migrate": {
+    "comment": "Migration, avant la première synchro puis à chaque lancement (NoteShelves.migrated) : mêmes règles qu'absorb sans texte d'avant. Note active ou archivée de texte ordinaire, hors coffre, jamais rangée (shelfUpdatedAt null), dont la dernière ligne de thème a un nom exact : shelf = ce nom, shelfUpdatedAt = updatedAt, texte sans la ligne, updatedAt + 1 ms, lastModifiedByDeviceId inchangé. expected null : la note ne change pas. Rejouée sur son résultat, elle ne change plus rien (les tests le vérifient).",
+    "cases": [
+      {
+        "name": "note active",
+        "note": {
+          "content": "Tarte aux pommes\n200 g de farine\nthème : Cuisine",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002"
+        },
+        "expected": {
+          "content": "Tarte aux pommes\n200 g de farine",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "note archivée",
+        "note": {
+          "content": "Facture\nthème : Argent & papiers",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "archived": true,
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": {
+          "content": "Facture",
+          "updatedAt": "2026-12-21T09:00:00.001+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "sans ligne de thème",
+        "note": {
+          "content": "Rappeler Jeanne",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "note supprimée",
+        "note": {
+          "content": "Vieille\nthème : Cuisine",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "isDeleted": true,
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "note du coffre (texte chiffré)",
+        "note": {
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "note code : tout reste",
+        "note": {
+          "content": "code\ntheme: dark\nfont: mono\nthème : Informatique",
+          "keyword": "code",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "note code avec seulement « theme: dark » : gardée",
+        "note": {
+          "content": "code\ntheme: dark",
+          "keyword": "code",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "note ordinaire avec seulement « theme: dark » : étagère « dark »",
+        "note": {
+          "content": "Réglages du terminal\ntheme: dark",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": {
+          "content": "Réglages du terminal",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "dark",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "note liste : « thème : Maison » reste",
+        "note": {
+          "content": "list: Courses\n- pain\nthème : Maison",
+          "keyword": "list",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "phrase longue : reste",
+        "note": {
+          "content": "Notes\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "retirée de son étagère (date sans nom) : rien",
+        "note": {
+          "content": "Tarte\nthème : Cuisine",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      },
+      {
+        "name": "ligne répétée",
+        "note": {
+          "content": "Idée\nthème : Travail\nsuite\nThème : travail",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": {
+          "content": "Idée\nsuite",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "travail",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "déjà rangée : rien",
+        "note": {
+          "content": "code\ntheme: dark",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "shelf": "Informatique",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": null
+      }
+    ]
+  },
+  "sync": {
+    "comment": "Note reçue d'une synchro (NoteShelves.mergedVersion, puis l'écriture) : 'local' est la ligne d'ici (null : note nouvelle), 'expected' la version gardée, 'written' dit si la base change. Le texte suit la règle de toujours (updatedAt, puis appareil, puis suppression) ; l'étagère se fusionne à part. Une copie sans les clés qui gagne et apporte une nouvelle ligne de thème : la ligne est absorbée (texte + 1 ms, même appareil), l'étagère ne change que si cette version est plus récente que shelfUpdatedAt. Une note du coffre n'a jamais de nom d'étagère.",
+    "cases": [
+      {
+        "name": "copie 0.7.0 identique : l'étagère d'ici reste",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002"
+        },
+        "written": false,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "copie 0.7.0 plus récente sans ligne : le texte change, l'étagère reste",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "copie 0.7.0 avec une nouvelle ligne plus récente : absorbée",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Desserts",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.001+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "copie 0.7.0 avec une ligne plus ancienne que le rangement : retirée, l'étagère reste",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Desserts",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.001+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "le texte gagne d'un côté, l'étagère de l'autre",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "texte plus récent, étagère plus ancienne : l'étagère d'ici reste",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour 180",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "rangement seul, plus récent : ni texte ni date ne changent",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "égalité de date : un nom l'emporte sur null",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "égalité de date : la plus petite clé, ici déjà",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": false,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "ligne tapée sur un appareil récent, pas encore absorbée : reste dans le texte",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Cuisine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Cuisine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      },
+      {
+        "name": "note nouvelle venue d'une 0.7.0 avec sa ligne",
+        "local": null,
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Cuisine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "note nouvelle venue d'une 0.7.0 sans ligne",
+        "local": null,
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      },
+      {
+        "name": "suppression 0.7.0 avec une ligne : pas absorbée",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Desserts",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": true,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "deletedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nthème : Desserts",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": true,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "deletedAt": "2026-12-21T09:00:00.000+00:00",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "coffre : un nom reçu est ignoré",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "la note passe au coffre ailleurs : son étagère tombe",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Codes\n1234",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "copie 0.7.0 d'une note code avec une ligne : rien n'est absorbé",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "code\nls -la",
+          "keyword": "code",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "code\nls -la\nthème : Outils",
+          "keyword": "code",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "code\nls -la\nthème : Outils",
+          "keyword": "code",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      },
+      {
+        "name": "copie 0.7.0 d'une note de texte avec une phrase longue : rien n'est absorbé",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Notes",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.458+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Études",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Notes\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Notes\nThème : la liberté chez Camus, dissertation à rendre lundi, plan en trois parties",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Études",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "copie 0.7.0 d'une note du coffre : rien n'est absorbé",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      }
+    ]
+  },
+  "upload": {
+    "comment": "SyncEngine.shouldUploadLocal(local, remote, policy) : 'nextcloud' ou 'lan'. Envoyée quand son texte gagne (strictement), ou quand son étagère l'emporte sur celle de la copie. Copie sans les clés : avec Nextcloud une note rangée (shelfUpdatedAt non nul) part une fois ; en Wi-Fi rien ne part. remote null : la copie n'existe pas.",
+    "cases": [
+      {
+        "name": "pas de copie",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "remote": null,
+        "nextcloud": true,
+        "lan": true
+      },
+      {
+        "name": "identiques",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "nextcloud": false,
+        "lan": false
+      },
+      {
+        "name": "copie 0.7.0, note rangée",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "nextcloud": true,
+        "lan": false
+      },
+      {
+        "name": "copie 0.7.0, retrait daté",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "nextcloud": true,
+        "lan": false
+      },
+      {
+        "name": "copie 0.7.0, note jamais rangée",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "nextcloud": false,
+        "lan": false
+      },
+      {
+        "name": "étagère plus récente ici",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "nextcloud": true,
+        "lan": true
+      },
+      {
+        "name": "étagère plus récente là-bas",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Desserts",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "nextcloud": false,
+        "lan": false
+      },
+      {
+        "name": "texte plus récent ici",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte\nfour",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "nextcloud": true,
+        "lan": true
+      },
+      {
+        "name": "égalité : nom ici, null là-bas",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "nextcloud": true,
+        "lan": true
+      },
+      {
+        "name": "égalité : null ici, nom là-bas",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "remote": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "nextcloud": false,
+        "lan": false
+      }
+    ]
+  },
+  "stamp": {
+    "comment": "NoteShelves.stamp(now, previous) : date d'un rangement fait ici (setShelf, retrait d'une note qui passe au coffre, ligne tapée absorbée) : max(now, previous + 1 ms) ; previous null : now. Un nouveau choix l'emporte toujours, même sur une date venue d'une horloge en avance.",
+    "cases": [
+      {
+        "name": "jamais rangée",
+        "now": "2026-12-21T09:00:00.000+00:00",
+        "previous": null,
+        "expected": "2026-12-21T09:00:00.000+00:00"
+      },
+      {
+        "name": "rangement plus ancien",
+        "now": "2026-12-21T09:00:00.000+00:00",
+        "previous": "2026-12-20T18:02:11.457+00:00",
+        "expected": "2026-12-21T09:00:00.000+00:00"
+      },
+      {
+        "name": "même milliseconde",
+        "now": "2026-12-21T09:00:00.000+00:00",
+        "previous": "2026-12-21T09:00:00.000+00:00",
+        "expected": "2026-12-21T09:00:00.001+00:00"
+      },
+      {
+        "name": "date d'avant dans le futur",
+        "now": "2026-12-21T09:00:00.000+00:00",
+        "previous": "2026-12-22T09:14:03.120+00:00",
+        "expected": "2026-12-22T09:14:03.121+00:00"
+      }
+    ]
+  },
+  "markdown": {
+    "comment": "Export Markdown (NoteShelves.markdownText) : une note de texte rangée finit par « thème : X » (avant les pièces jointes) ; une note à mode (code, math, list, timer) ou du coffre n'a pas cette ligne, puisque l'import ne la reprendrait pas. 'shelfUpdatedAt' est celle de l'étagère.",
+    "cases": [
+      {
+        "name": "note rangée",
+        "note": {
+          "content": "Tarte\n![image](att:p.jpg)",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": "Tarte\nthème : Cuisine\n![image](att:p.jpg)"
+      },
+      {
+        "name": "pas d'étagère",
+        "note": {
+          "content": "Tarte",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": "Tarte"
+      },
+      {
+        "name": "note liste rangée : pas de ligne",
+        "note": {
+          "content": "list\n- pain",
+          "shelf": "Maison",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": "list\n- pain"
+      },
+      {
+        "name": "note code rangée : pas de ligne",
+        "note": {
+          "content": "code\nls",
+          "shelf": "Informatique",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": "code\nls"
+      }
+    ]
+  },
+  "wire": {
+    "comment": "CloudNoteDTO : clés 'shelf' (nom normalisé ou null) et 'shelfUpdatedAt' (date ou null), toujours écrites, null compris. Une copie sans aucune des deux clés est une copie 0.7.0 (known false). Empreinte de synchro : les champs de la 0.7.0, puis shelf (\"\" si null) et shelfUpdatedAt (millisecondes), seulement quand shelfUpdatedAt n'est pas null.",
+    "decode": [
+      {
+        "name": "avec les clés",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": {
+          "known": true,
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "sans les clés (0.7.0)",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": {
+          "known": false
+        }
+      },
+      {
+        "name": "null explicite",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "expected": {
+          "known": true,
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      },
+      {
+        "name": "une seule clé : connue",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "known": true,
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "nom resserré",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "  Deux   mots ",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "known": true,
+          "shelf": "Deux mots",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "nom vide = pas d'étagère",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "   ",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "known": true,
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "note du coffre : le nom reçu est ignoré",
+        "json": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "known": true,
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      }
+    ],
+    "encode": [
+      {
+        "name": "note rangée",
+        "note": {
+          "content": "Tarte",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": {
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        }
+      },
+      {
+        "name": "jamais rangée : null écrit",
+        "note": {
+          "content": "Tarte",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "expected": {
+          "shelf": null,
+          "shelfUpdatedAt": null
+        }
+      },
+      {
+        "name": "note du coffre : jamais de nom",
+        "note": {
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "expected": {
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      }
+    ],
+    "signature": [
+      {
+        "name": "jamais rangée = empreinte de la 0.7.0",
+        "note": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte aux pommes\n200 g de farine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": null
+        },
+        "expected": "a2bcdd3636455f2b590e4bfeac120ac88eacb1587cf0de2d4735a66eb4b57afb"
+      },
+      {
+        "name": "copie 0.7.0",
+        "note": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte aux pommes\n200 g de farine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001"
+        },
+        "expected": "a2bcdd3636455f2b590e4bfeac120ac88eacb1587cf0de2d4735a66eb4b57afb"
+      },
+      {
+        "name": "rangée",
+        "note": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte aux pommes\n200 g de farine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Cuisine",
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": "71df4dd3a28c9a70210f6f3d9b0dcf1832dd7fcd6aed61e680e9fb51327538c2"
+      },
+      {
+        "name": "retirée (date sans nom)",
+        "note": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Tarte aux pommes\n200 g de farine",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-22T09:14:03.120+00:00"
+        },
+        "expected": "0131a8f26a2da4f398210bc738e7126f7be104ff6941650abadc997429367307"
+      }
+    ]
+  }
+}

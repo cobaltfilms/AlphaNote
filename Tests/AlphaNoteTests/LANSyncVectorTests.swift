@@ -239,10 +239,10 @@ final class LANSyncVectorTests: XCTestCase {
 
         // --- Requêtes : un envoi, une lecture, une route inconnue au plus grand compteur.
         let note = """
-        {"archived":false,"content":"Courses : pain, café ☕\\nthème : Maison","createdAt":"2026-12-01T10:00:00.000Z",\
+        {"archived":false,"content":"Courses : pain, café ☕","createdAt":"2026-12-01T10:00:00.000Z",\
         "deletedAt":null,"isDeleted":false,"isPinned":true,"keyword":"","lastModifiedByDeviceId":"\(phone.deviceId)",\
-        "position":3,"schemaVersion":1,"title":"Courses","updatedAt":"2026-12-01T10:05:30.250Z",\
-        "uuid":"0b6e1d3c-aaaa-4bbb-8ccc-444455556666"}
+        "position":3,"schemaVersion":1,"shelf":"Maison","shelfUpdatedAt":"2026-12-01T10:06:00.000Z",\
+        "title":"Courses","updatedAt":"2026-12-01T10:05:30.250Z","uuid":"0b6e1d3c-aaaa-4bbb-8ccc-444455556666"}
         """
         let requests: [(UInt64, String, String, String)] = [
             (1, "PUT", "/notes/0b6e1d3c-aaaa-4bbb-8ccc-444455556666", note),

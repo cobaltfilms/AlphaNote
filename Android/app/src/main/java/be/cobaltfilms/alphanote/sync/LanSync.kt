@@ -496,7 +496,9 @@ class LanSyncEngine(
             val local = CloudNoteDto.fromNote(note)
             val remoteCopy = remote[note.uuid]
             if (remoteCopy == null && SyncMergePolicy.isExpiredTombstone(local, cutoff)) continue
-            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy)) continue
+            // Un Mac en 0.7.0 (copie sans les clés d'étagère) ne reçoit pas les
+            // étagères : sinon chaque passe lui renverrait toutes les notes rangées.
+            if (!SyncMergePolicy.shouldUploadLocal(local, remoteCopy, SyncMergePolicy.ShelfUploadPolicy.LAN)) continue
             // Filet de sécurité : une note sécurisée dont le texte n'est pas
             // chiffré ne quitte jamais ce téléphone, quel que soit le chemin qui l'a écrite.
             if (local.exposesVaultText) { withheld++; continue }
@@ -944,6 +946,8 @@ class LanSyncCoordinator(context: Context, private val repository: NoteRepositor
         }
         _state.value = State.Syncing
         _state.value = try {
+            // Jamais de synchro avant le passage aux étagères (une fois par appareil).
+            be.cobaltfilms.alphanote.data.ShelfMigration.ensure(appContext, repository)
             val report = engine.sync(channel)
             // Les notes reçues portent peut-être des rappels : on reprogramme les alarmes
             // (sans jamais faire échouer la synchro) ; minuteurs des notes changées ailleurs arrêtés.

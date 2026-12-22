@@ -90,10 +90,11 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertNil(ThemeSorter.catalogTheme(title: "", content: "Rappeler Jeanne demain matin"))
     }
 
+    /// Lot E : le thème choisi est l'étagère (`shelf`), plus une ligne du texte.
     func testExplicitThemeIsKeptAndTeachesSimilarNotes() {
         let items = [
-            ThemeSorter.Item(uuid: "a", title: "", content: "Repérage décor usine\ncomédiens à confirmer\nthème : Tournage Lyon", keyword: ""),
-            ThemeSorter.Item(uuid: "b", title: "", content: "Décor du hangar, repérage jeudi avec les comédiens\nthème : Tournage Lyon", keyword: ""),
+            ThemeSorter.Item(uuid: "a", title: "", content: "Repérage décor usine\ncomédiens à confirmer", keyword: "", shelf: "Tournage Lyon"),
+            ThemeSorter.Item(uuid: "b", title: "", content: "Décor du hangar, repérage jeudi avec les comédiens", keyword: "", shelf: "Tournage Lyon"),
             ThemeSorter.Item(uuid: "c", title: "", content: "Repérage du second décor, comédiens prévenus", keyword: ""),
             ThemeSorter.Item(uuid: "d", title: "", content: "Rappeler Jeanne demain matin", keyword: ""),
         ]
@@ -101,6 +102,18 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertEqual(themes["a"], "Tournage Lyon")
         XCTAssertEqual(themes["c"], "Tournage Lyon")
         XCTAssertNil(themes["d"])
+    }
+
+    /// Une ligne « thème : … » restée dans le texte (pas encore absorbée, ou
+    /// « theme: dark » d'un fichier de réglages) n'est plus le thème : seule
+    /// l'étagère compte.
+    func testThemeLineInTextIsNotTheShelf() {
+        let themes = ThemeSorter.assign([
+            ThemeSorter.Item(uuid: "a", title: "", content: "Rappeler Jeanne\nthème : Tournage Lyon", keyword: ""),
+            ThemeSorter.Item(uuid: "b", title: "", content: "code\ntheme: dark", keyword: "code", shelf: "Outils"),
+        ])
+        XCTAssertNil(themes["a"])
+        XCTAssertEqual(themes["b"], "Outils")
     }
 
     func testOneCatalogWordIsNotEnough() {
@@ -159,7 +172,7 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertEqual(NoteAttachments.addingVoiceNote(to: "", audioName: "a.m4a", transcript: " Bonjour "), "Bonjour\n![audio](att:a.m4a)")
         XCTAssertEqual(
             NoteAttachments.addingVoiceNote(to: "Idée\nthème : Travail\n![image](att:i.jpg)", audioName: "a.m4a", transcript: "Appeler le client"),
-            "Idée\n\nAppeler le client\nthème : Travail\n![image](att:i.jpg)\n![audio](att:a.m4a)"
+            "Idée\nthème : Travail\n\nAppeler le client\n![image](att:i.jpg)\n![audio](att:a.m4a)"
         )
         XCTAssertEqual(NoteAttachments.addingVoiceNote(to: "Idée", audioName: "a.m4a", transcript: ""), "Idée\n![audio](att:a.m4a)")
     }
@@ -349,10 +362,12 @@ final class ThemesAndVoiceTests: XCTestCase {
         let notes = Note.fetchAll()
         XCTAssertEqual(notes.count, 2)
         let tarte = try XCTUnwrap(notes.first { $0.content.hasPrefix("Tarte") })
-        XCTAssertEqual(NoteThemes.explicit(in: tarte.content), "Recettes")
+        XCTAssertEqual(tarte.shelf, "Recettes")
+        XCTAssertEqual(tarte.content, "Tarte\npommes")
         XCTAssertEqual(tarte.createdAt.timeIntervalSince1970, created.timeIntervalSince1970, accuracy: 1)
         let lisbonne = try XCTUnwrap(notes.first { $0.content.hasPrefix("Lisbonne") })
-        XCTAssertEqual(lisbonne.content, "Lisbonne\nvol 12 mai\nthème : Voyage")
+        XCTAssertEqual(lisbonne.content, "Lisbonne\nvol 12 mai")
+        XCTAssertEqual(lisbonne.shelf, "Voyage")
         XCTAssertEqual(lisbonne.title, "")
         XCTAssertEqual(lisbonne.createdAt.timeIntervalSince1970, created.timeIntervalSince1970, accuracy: 1)
 
@@ -392,8 +407,9 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertEqual(Note.fetchAll().count, 4)
     }
 
-    /// Un import ne retire pas une ligne « thème : … » du texte source, et la
-    /// note est reconnue ensuite (la clé de l'entrée et celle de la note
+    /// Un import ne retire pas une ligne « thème : … » du milieu du texte
+    /// source (seule une dernière ligne devient l'étagère, `NoteShelves.finalLine`),
+    /// et la note est reconnue ensuite (la clé de l'entrée et celle de la note
     /// enregistrée ignorent toutes deux les lignes de thème).
     func testImportKeepsTheThemeLineOfTheSource() throws {
         try DatabaseManager.shared.useInMemoryDatabaseForTesting()
@@ -406,11 +422,14 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertEqual(report.imported, 0)
         XCTAssertEqual(report.skippedDuplicates, 1)
 
-        // Avec un dossier : la ligne du texte l'emporte, rien n'est remplacé ni dupliqué.
+        XCTAssertNil(Note.fetchAll().first?.shelf)
+
+        // Avec un dossier : la ligne du milieu reste du texte, le dossier donne
+        // l'étagère ; rien n'est remplacé ni dupliqué.
         let filed = ImportEntry(title: "Noël", content: "Noël\nthème : famille\nsapin", theme: "Fêtes")
         report = service.importEntries([filed], source: "Test")
         XCTAssertEqual(report.imported, 1)
-        XCTAssertTrue(Note.fetchAll().contains { $0.content == "Noël\nthème : famille\nsapin" })
+        XCTAssertTrue(Note.fetchAll().contains { $0.content == "Noël\nthème : famille\nsapin" && $0.shelf == "Fêtes" })
         report = service.importEntries([filed], source: "Test")
         XCTAssertEqual(report.imported, 0)
         XCTAssertEqual(report.updated, 0)

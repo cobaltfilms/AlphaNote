@@ -34,7 +34,7 @@ enum NoteExport {
         for note in notes {
             let name = markdownFileName(title: note.effectiveTitle, fallbackID: note.id ?? 0, used: &used)
             do {
-                try Data(note.content.utf8).write(to: folder.appendingPathComponent(name), options: [.withoutOverwriting])
+                try Data(NoteShelves.markdownText(of: note).utf8).write(to: folder.appendingPathComponent(name), options: [.withoutOverwriting])
                 written += 1
             } catch {
                 continue

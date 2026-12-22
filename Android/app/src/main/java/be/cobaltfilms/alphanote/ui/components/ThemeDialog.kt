@@ -54,9 +54,13 @@ fun ThemeDialog(
         title = { Text("Thème de la note") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Le thème est l'étagère de la note, hors de son texte. Taper « thème : X » dans la note la range aussi, quand tu la quittes.",
+                    color = palette.secondary, fontSize = 12.sp
+                )
                 if (current != null) {
                     Text(
-                        if (isExplicit) "Thème actuel : $current" else "Thème proposé : $current (non écrit dans la note)",
+                        if (isExplicit) "Thème actuel : $current" else "Thème proposé : $current (pas encore rangée)",
                         color = palette.secondary, fontSize = 13.sp
                     )
                 }

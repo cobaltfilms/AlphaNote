@@ -121,9 +121,10 @@ class NoteThemesTest {
     }
 
     @Test fun explicitThemeIsKeptAndTeachesSimilarNotes() {
+        // Le thème choisi est l'étagère (Lot E), plus une ligne du texte.
         val items = listOf(
-            ThemeSorter.Item("a", "", "Repérage décor usine\ncomédiens à confirmer\nthème : Tournage Lyon", ""),
-            ThemeSorter.Item("b", "", "Décor du hangar, repérage jeudi avec les comédiens\nthème : Tournage Lyon", ""),
+            ThemeSorter.Item("a", "", "Repérage décor usine\ncomédiens à confirmer", "", shelf = "Tournage Lyon"),
+            ThemeSorter.Item("b", "", "Décor du hangar, repérage jeudi avec les comédiens", "", shelf = "Tournage Lyon"),
             ThemeSorter.Item("c", "", "Repérage du second décor, comédiens prévenus", ""),
             ThemeSorter.Item("d", "", "Rappeler Jeanne demain matin", ""),
         )
@@ -131,6 +132,16 @@ class NoteThemesTest {
         assertEquals("Tournage Lyon", themes["a"])
         assertEquals("Tournage Lyon", themes["c"])
         assertNull(themes["d"])
+    }
+
+    @Test fun aThemeLineInTheTextIsNoLongerTheTheme() {
+        // Une ligne « thème : » pas encore absorbée ne range pas la note : seule l'étagère compte.
+        val themes = ThemeSorter.assign(listOf(
+            ThemeSorter.Item("a", "", "Rappeler Jeanne\nthème : Tournage Lyon", ""),
+            ThemeSorter.Item("b", "", "Rappeler Paul\nthème : Tournage Lyon", "", shelf = "Bureau"),
+        ))
+        assertTrue(themes["a"] != "Tournage Lyon")
+        assertEquals("Bureau", themes["b"])
     }
 
     @Test fun terminalDumpGoesToTech() {

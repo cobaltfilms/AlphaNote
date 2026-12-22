@@ -337,9 +337,29 @@ final class DatabaseManager {
     // MARK: - Migrations
 
     private func migrate(_ dbQueue: DatabaseQueue) throws {
-        var migrator = DatabaseMigrator()
-        migrator.eraseDatabaseOnSchemaChange = false
+        try Self.makeMigrator().migrate(dbQueue)
+        // À chaque ouverture, après `v4_shelf` : une ligne « thème : X » écrite
+        // dans une note jamais rangée (par une 0.7.0 rouverte sur cette base,
+        // ou tapée ici avant que l'app ne soit tuée) devient son étagère, aux
+        // mêmes règles que la migration. Le même résultat sur chaque appareil ;
+        // rejouée, elle ne change rien.
+        try dbQueue.write { try Self.migrateShelves($0) }
+    }
 
+    /// Toutes les migrations, dans l'ordre. On n'en ajoute qu'à la fin.
+    static func makeMigrator() -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        // Jamais vrai : une base rouverte par une version plus ancienne (qui ne
+        // connaît pas les dernières migrations) serait effacée.
+        migrator.eraseDatabaseOnSchemaChange = false
+        registerMigrationsOf070(in: &migrator)
+        registerShelfMigration(in: &migrator)
+        return migrator
+    }
+
+    /// Les migrations de la 0.7.0 (v1, v2_sync, v3_ai), telles qu'elle les
+    /// connaît. Les tests s'en servent pour rouvrir une base comme elle.
+    static func registerMigrationsOf070(in migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v1") { db in
             try db.create(table: "note") { t in
                 t.autoIncrementedPrimaryKey("id")
@@ -397,7 +417,54 @@ final class DatabaseManager {
             try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_note_embedding_updatedAt ON note_embedding(updatedAt)")
         }
 
-        try migrator.migrate(dbQueue)
+    }
+
+    /// Lot E (docs/ETAGERES-HORS-CONTENU.md) : deux colonnes nulles, puis la
+    /// ligne « thème : … » de chaque note devient son étagère, une fois, dans
+    /// la même transaction, avant toute synchro. Une 0.7.0 qui rouvre la base
+    /// ignore cette migration inconnue (GRDB 7 : `eraseDatabaseOnSchemaChange`
+    /// est faux, une migration inconnue n'arrête rien) et ne lit ni n'écrit
+    /// ces colonnes (DatabaseSetupTests vérifie les deux).
+    static func registerShelfMigration(in migrator: inout DatabaseMigrator) {
+        migrator.registerMigration(shelfMigrationIdentifier) { db in
+            try db.alter(table: "note") { t in
+                t.add(column: "shelf", .text)
+                t.add(column: "shelfUpdatedAt", .datetime)
+            }
+            try migrateShelves(db)
+        }
+    }
+
+    static let shelfMigrationIdentifier = "v4_shelf"
+
+    /// La migration des notes (`NoteShelves.migration`) : notes actives et
+    /// archivées de texte ordinaire, hors coffre, jamais rangées. Rejouée, elle
+    /// ne change rien. Seules les colonnes utiles sont lues, ligne brute par
+    /// ligne brute : une ligne illisible est laissée telle quelle, elle
+    /// n'arrête ni la migration ni l'ouverture. Rend le nombre de notes rangées.
+    @discardableResult
+    static func migrateShelves(_ db: Database) throws -> Int {
+        var count = 0
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT id, content, updatedAt FROM note
+            WHERE isDeleted = 0 AND shelfUpdatedAt IS NULL AND content LIKE '%me%:%'
+            """)
+        for row in rows {
+            guard let id = Int64.fromDatabaseValue(row["id"] as DatabaseValue),
+                  let content = String.fromDatabaseValue(row["content"] as DatabaseValue),
+                  let updatedAt = Date.fromDatabaseValue(row["updatedAt"] as DatabaseValue),
+                  let change = NoteShelves.migration(content: content, updatedAt: updatedAt,
+                                                     isDeleted: false, shelfUpdatedAt: nil) else { continue }
+            try db.execute(
+                sql: """
+                UPDATE note SET content = ?, keyword = ?, updatedAt = ?, shelf = ?, shelfUpdatedAt = ?
+                WHERE id = ? AND shelfUpdatedAt IS NULL
+                """,
+                arguments: [change.content, change.keyword, change.updatedAt, change.shelf, change.shelfUpdatedAt, id]
+            )
+            count += db.changesCount
+        }
+        return count
     }
 
     // MARK: - Anciens noms de fichier

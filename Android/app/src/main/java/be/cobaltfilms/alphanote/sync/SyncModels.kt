@@ -1,6 +1,8 @@
 package be.cobaltfilms.alphanote.sync
 
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
+import be.cobaltfilms.alphanote.domain.NoteShelves
+import be.cobaltfilms.alphanote.domain.ShelfState
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import org.json.JSONArray
@@ -25,9 +27,30 @@ data class CloudNoteDto(
     val deletedAt: Long?,
     val createdAt: Long,
     val updatedAt: Long,
-    val lastModifiedByDeviceId: String
+    val lastModifiedByDeviceId: String,
+    /**
+     * Étagère de la note (clés `shelf` et `shelfUpdatedAt`). Null : la copie n'a
+     * pas les clés (écrite par une 0.7.0), son étagère est inconnue. Toujours
+     * écrite, `null` compris ([CloudJsonCoder.encodeNote]).
+     */
+    val shelf: ShelfState? = null
 ) {
+    /** Note sécurisée (en-tête « vault » ou texte scellé), comme [Note.isVault]. */
+    val isVaultNote: Boolean
+        get() = keyword == VaultEnvelope.KEYWORD || VaultEnvelope.isSealed(content)
+
+    /** Mêmes champs de texte (tout sauf l'étagère). */
+    fun hasSameText(other: CloudNoteDto): Boolean = copy(shelf = null) == other.copy(shelf = null)
+
+    /**
+     * La même version avec un autre texte et une autre date (absorption d'une
+     * ligne de thème) : l'appareil d'origine ne change pas.
+     */
+    fun withText(newContent: String, newUpdatedAt: Long): CloudNoteDto =
+        copy(content = newContent, keyword = Note(content = newContent).detectKeyword(), updatedAt = newUpdatedAt)
+
     fun toNote(existingId: Long?, lastSyncedAt: Long?): Note {
+        val known = shelf ?: ShelfState.NEVER
         return Note(
             id = existingId ?: 0,
             uuid = uuid,
@@ -42,7 +65,9 @@ data class CloudNoteDto(
             lastSyncedAt = lastSyncedAt,
             lastModifiedByDeviceId = lastModifiedByDeviceId,
             createdAt = createdAt,
-            updatedAt = updatedAt
+            updatedAt = updatedAt,
+            shelf = (if (isVaultNote) null else known.name).orEmpty(),
+            shelfUpdatedAt = known.updatedAt
         )
     }
 
@@ -73,6 +98,13 @@ data class CloudNoteDto(
         add(createdAt.toString())
         add(updatedAt.toString())
         add(lastModifiedByDeviceId)
+        // L'étagère n'entre dans l'empreinte qu'une fois la note rangée : une
+        // note jamais rangée garde l'empreinte de la 0.7.0 (rien ne repart).
+        val shelfDate = shelf?.updatedAt
+        if (shelf != null && shelfDate != null) {
+            add(shelf.name ?: "")
+            add(shelfDate.toString())
+        }
         return MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()).joinToString("") { "%02x".format(it) }
     }
 
@@ -107,7 +139,10 @@ data class CloudNoteDto(
                 deletedAt = note.deletedAt,
                 createdAt = note.createdAt,
                 updatedAt = note.updatedAt,
-                lastModifiedByDeviceId = note.lastModifiedByDeviceId
+                lastModifiedByDeviceId = note.lastModifiedByDeviceId,
+                // Une note d'ici connaît toujours son étagère ; une note du coffre
+                // n'a jamais de nom en clair, ni en base ni sur le fil.
+                shelf = ShelfState(note.shelfName, note.shelfUpdatedAt)
             )
         }
     }
@@ -260,17 +295,30 @@ object CloudJsonCoder {
             .put("createdAt", formatInstant(createdAt))
             .put("updatedAt", formatInstant(updatedAt))
             .put("lastModifiedByDeviceId", lastModifiedByDeviceId)
+            // Toujours les deux clés, null compris : une clé absente veut dire « 0.7.0 ».
+            .put("shelf", (if (isVaultNote) null else shelf?.name) ?: JSONObject.NULL)
+            .put("shelfUpdatedAt", shelf?.updatedAt?.let { formatInstant(it) } ?: JSONObject.NULL)
     }
 
     private fun JSONObject.toCloudNoteDto(): CloudNoteDto {
         // L'UUID devient un nom de dossier et de fichier : seule porte d'entrée.
         val uuid = getString("uuid")
         if (!NoteIdentifier.isValidUuid(uuid)) throw InvalidNoteIdentifierException()
+        val content = optString("content")
+        val keyword = optString("keyword")
+        val shelf = if (has("shelf") || has("shelfUpdatedAt")) {
+            // Un nom illisible (autre type) vaut « pas d'étagère », pas une note refusée.
+            val name = if (isNull("shelf")) null else opt("shelf") as? String
+            val date = if (isNull("shelfUpdatedAt")) null else parseInstant(getString("shelfUpdatedAt"))
+            // Reçue pour une note du coffre : le nom est ignoré.
+            val vault = keyword == VaultEnvelope.KEYWORD || VaultEnvelope.isSealed(content)
+            ShelfState(if (vault) null else name, date)
+        } else null
         return CloudNoteDto(
             schemaVersion = optInt("schemaVersion", 1),
             uuid = uuid,
-            content = optString("content"),
-            keyword = optString("keyword"),
+            content = content,
+            keyword = keyword,
             title = optString("title"),
             position = optInt("position", 0),
             isPinned = optBoolean("isPinned", false),
@@ -279,7 +327,8 @@ object CloudJsonCoder {
             deletedAt = if (isNull("deletedAt")) null else parseInstant(getString("deletedAt")),
             createdAt = parseInstant(getString("createdAt")),
             updatedAt = parseInstant(getString("updatedAt")),
-            lastModifiedByDeviceId = optString("lastModifiedByDeviceId")
+            lastModifiedByDeviceId = optString("lastModifiedByDeviceId"),
+            shelf = shelf
         )
     }
 }
@@ -331,19 +380,34 @@ object SyncMergePolicy {
      * à envoyer ; sinon seulement si celle d'ici l'emporte. Le cas « fichier
      * inchangé sur le serveur » ne passe pas par ici ([NextcloudSyncState]).
      * Même règle que macOS (SyncEngine.shouldUploadLocal).
+     *
+     * L'étagère compte à part : la note part aussi quand son étagère l'emporte
+     * sur celle de la copie ([NoteShelves.wins]). Une copie sans les clés
+     * (écrite par une 0.7.0) n'a pas d'avis : avec Nextcloud, une note rangée
+     * part une fois pour remettre son étagère dans le fichier ; en Wi-Fi
+     * ([ShelfUploadPolicy.LAN]), rien ne part, sinon chaque passe renverrait
+     * toutes les notes rangées à un Mac resté en 0.7.0.
      */
-    fun shouldUploadLocal(local: CloudNoteDto, remote: CloudNoteDto?): Boolean =
-        remote == null || (local != remote && isStrictlyNewer(local, remote))
+    fun shouldUploadLocal(local: CloudNoteDto, remote: CloudNoteDto?, policy: ShelfUploadPolicy = ShelfUploadPolicy.NEXTCLOUD): Boolean {
+        if (remote == null) return true
+        if (!local.hasSameText(remote) && isStrictlyNewer(local, remote)) return true
+        val mine = local.shelf ?: ShelfState.NEVER
+        val theirs = remote.shelf ?: return policy == ShelfUploadPolicy.NEXTCLOUD && mine.updatedAt != null
+        return mine != theirs && NoteShelves.wins(mine, theirs)
+    }
+
+    /** Où va la note : Nextcloud (une copie 0.7.0 reçoit l'étagère une fois) ou Wi-Fi (jamais pour une 0.7.0). */
+    enum class ShelfUploadPolicy { NEXTCLOUD, LAN }
 
     /**
-     * Ce qu'il faut écrire en base pour une note reçue : elle-même si elle
-     * l'emporte sur la ligne actuelle ([current], null si la note n'existe pas
-     * ici), sinon null — la ligne reste telle quelle.
+     * Ce qu'il faut écrire en base pour une note reçue ([NoteShelves.mergedVersion] :
+     * le texte gagnant, l'étagère fusionnée à part) ; null si cela ne change
+     * rien à la ligne actuelle ([current], null si la note n'existe pas ici).
      */
     fun versionToWrite(current: CloudNoteDto?, incoming: CloudNoteDto): CloudNoteDto? {
-        if (current == null) return incoming
-        val winner = resolveConflict(current, incoming)
-        return if (winner == current) null else winner
+        val merged = NoteShelves.mergedVersion(current, incoming)
+        // Une ligne d'ici connaît toujours son étagère (absente : jamais rangée).
+        return if (current != null && merged == current.copy(shelf = current.shelf ?: ShelfState.NEVER)) null else merged
     }
 
     /** Les suppressions sont gardées 30 jours : ensuite purgées, et plus échangées. */

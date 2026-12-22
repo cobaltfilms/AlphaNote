@@ -2,6 +2,7 @@ package be.cobaltfilms.alphanote.sync
 
 import android.content.Context
 import be.cobaltfilms.alphanote.data.NoteRepository
+import be.cobaltfilms.alphanote.data.ShelfMigration
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
 import be.cobaltfilms.alphanote.model.Note
@@ -137,6 +138,7 @@ class SyncEngine(
         return gate.exclusive {
             _state.value = SyncRunState.BackingUp
             try {
+                ShelfMigration.ensure(appContext, repository)
                 val now = System.currentTimeMillis()
                 val backup = BackupDto(
                     deviceId = DeviceIdentity.currentDeviceId(appContext),
@@ -160,6 +162,7 @@ class SyncEngine(
         val restored = gate.exclusive {
             _state.value = SyncRunState.Restoring
             try {
+                ShelfMigration.ensure(appContext, repository)
                 val now = System.currentTimeMillis()
                 val backup = makeClient().fetchLatestBackup()
                 val local = repository.getAllIncludingDeleted().associateBy { it.uuid }
@@ -200,6 +203,9 @@ class SyncEngine(
         _state.value = SyncRunState.Syncing
 
         try {
+            // Jamais de synchro avant le passage aux étagères (une fois par appareil),
+            // même lancée hors de l'app ([syncOnce]).
+            ShelfMigration.ensure(appContext, repository)
             val settings = settingsRepository.currentSettings()
             val client = makeClient()
             val etagScope = "${settings.nextcloudUsername.trim()}@${settings.nextcloudServerUrl.trim()}"
@@ -448,7 +454,7 @@ class NextcloudNotesPass(
             if (merged.written) received++
             // Supprimée ailleurs : ses pièces jointes ne restent pas sur ce téléphone.
             if (merged.deletedHere) notes.removeAttachments(copy.uuid)
-            if (!SyncMergePolicy.shouldUploadLocal(merged.stored, copy)) state.record(copy.uuid, etag, merged.stored, now)
+            if (!SyncMergePolicy.shouldUploadLocal(merged.stored, copy, SyncMergePolicy.ShelfUploadPolicy.NEXTCLOUD)) state.record(copy.uuid, etag, merged.stored, now)
             return merged
         }
 
@@ -502,7 +508,7 @@ class NextcloudNotesPass(
                         Fetch.Unreadable -> return Upload.REFUSED
                     }
                     val merged = apply(payload.dto, payload.etag) ?: return Upload.REFUSED
-                    if (!SyncMergePolicy.shouldUploadLocal(merged.stored, payload.dto)) return Upload.NOT_NEEDED
+                    if (!SyncMergePolicy.shouldUploadLocal(merged.stored, payload.dto, SyncMergePolicy.ShelfUploadPolicy.NEXTCLOUD)) return Upload.NOT_NEEDED
                     // Ce qui l'emporte maintenant passe le même filet que la première version.
                     if (merged.stored.exposesVaultText) return Upload.WITHHELD
                     dto = merged.stored
@@ -529,7 +535,7 @@ class NextcloudNotesPass(
             val copy = copies[note.uuid]
             val knownEtag = remoteEtags[note.uuid]
             val mustUpload = when {
-                copy != null -> SyncMergePolicy.shouldUploadLocal(local, copy)
+                copy != null -> SyncMergePolicy.shouldUploadLocal(local, copy, SyncMergePolicy.ShelfUploadPolicy.NEXTCLOUD)
                 // Fichier inchangé sur le serveur : envoyée si elle a changé ici depuis.
                 knownEtag != null && state.etags[note.uuid] == knownEtag -> local.syncSignature() != state.signatures[note.uuid]
                 else -> true // absente du serveur

@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import be.cobaltfilms.alphanote.domain.EmptyNotes
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteIdentifier
+import be.cobaltfilms.alphanote.domain.NoteShelves
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.sync.CloudNoteDto
@@ -67,40 +68,136 @@ class NoteRepository internal constructor(
     suspend fun purgeJournal() = withContext(Dispatchers.IO) { journalPurger() }
     suspend fun getNoteByUuid(uuid: String): Note? = dao.getByUuid(uuid)
 
-    suspend fun createNote(content: String = "", keyword: String = "", title: String = "", uuid: String = UUID.randomUUID().toString().lowercase()): Note {
+    /**
+     * Nouvelle note d'ici (barre, partage, nouvelle note avec texte). [shelf] :
+     * son étagère (copie), rangée maintenant ; jamais pour une note du coffre.
+     * Sans [shelf], une ligne « thème : X » de [content] est absorbée tout de
+     * suite ([NoteShelves.absorb], sans texte d'avant) : le texte la perd,
+     * l'étagère devient X. [absorbThemeLine] faux : le texte est gardé tel quel (copie).
+     */
+    suspend fun createNote(
+        content: String = "", keyword: String = "", title: String = "", uuid: String = UUID.randomUUID().toString().lowercase(),
+        shelf: String? = null, absorbThemeLine: Boolean = true
+    ): Note {
         val now = System.currentTimeMillis()
+        val absorbed = if (shelf == null && absorbThemeLine && !Note(content = content, keyword = keyword.ifEmpty { Note(content = content).detectKeyword() }).isVault)
+            NoteShelves.absorb(content, previous = null) else null
+        @Suppress("NAME_SHADOWING") val content = absorbed?.content ?: content
+        @Suppress("NAME_SHADOWING") val shelf = shelf ?: absorbed?.shelf
         val probe = Note(content = content)
+        val resolvedKeyword = keyword.ifEmpty { probe.detectKeyword() }
+        val shelfName = NoteShelves.normalizedName(shelf)?.takeUnless { Note(content = content, keyword = resolvedKeyword).isVault }
         val note = Note(
             uuid = uuid,
             content = content,
-            keyword = keyword.ifEmpty { probe.detectKeyword() },
+            keyword = resolvedKeyword,
             title = title,
             position = dao.nextPosition(),
             lastModifiedByDeviceId = deviceId,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            shelf = shelfName.orEmpty(),
+            shelfUpdatedAt = shelfName?.let { now }
         )
         val id = dao.insert(note)
         return note.copy(id = id)
     }
 
-    /** Met à jour une note ; le mot-clé est redétecté depuis la première ligne. */
+    /**
+     * Met à jour une note ; le mot-clé est redétecté depuis la première ligne.
+     * Tout sauf l'étagère ([NoteDao.updateExceptShelf]) : celle de [note] peut
+     * être en retard ; la note rendue porte celle de la base. Une note qui
+     * passe au coffre perd son étagère ([NoteDao.clearShelf]).
+     */
     suspend fun updateNote(note: Note): Note {
+        val now = System.currentTimeMillis()
         val updated = note.copy(
             keyword = note.detectKeyword(),
             lastModifiedByDeviceId = deviceId,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = now
         )
-        dao.update(updated)
-        return updated
+        return inTransaction {
+            dao.updateExceptShelf(NoteWithoutShelf.of(updated))
+            if (updated.isVault) dao.clearShelf(updated.id, now)
+            val stored = dao.getById(updated.id)
+            if (stored == null) updated else updated.copy(shelf = stored.shelf, shelfUpdatedAt = stored.shelfUpdatedAt)
+        }
     }
 
     /** Enregistre une frappe : le texte seulement ([NoteDao.updateTypedText]). Rend la note telle qu'écrite. */
     suspend fun saveTypedText(note: Note): Note {
         val keyword = note.detectKeyword()
         val now = System.currentTimeMillis()
-        dao.updateTypedText(note.id, note.content, keyword, deviceId, now)
-        return note.copy(keyword = keyword, lastModifiedByDeviceId = deviceId, updatedAt = now, isDeleted = false, deletedAt = null)
+        val written = note.copy(keyword = keyword, lastModifiedByDeviceId = deviceId, updatedAt = now, isDeleted = false, deletedAt = null)
+        return inTransaction {
+            dao.updateTypedText(note.id, note.content, keyword, deviceId, now)
+            // « vault » tapé en première ligne : la note entre au coffre, son étagère tombe.
+            if (written.isVault && dao.clearShelf(note.id, now) > 0) {
+                written.copy(shelf = "", shelfUpdatedAt = dao.getById(note.id)?.shelfUpdatedAt ?: now)
+            } else written
+        }
+    }
+
+    /**
+     * Range la note [note] sur l'étagère [shelf] (null ou vide : la retire),
+     * datée de maintenant. Seules l'étagère et sa date changent : ni le texte,
+     * ni `updatedAt`, ni `lastModifiedByDeviceId` (pas de conflit de texte).
+     * Rend la note enregistrée, ou null : note introuvable, supprimée, du coffre,
+     * ou déjà sur cette étagère (rien n'est écrit).
+     */
+    suspend fun setShelf(note: Note, shelf: String?, now: Long = System.currentTimeMillis()): Note? = inTransaction {
+        val fresh = dao.getById(note.id)
+        if (fresh == null || fresh.isDeleted || fresh.isVault) return@inTransaction null
+        val name = NoteShelves.normalizedName(shelf).orEmpty()
+        // Rien à changer : même étagère, ou retrait d'une note sans étagère (pas de date inutile).
+        if (name == fresh.shelfName.orEmpty()) return@inTransaction null
+        // Toujours après le rangement d'avant, même daté par une horloge en avance.
+        val at = NoteShelves.stamp(now, fresh.shelfUpdatedAt)
+        dao.setShelf(fresh.id, name, at)
+        fresh.copy(shelf = name, shelfUpdatedAt = at)
+    }
+
+    /**
+     * Raccourci « thème : X » quand on quitte la note [id] (décision Q4), en une
+     * transaction : la ligne est relue au moment d'écrire, la ligne tapée
+     * depuis [baseline] (le texte à l'ouverture) est cherchée dans ce texte-là
+     * ([NoteShelves.absorb]), et le texte et l'étagère s'écrivent ensemble. Le
+     * texte change comme une frappe (maintenant, cet appareil) ; l'étagère est
+     * datée de maintenant, après la précédente ([NoteShelves.stamp]). Rien
+     * n'est écrit (null) si la note a disparu, est supprimée ou du coffre, ou
+     * si son texte n'a plus de ligne à absorber (une synchro l'a remplacé entre
+     * deux) : une note supprimée ne revit jamais ici.
+     */
+    suspend fun absorbTypedThemeLine(id: Long, baseline: String?, now: Long = System.currentTimeMillis()): Note? = inTransaction {
+        val fresh = dao.getById(id)
+        if (fresh == null || fresh.isDeleted || fresh.isVault) return@inTransaction null
+        val absorbed = NoteShelves.absorb(fresh.content, baseline) ?: return@inTransaction null
+        val keyword = Note.detectedKeyword(absorbed.content)
+        val at = NoteShelves.stamp(now, fresh.shelfUpdatedAt)
+        dao.updateTypedText(id, absorbed.content, keyword, deviceId, now)
+        dao.setShelf(id, absorbed.shelf, at)
+        fresh.copy(
+            content = absorbed.content, keyword = keyword, updatedAt = now, lastModifiedByDeviceId = deviceId,
+            shelf = absorbed.shelf, shelfUpdatedAt = at
+        )
+    }
+
+    /**
+     * Passage aux étagères (au lancement, avant la première synchro,
+     * [ShelfMigration]) : la ligne « thème : … » de chaque note active ou
+     * archivée de texte ordinaire, hors coffre, jamais rangée, devient son
+     * étagère ([NoteShelves.migrated]). En une transaction ; rejouée, elle ne
+     * change rien. Rend le nombre de notes rangées.
+     */
+    suspend fun migrateShelves(): Int = inTransaction {
+        var count = 0
+        for (note in dao.getAllIncludingDeleted()) {
+            val migrated = NoteShelves.migrated(note) ?: continue
+            count += dao.applyShelfMigration(
+                migrated.id, migrated.content, migrated.keyword, migrated.updatedAt, migrated.shelf, checkNotNull(migrated.shelfUpdatedAt)
+            )
+        }
+        count
     }
 
     suspend fun deleteNote(note: Note) { if (note.id > 0) dao.softDelete(note.id, deviceId) }
@@ -125,7 +222,8 @@ class NoteRepository internal constructor(
         val content = if (attachmentsRoot == null || note.isVault || stored.isVault) stored.content
         else withContext(Dispatchers.IO) { NoteAttachments.copyingAttachments(stored.content, stored.uuid, uuid, attachmentsRoot) }
         return try {
-            createNote(content = content, keyword = stored.keyword, title = stored.title, uuid = uuid)
+            // La copie garde l'étagère, rangée maintenant (comme sa ligne de thème avant).
+            createNote(content = content, keyword = stored.keyword, title = stored.title, uuid = uuid, shelf = stored.shelfName, absorbThemeLine = false)
         } catch (failure: Exception) {
             // Copie pas enregistrée : ses fichiers, déjà copiés, ne restent pas orphelins.
             if (attachmentsRoot != null) withContext(Dispatchers.IO + NonCancellable) { NoteAttachments.removeAllIn(attachmentsRoot, uuid) }
@@ -169,7 +267,10 @@ class NoteRepository internal constructor(
                         content = note.content, keyword = note.keyword, title = note.title, position = note.position,
                         isPinned = note.isPinned, archived = note.archived, isDeleted = note.isDeleted, deletedAt = note.deletedAt,
                         lastSyncedAt = lastSyncedAt, lastModifiedByDeviceId = note.lastModifiedByDeviceId,
-                        createdAt = note.createdAt, updatedAt = note.updatedAt
+                        createdAt = note.createdAt, updatedAt = note.updatedAt,
+                        // Étagère fusionnée à part (NoteShelves.mergedVersion), relue dans cette transaction.
+                        shelf = (if (note.isVaultNote) null else note.shelf?.name).orEmpty(),
+                        shelfUpdatedAt = note.shelf?.updatedAt
                     ))
                     SyncMergeResult(note, written = true, deletedHere = note.isDeleted && !existing.isDeleted)
                 }

@@ -170,7 +170,7 @@ final class OrganizerTests: XCTestCase {
     func testCandidatesSkipVaultThemedAndEmptyNotes() {
         let notes = [
             note("Une note à ranger", uuid: "a"),
-            note("Déjà rangée\nthème : Cuisine", uuid: "b"),
+            { var n = note("Déjà rangée", uuid: "b"); n.shelf = "Cuisine"; return n }(),
             note("vault\nsecret", uuid: "c"),
             note("  \n", uuid: "d"),
         ]

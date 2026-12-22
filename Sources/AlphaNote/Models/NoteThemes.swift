@@ -2,15 +2,18 @@ import Foundation
 
 /// Thème d'une note, pour ranger la liste par sujets.
 ///
-/// Un thème choisi est une ligne du texte, comme un rappel :
+/// Depuis le Lot E, le thème choisi est l'**étagère** de la note, un champ hors
+/// du texte (`Note.shelf`, `NoteShelves`). La ligne d'avant reste comprise :
 ///
 ///     thème : Recettes
 ///
-/// Le texte se synchronise tel quel, donc le thème aussi, sans champ en plus.
-/// Même format et mêmes règles que la version Android (`domain/NoteThemes.kt`).
+/// tapée dans une note, elle devient l'étagère quand on quitte la note ; écrite
+/// par une 0.7.0 ou importée, elle est absorbée de même. Ces fonctions lisent et
+/// écrivent cette ligne (migration, absorption, export Markdown). Même format et
+/// mêmes règles que la version Android (`domain/NoteThemes.kt`).
 ///
-/// Une note sans cette ligne reçoit un thème **proposé**, calculé sur l'appareil
-/// (`ThemeSorter`) : jamais écrit dans la note, jamais envoyé sur le réseau.
+/// Une note sans étagère reçoit un thème **proposé**, calculé sur l'appareil
+/// (`ThemeSorter`) : jamais enregistré, jamais envoyé sur le réseau.
 enum NoteThemes {
     /// Section des notes qu'aucune règle ne range.
     static let none = "Sans thème"
@@ -31,6 +34,14 @@ enum NoteThemes {
             if let name = name(inLine: raw) { return name }
         }
         return nil
+    }
+
+    /// Nom tel qu'il est écrit dans une ligne de thème (sans les espaces qui
+    /// l'entourent, rien d'autre de changé), nil si la ligne n'en est pas une.
+    static func writtenName(inLine raw: String) -> String? {
+        guard let match = line.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let range = Range(match.range(at: 1), in: raw) else { return nil }
+        return String(raw[range])
     }
 
     /// Nom porté par une ligne de thème, nil si la ligne n'en est pas une ou s'il est vide.
@@ -135,9 +146,9 @@ enum NoteThemes {
 /// Classement local et déterministe des notes par thème — aucune IA, aucun
 /// réseau, même résultat sur chaque appareil (port Android : `ThemeSorter.kt`).
 ///
-/// Pour une note sans thème écrit, dans l'ordre :
+/// Pour une note sans étagère, dans l'ordre :
 /// 1. **par l'exemple** : elle ressemble (mots pondérés TF-IDF, cosinus) aux
-///    notes qui portent déjà un thème écrit — ranger quelques notes à la main
+///    notes déjà rangées sur une étagère — ranger quelques notes à la main
 ///    apprend le thème aux autres ;
 /// 2. **par le vocabulaire** : un catalogue de thèmes courants, chacun avec ses
 ///    mots (français et anglais) ;
@@ -150,12 +161,15 @@ enum ThemeSorter {
         let title: String
         let content: String
         let keyword: String
+        /// Étagère de la note (`Note.shelf`) : le thème choisi, qui apprend aux autres.
+        let shelf: String?
 
-        init(uuid: String, title: String, content: String, keyword: String) {
+        init(uuid: String, title: String, content: String, keyword: String, shelf: String? = nil) {
             self.uuid = uuid
             self.title = title
             self.content = content
             self.keyword = keyword
+            self.shelf = NoteShelves.normalizedName(shelf)
         }
     }
 
@@ -175,7 +189,7 @@ enum ThemeSorter {
 
         let prepared = items.map { item -> (Item, [String], [String], String?) in
             let text = NoteThemes.classifiableText(title: item.title, content: item.content)
-            return (item, tokens(text.title), tokens(text.body), NoteThemes.explicit(in: item.content))
+            return (item, tokens(text.title), tokens(text.body), item.shelf)
         }
 
         // Fréquence documentaire sur toutes les notes.

@@ -54,7 +54,7 @@ import be.cobaltfilms.alphanote.domain.NumberStyle
 import be.cobaltfilms.alphanote.domain.EmptyNotes
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteGrouping
-import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.NoteShelves
 import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.domain.RecipeIngredientExtractor
 import be.cobaltfilms.alphanote.domain.Reminders
@@ -309,6 +309,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             VaultKeyring.isUnlocked.collectLatest { unlocked -> if (unlocked) onVaultOpened() else onVaultClosed() }
         }
         viewModelScope.launch {
+            // Avant toute synchro : les lignes « thème : … » deviennent des
+            // étagères, une fois par appareil (chaque passe l'attend aussi).
+            runCatching { be.cobaltfilms.alphanote.data.ShelfMigration.ensure(application, repository) }
             // Avant toute synchro : les notes à identifiant invalide (reçues
             // avant le correctif) sont renumérotées, sans rien supprimer.
             val quarantined = runCatching { repository.quarantineInvalidUuids() }.getOrDefault(0)
@@ -353,7 +356,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 // Recalcul différé : une rafale de sauvegardes ne relance pas le classement à chaque fois.
                 if (_themeByUuid.value.isNotEmpty()) delay(THEME_REFRESH_DELAY_MS)
                 // Une note sécurisée n'est jamais classée : son texte est chiffré.
-                val items = notes.filter { !it.isVault }.map { ThemeSorter.Item(it.uuid, it.title, it.content, it.keyword) }
+                val items = notes.filter { !it.isVault }.map { ThemeSorter.Item(it.uuid, it.title, it.content, it.keyword, it.shelfName) }
                 val themes = withContext(Dispatchers.Default) { ThemeSorter.assign(items) }
                 if (themes != _themeByUuid.value) _themeByUuid.value = themes
             }
@@ -414,12 +417,58 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         requestedNoteId = noteId
         viewModelScope.launch {
             flush()
+            // Une autre note : celle qu'on quitte range sa ligne « thème : X » tapée.
+            openedText?.first?.takeIf { it != noteId }?.let { absorbTypedTheme(it) }
             // Note qui attend le coffre : son texte, pas la ligne enregistrée (plus ancienne).
             val opened = waitingVaultNotes[noteId] ?: repository.getNoteById(noteId)?.let { displayable(it) }
             // Une frappe arrivée pendant cette lecture (même note) reste à l'écran.
             val typing = dirtyNote?.id == noteId || savesInFlight > 0
-            if (requestedNoteId == noteId) _currentNote.value = OpenNoteRefresh.opening(_currentNote.value, opened, typing)
+            if (requestedNoteId == noteId) {
+                _currentNote.value = OpenNoteRefresh.opening(_currentNote.value, opened, typing)
+                if (openedText?.first != noteId) openedText = _currentNote.value?.let { it.id to it.content }
+            }
         }
+    }
+
+    /**
+     * La note ouverte et son texte à l'ouverture (ou après la dernière version
+     * reçue d'ailleurs) : une ligne « thème : X » tapée depuis est absorbée
+     * quand on la quitte ([absorbTypedTheme]), jamais pendant la frappe.
+     */
+    private var openedText: Pair<Long, String>? = null
+
+    /**
+     * Raccourci « thème : X » (décision Q4) : quand on quitte la note [noteId]
+     * (retour, autre note, arrière-plan), une ligne de thème tapée depuis
+     * l'ouverture ([NoteShelves.absorb]) quitte le texte (une frappe ordinaire :
+     * maintenant, cet appareil) et devient l'étagère, rangée maintenant.
+     * Rend vrai si une ligne a été absorbée.
+     */
+    private suspend fun absorbTypedTheme(noteId: Long): Boolean {
+        val (id, baseline) = openedText ?: return false
+        if (id != noteId) return false
+        flush()
+        if (waitingVaultNotes.containsKey(noteId)) return false
+        // Relue, calculée et écrite en une transaction (texte et étagère ensemble) :
+        // une synchro arrivée entre-temps ou une suppression ne sont jamais écrasées.
+        val saved = withContext(NonCancellable) { repository.absorbTypedThemeLine(noteId, baseline) }
+        if (saved == null) {
+            repository.getNoteById(noteId)?.let { openedText = id to it.content }
+            return false
+        }
+        withContext(NonCancellable) {
+            openedText = id to saved.content
+            scheduleReminders(saved)
+            val shown = _currentNote.value
+            if (shown?.id == noteId && dirtyNote == null) {
+                _currentNote.value = shown.copy(
+                    content = saved.content, keyword = saved.keyword, updatedAt = saved.updatedAt,
+                    lastModifiedByDeviceId = saved.lastModifiedByDeviceId, shelf = saved.shelf, shelfUpdatedAt = saved.shelfUpdatedAt
+                )
+            }
+            noteChanged()
+        }
+        return true
     }
 
     /**
@@ -438,7 +487,12 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             val fresh = stored?.let { waitingVaultNotes[noteId] ?: displayable(it) }
             when (val action = OpenNoteRefresh.decide(shown, fresh, editing, deviceId)) {
                 OpenNoteRefresh.Action.Keep -> false
-                is OpenNoteRefresh.Action.Show -> { _currentNote.value = action.note; false }
+                is OpenNoteRefresh.Action.Show -> {
+                    _currentNote.value = action.note
+                    // Version reçue d'ailleurs : une ligne de thème qu'elle porte n'a pas été tapée ici.
+                    if (openedText?.first == noteId && action.note.content != shown?.content) openedText = noteId to action.note.content
+                    false
+                }
                 OpenNoteRefresh.Action.Gone -> {
                     _currentNote.value = null
                     showToastAfterLeaving(OpenNoteRefresh.deletedElsewhereMessage(shown?.effectiveTitle.orEmpty()))
@@ -459,7 +513,12 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             stopVoiceNote()
             voicePlayer.stop()
         }
-        viewModelScope.launch { flush() }
+        val leaving = _currentNote.value?.id
+        viewModelScope.launch {
+            flush()
+            // Note quittée (retour, arrière-plan) : sa ligne « thème : X » tapée devient l'étagère.
+            if (!recreating && leaving != null) absorbTypedTheme(leaving)
+        }
     }
 
     /**
@@ -605,15 +664,22 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Thèmes ----
 
-    /** Écrit le thème dans la note (`null` : retire la ligne, le thème redevient proposé). */
+    /**
+     * Range la note sur l'étagère [theme] (`null` : la retire, le thème redevient
+     * proposé). Seules l'étagère et sa date changent ([NoteRepository.setShelf]) :
+     * ni le texte, ni la date de la note. Une ligne « thème : … » tapée et pas
+     * encore absorbée l'est d'abord, puis l'étagère choisie l'emporte.
+     */
     fun setTheme(note: Note, theme: String?) {
         if (note.isVault) return
         viewModelScope.launch {
             flush()
+            absorbTypedTheme(note.id)
             val fresh = repository.getNoteById(note.id) ?: return@launch
             if (fresh.isVault) return@launch
-            val content = NoteThemes.settingTheme(theme, fresh.content)
-            if (content != fresh.content) replaceCurrent(fresh, content)
+            val saved = repository.setShelf(fresh, theme) ?: return@launch
+            updateShownFlags(note.id) { it.copy(shelf = saved.shelf, shelfUpdatedAt = saved.shelfUpdatedAt) }
+            noteChanged()
         }
     }
 
@@ -643,7 +709,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Envoie au serveur JEV les notes sans thème écrit (jamais les notes
-     * sécurisées) et écrit le rayon décidé dans chacune (`thème : …`).
+     * sécurisées) et range chacune sur le rayon décidé (son étagère, hors du texte).
      * Déclenché par l'utilisateur seulement.
      */
     fun classifyWithJev(transport: JEVTransport = OkHttpJEVTransport) {
@@ -679,9 +745,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             for ((uuid, theme) in outcome.themes) {
                 // Relue : la note a pu être rangée à la main ou supprimée entre-temps.
                 val fresh = repository.getNoteByUuid(uuid) ?: continue
-                if (fresh.isDeleted || fresh.isVault || NoteThemes.explicit(fresh.content) != null) continue
-                val saved = repository.updateNote(fresh.copy(content = NoteThemes.settingTheme(theme, fresh.content)))
-                if (_currentNote.value?.id == saved.id) _currentNote.value = saved
+                if (fresh.isDeleted || fresh.isVault || fresh.shelfName != null) continue
+                // L'étagère seule : jamais une ligne dans le texte, ni la date de la note.
+                val saved = repository.setShelf(fresh, theme) ?: continue
+                updateShownFlags(saved.id) { it.copy(shelf = saved.shelf, shelfUpdatedAt = saved.shelfUpdatedAt) }
                 written++
             }
             // Une seule notification de synchro pour tout le rangement.
@@ -1974,9 +2041,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun exportMarkdown(): String {
         flush()
-        return repository.getAllNotDeleted().joinToString("\n\n---\n\n") { note ->
-            "# ${note.effectiveTitle.ifEmpty { "Note sans titre" }}\n\n${note.content}"
-        }
+        return markdownExport(repository.getAllNotDeleted())
     }
 
     // ---- Divers ----
@@ -1989,6 +2054,17 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        /**
+         * Export Markdown : chaque note sous son titre ; son étagère en dernière
+         * ligne « thème : X », avant les pièces jointes qui ferment la note
+         * ([NoteShelves.markdownText] ; pas de ligne pour une note à mode).
+         * Le fichier se réimporte tel quel : la ligne finale redevient
+         * l'étagère ([NoteShelves.finalLine]).
+         */
+        internal fun markdownExport(notes: List<Note>): String = notes.joinToString("\n\n---\n\n") { note ->
+            "# ${note.effectiveTitle.ifEmpty { "Note sans titre" }}\n\n${NoteShelves.markdownText(note)}"
+        }
+
         const val NOTHING_APPLIED = "Aucun mode appliqué : note inchangée. AlphaNote sait calculer, faire une liste, un minuteur, un rappel daté ou passer la note en code."
 
         /** « Mode X via source — détail », et la raison de l'échec du serveur quelle que soit la source qui a répondu à sa place. */

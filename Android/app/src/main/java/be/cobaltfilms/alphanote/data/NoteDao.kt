@@ -82,8 +82,52 @@ interface NoteDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(note: Note): Long
 
+    /**
+     * La ligne entière, étagère comprise : seulement là où elle vient d'être
+     * relue dans la même transaction (fusion d'une synchro). Une mise à jour
+     * ordinaire passe par [updateExceptShelf].
+     */
     @Update
     suspend fun update(note: Note)
+
+    /**
+     * Toutes les colonnes sauf l'étagère : une copie en mémoire restée en
+     * retard ne ramène jamais une étagère en arrière (elle ne s'écrit que par
+     * [setShelf], la migration ou la fusion d'une synchro).
+     */
+    @Update(entity = Note::class)
+    suspend fun updateExceptShelf(note: NoteWithoutShelf)
+
+    /**
+     * Range (ou retire, [shelf] vide) : l'étagère et sa date seulement. Ni le
+     * texte, ni `updatedAt`, ni `lastModifiedByDeviceId` : pas de conflit de texte.
+     * Le coffre est vérifié par [NoteRepository.setShelf], qui relit la ligne
+     * dans la même transaction (une note du coffre n'a jamais d'étagère).
+     */
+    @Query("UPDATE note SET aiSummary = :shelf, aiLastProcessedAt = :at WHERE id = :id")
+    suspend fun setShelf(id: Long, shelf: String, at: Long): Int
+
+    /**
+     * Une note qui passe au coffre perd son étagère, datée de [now] (et après
+     * le rangement d'avant, NoteShelves.stamp) pour que le retrait se propage.
+     * Rien quand elle n'en avait pas.
+     */
+    @Query("""
+        UPDATE note SET aiSummary = '', aiLastProcessedAt = MAX(:now, COALESCE(aiLastProcessedAt + 1, :now))
+        WHERE id = :id AND aiSummary != ''
+    """)
+    suspend fun clearShelf(id: Long, now: Long): Int
+
+    /**
+     * Migration des étagères (NoteShelves.migrated) : seulement une note jamais
+     * rangée, même relue après coup. Rend le nombre de lignes écrites (0 ou 1).
+     */
+    @Query("""
+        UPDATE note SET content = :content, keyword = :keyword, updatedAt = :updatedAt,
+            aiSummary = :shelf, aiLastProcessedAt = :shelfUpdatedAt
+        WHERE id = :id AND aiLastProcessedAt IS NULL
+    """)
+    suspend fun applyShelfMigration(id: Long, content: String, keyword: String, updatedAt: Long, shelf: String, shelfUpdatedAt: Long): Int
 
     /**
      * Une frappe : le texte seulement. Titre, épingle, archive et état de
@@ -140,6 +184,7 @@ interface NoteDao {
         SET isDeleted = 1, deletedAt = :now, updatedAt = updatedAt + 1
         WHERE id = :id AND content = :content AND title = :title
           AND isDeleted = 0 AND archived = 0 AND isPinned = 0
+          AND (aiSummary = '' OR aiLastProcessedAt IS NULL)
           AND lastModifiedByDeviceId IN ('', :deviceId)
     """)
     suspend fun softDeleteIfStillEmpty(id: Long, content: String, title: String, deviceId: String, now: Long = System.currentTimeMillis()): Int
@@ -179,4 +224,29 @@ interface NoteDao {
     /** Récupère les notes par leur UUID (pour la synchro) */
     @Query("SELECT * FROM note WHERE uuid IN (:uuids)")
     suspend fun getByUuids(uuids: List<String>): List<Note>
+}
+
+/** Les colonnes de [Note] sans l'étagère ([NoteDao.updateExceptShelf]). */
+data class NoteWithoutShelf(
+    val id: Long,
+    val uuid: String,
+    val content: String,
+    val keyword: String,
+    val title: String,
+    val position: Int,
+    val isPinned: Boolean,
+    val archived: Boolean,
+    val isDeleted: Boolean,
+    val deletedAt: Long?,
+    val lastSyncedAt: Long?,
+    val lastModifiedByDeviceId: String,
+    val createdAt: Long,
+    val updatedAt: Long
+) {
+    companion object {
+        fun of(note: Note) = NoteWithoutShelf(
+            note.id, note.uuid, note.content, note.keyword, note.title, note.position, note.isPinned, note.archived,
+            note.isDeleted, note.deletedAt, note.lastSyncedAt, note.lastModifiedByDeviceId, note.createdAt, note.updatedAt
+        )
+    }
 }

@@ -38,6 +38,14 @@ private class FakeMac(
     var rawNoteList: String? = null
     /** Appelé quand cette note arrive, avant la fusion (quelqu'un la modifie sur le Mac entre-temps). */
     val beforePut = mutableMapOf<String, () -> Unit>()
+    /** Mac resté en 0.7.0 : il ignore les clés d'étagère, ne les garde pas et ne les écrit pas. */
+    var legacy070 = false
+    /** Notes reçues par PUT. */
+    var putCount = 0
+
+    private fun encode(dto: CloudNoteDto): JSONObject = JSONObject(CloudJsonCoder.encodeNote(dto)).also {
+        if (legacy070) { it.remove("shelf"); it.remove("shelfUpdatedAt") }
+    }
 
     private class ServerSession(val deviceId: String, val keys: LanSessionKeys, var lastCounter: Long = 0)
     private val sessions = mutableMapOf<String, ServerSession>()
@@ -137,7 +145,7 @@ private class FakeMac(
 
     private fun inner(method: String, route: String, body: String): Pair<Int, String> = when {
         method == "GET" && route == "/notes" ->
-            200 to (rawNoteList ?: JSONArray(notes.values.map { JSONObject(CloudJsonCoder.encodeNote(it)) }).toString())
+            200 to (rawNoteList ?: JSONArray(notes.values.map { encode(it) }).toString())
         method == "PUT" && route.startsWith("/notes/") -> {
             val uuid = route.removePrefix("/notes/")
             val incoming = runCatching { CloudJsonCoder.decodeNote(body, expectedUuid = uuid) }.getOrNull()
@@ -147,9 +155,13 @@ private class FakeMac(
                 503 to """{"error":"enregistrement impossible"}"""
             } else {
                 beforePut.remove(uuid)?.invoke()
-                val winner = notes[uuid]?.let { SyncMergePolicy.resolveConflict(it, incoming) } ?: incoming
+                putCount++
+                val received = if (legacy070) incoming.copy(shelf = null) else incoming
+                // Un Mac à jour fusionne l'étagère à part (NoteShelves.mergedVersion) ; une 0.7.0, le texte seul.
+                val winner = if (legacy070) notes[uuid]?.let { SyncMergePolicy.resolveConflict(it, received) } ?: received
+                    else be.cobaltfilms.alphanote.domain.NoteShelves.mergedVersion(notes[uuid], received)
                 notes[uuid] = winner
-                200 to CloudJsonCoder.encodeNote(winner)
+                200 to encode(winner).toString()
             }
         }
         else -> 404 to """{"error":"introuvable"}"""
@@ -180,7 +192,7 @@ internal class FakeNotes(initial: List<Note> = emptyList()) : SyncNoteSource {
         val write = SyncMergePolicy.versionToWrite(current, incoming)
             ?: return SyncMergeResult(checkNotNull(current), written = false, deletedHere = false)
         if (existing != null) {
-            notes[index] = write.toNote(existing.id, lastSyncedAt).copy(aiSummary = existing.aiSummary, aiLastProcessedAt = existing.aiLastProcessedAt)
+            notes[index] = write.toNote(existing.id, lastSyncedAt)
         } else {
             notes += write.toNote(nextId++, lastSyncedAt)
         }
@@ -453,7 +465,8 @@ class LanSyncClientTest {
 
         assertEquals(listOf("mac-1"), channel.fetchNotes().map { it.uuid })
         val pushed = cloudNote("phone-1", "note du téléphone", device = deviceId)
-        assertEquals(pushed, channel.pushNote(pushed))
+        // Le Mac rend la note telle qu'écrite : ce téléphone écrit toujours les clés d'étagère (null compris).
+        assertEquals(pushed.copy(shelf = be.cobaltfilms.alphanote.domain.ShelfState.NEVER), channel.pushNote(pushed))
         assertEquals("note du téléphone", mac.notes["phone-1"]?.content)
         assertEquals("une seule session pour la passe", 1, mac.sessionsOpened)
     }
@@ -793,5 +806,70 @@ class LanSyncClientTest {
         assertThrows(LanSyncException::class.java) {
             runBlocking { LanSyncEngine(FakeNotes()).sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey)) }
         }
+    }
+
+    // ---- Étagères face à un Mac en 0.7.0 (Lot E) ----
+
+    /**
+     * Un Mac resté en 0.7.0 ne garde pas les étagères : ses copies n'ont jamais
+     * les clés. Le téléphone ne lui renvoie pas ses notes rangées à chaque passe
+     * (toutes les 2 min) : seul un texte plus récent part, une fois.
+     */
+    @Test fun aLegacyMacIsNotFloodedWithShelvedNotes() = runBlocking {
+        val (mac, paired) = pairedMac()
+        mac.legacy070 = true
+        val t = 1_800_000_000_000
+        // Rangée ici, même texte des deux côtés.
+        mac.notes["rangee"] = cloudNote("rangee", "Tarte", updatedAt = t, device = deviceId)
+        // Migrée ici (ligne retirée, + 1 ms) ; le Mac a encore la ligne.
+        mac.notes["migree"] = cloudNote("migree", "Facture\nthème : Argent & papiers", updatedAt = t, device = deviceId)
+        val local = FakeNotes(listOf(
+            localNote(1, "rangee", "Tarte", updatedAt = t).copy(shelf = "Cuisine", shelfUpdatedAt = t + 5),
+            localNote(2, "migree", "Facture", updatedAt = t + 1).copy(shelf = "Argent & papiers", shelfUpdatedAt = t)
+        ))
+
+        val first = LanSyncEngine(local) { t + 100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertEquals("seule la note dont le texte a changé part", 1, first.pushed)
+        assertEquals("Facture", mac.notes["migree"]?.content)
+        for (pass in 2..4) {
+            val again = LanSyncEngine(local) { t + pass * 120_000L }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+            assertEquals("passe $pass", LanSyncEngine.Report(applied = 0, pushed = 0, refused = 0), again)
+        }
+        assertEquals(1, mac.putCount)
+        // Les étagères d'ici restent : une copie sans les clés n'a pas d'avis.
+        assertEquals("Cuisine", local.notes.single { it.uuid == "rangee" }.shelfName)
+        assertEquals("Argent & papiers", local.notes.single { it.uuid == "migree" }.shelfName)
+    }
+
+    /** Une ligne « thème : » écrite sur le Mac en 0.7.0 devient l'étagère ici, puis le texte sans elle repart une fois. */
+    @Test fun aThemeLineWrittenOnALegacyMacIsAbsorbed() = runBlocking {
+        val (mac, paired) = pairedMac()
+        mac.legacy070 = true
+        val t = 1_800_000_000_000
+        mac.notes["n"] = cloudNote("n", "Tarte\nthème : Desserts", updatedAt = t + 60_000)
+        val local = FakeNotes(listOf(localNote(1, "n", "Tarte", updatedAt = t).copy(shelf = "Cuisine", shelfUpdatedAt = t)))
+
+        LanSyncEngine(local) { t + 100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        val here = local.notes.single()
+        assertEquals("Tarte", here.content)
+        assertEquals("Desserts", here.shelfName)
+        assertEquals(t + 60_000, here.shelfUpdatedAt)
+        assertEquals(t + 60_001, here.updatedAt)
+        assertEquals("mac", here.lastModifiedByDeviceId)
+        assertEquals("Tarte", mac.notes["n"]?.content)
+        val again = LanSyncEngine(local) { t + 300_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey))
+        assertEquals(LanSyncEngine.Report(applied = 0, pushed = 0, refused = 0), again)
+    }
+
+    /** Un Mac à jour reçoit l'étagère seule (sans changement de texte), une fois. */
+    @Test fun aCurrentMacReceivesAShelfChangeOnce() = runBlocking {
+        val (mac, paired) = pairedMac()
+        val t = 1_800_000_000_000
+        mac.notes["n"] = cloudNote("n", "Tarte", updatedAt = t, device = deviceId).copy(shelf = be.cobaltfilms.alphanote.domain.ShelfState.NEVER)
+        val local = FakeNotes(listOf(localNote(1, "n", "Tarte", updatedAt = t).copy(shelf = "Cuisine", shelfUpdatedAt = t + 9)))
+        assertEquals(1, LanSyncEngine(local) { t + 100_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey)).pushed)
+        assertEquals("Cuisine", mac.notes["n"]?.shelf?.name)
+        assertEquals(t, mac.notes["n"]?.updatedAt)
+        assertEquals(0, LanSyncEngine(local) { t + 200_000 }.sync(LanSyncClient(mac).channel(peer, deviceId, paired.pairKey)).pushed)
     }
 }

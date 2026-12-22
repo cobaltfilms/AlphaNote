@@ -138,8 +138,8 @@ final class NoteIdentifierTests: XCTestCase {
 
         // Elle n'entre pas non plus en base, ni par Nextcloud ni par le Wi-Fi.
         try DatabaseManager.shared.useInMemoryDatabaseForTesting()
-        XCTAssertTrue(Note.saveFromSync(Note(uuid: "note-a", content: "la vraie")))
-        XCTAssertFalse(Note.saveFromSync(Note(uuid: "NOTE-A", content: "")))
+        XCTAssertNotNil(Note.mergeFromSync(CloudNoteDTO(note: Note(uuid: "note-a", content: "la vraie")), lastSyncedAt: nil))
+        XCTAssertNil(Note.mergeFromSync(CloudNoteDTO(note: Note(uuid: "NOTE-A", content: "")), lastSyncedAt: nil))
         XCTAssertEqual(Note.fetchAllIncludingDeleted().map(\.uuid), ["note-a"])
         XCTAssertNil(SyncEngine.uuidFromRemoteHref("/remote.php/dav/files/paul/AlphaNote/notes/NOTE-A.json"))
         XCTAssertNil(try NextcloudWebDAVClient.decodeNote(noteJSON(uuid: "NOTE-A"), expectedUUID: "NOTE-A"))
@@ -178,11 +178,11 @@ final class NoteIdentifierTests: XCTestCase {
         }
     }
 
-    func testSaveFromSyncRefusesUnsafeUUID() throws {
+    func testMergeFromSyncRefusesUnsafeUUID() throws {
         try DatabaseManager.shared.useInMemoryDatabaseForTesting()
-        XCTAssertFalse(Note.saveFromSync(Note(uuid: "../../../../Movies", content: "piège")))
+        XCTAssertNil(Note.mergeFromSync(CloudNoteDTO(note: Note(uuid: "../../../../Movies", content: "piège")), lastSyncedAt: nil))
         XCTAssertTrue(Note.fetchAllIncludingDeleted().isEmpty)
-        XCTAssertTrue(Note.saveFromSync(Note(uuid: "note-1", content: "ok")))
+        XCTAssertNotNil(Note.mergeFromSync(CloudNoteDTO(note: Note(uuid: "note-1", content: "ok")), lastSyncedAt: nil))
         XCTAssertEqual(Note.fetchAllIncludingDeleted().map(\.uuid), ["note-1"])
     }
 

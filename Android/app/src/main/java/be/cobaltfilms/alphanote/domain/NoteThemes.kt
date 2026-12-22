@@ -9,11 +9,11 @@ import kotlin.math.sqrt
 /**
  * Thème d'une note, pour ranger la liste par sujets.
  *
- * Un thème choisi est une ligne du texte, comme un rappel :
- *
- *     thème : Recettes
- *
- * Le texte se synchronise tel quel, donc le thème aussi, sans champ en plus.
+ * Un thème choisi est l'étagère de la note, hors de son texte ([NoteShelves],
+ * Note.shelf). La ligne « thème : Recettes » reste un raccourci : tapée,
+ * importée ou reçue d'une 0.7.0, elle est absorbée dans l'étagère
+ * ([NoteShelves.absorb]) ; ces outils de ligne servent à cette absorption, à
+ * l'export Markdown et à reconnaître la ligne comme structure en attendant.
  * Même format et mêmes règles que la version Apple (`Models/NoteThemes.swift`).
  *
  * Une note sans cette ligne reçoit un thème **proposé**, calculé sur l'appareil
@@ -35,6 +35,18 @@ object NoteThemes {
             nameInLine(raw)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * Nom tel qu'il est écrit dans une ligne de thème (sans les espaces qui
+     * l'entourent, rien d'autre de changé : un espace insécable reste
+     * insécable), null si la ligne n'en est pas une.
+     */
+    fun writtenName(raw: String): String? {
+        // UnicodeSpaces remplace chaque espace par un seul caractère : les positions sont celles de [raw].
+        val match = line.find(UnicodeSpaces.normalized(raw)) ?: return null
+        val range = match.groups[1]?.range ?: return null
+        return raw.substring(range.first, range.last + 1)
     }
 
     /** Nom porté par une ligne de thème, null si la ligne n'en est pas une ou s'il est vide. */
@@ -182,7 +194,7 @@ object NoteThemes {
  * Classement local et déterministe des notes par thème — aucune IA, aucun
  * réseau, même résultat sur chaque appareil (port de `ThemeSorter` côté Apple).
  *
- * Pour une note sans thème écrit, dans l'ordre :
+ * Pour une note sans étagère, dans l'ordre :
  * 1. **par l'exemple** : elle ressemble (mots pondérés TF-IDF, cosinus) aux
  *    notes qui portent déjà un thème écrit — ranger quelques notes à la main
  *    apprend le thème aux autres ;
@@ -193,7 +205,8 @@ object NoteThemes {
  * 4. sinon elle reste « Sans thème » : pas de classement forcé.
  */
 object ThemeSorter {
-    data class Item(val uuid: String, val title: String, val content: String, val keyword: String)
+    /** [shelf] : l'étagère de la note ([be.cobaltfilms.alphanote.model.Note.shelfName]), le thème choisi ; null : à proposer. */
+    data class Item(val uuid: String, val title: String, val content: String, val keyword: String, val shelf: String? = null)
 
     /** Ressemblance minimale avec les notes d'un thème pour le rejoindre. */
     const val EXAMPLE_THRESHOLD = 0.22
@@ -216,7 +229,8 @@ object ThemeSorter {
 
         val prepared = items.map { item ->
             val text = NoteThemes.classifiableText(item.title, item.content)
-            Prepared(item, tokens(text.title), tokens(text.body), NoteThemes.explicit(item.content))
+            // Le thème choisi est l'étagère, plus une ligne du texte (docs/ETAGERES-HORS-CONTENU.md).
+            Prepared(item, tokens(text.title), tokens(text.body), NoteShelves.normalizedName(item.shelf))
         }
 
         // Fréquence documentaire sur toutes les notes.

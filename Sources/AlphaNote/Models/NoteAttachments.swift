@@ -84,10 +84,10 @@ enum NoteAttachments {
 
     /// Ajoute une note vocale : la transcription, nettoyée, rejoint le texte (paragraphe à
     /// part), la référence du fichier va en fin de note avec les autres pièces
-    /// jointes. Le thème éventuel reste la dernière ligne de texte.
+    /// jointes. Une ligne « thème : … » reste à sa place (l'étagère n'est plus
+    /// dans le texte).
     static func addingVoiceNote(to content: String, audioName: String, transcript: String) -> String {
-        let theme = NoteThemes.explicit(in: content)
-        let lines = NoteThemes.removingTheme(from: content).components(separatedBy: "\n")
+        let lines = content.components(separatedBy: "\n")
         var body = lines.filter { !isImageLine($0) }.joined(separator: "\n")
         while body.hasSuffix("\n") || body.hasSuffix(" ") { body.removeLast() }
         // Texte venu de l'extérieur : nettoyé, une ligne qui piloterait la note
@@ -96,8 +96,6 @@ enum NoteAttachments {
         if !spoken.isEmpty {
             body += body.isEmpty ? spoken : "\n\n" + spoken
         }
-        // Le thème a déjà été retiré : rien d'autre ne part (une ligne « theme: … » du texte reste).
-        body = NoteThemes.appendingThemeLine(theme, to: body)
         let refs = attachmentNames(in: content) + [audioName]
         let tail = refs.map(markdown).joined(separator: "\n")
         return body.isEmpty ? tail : body + "\n" + tail

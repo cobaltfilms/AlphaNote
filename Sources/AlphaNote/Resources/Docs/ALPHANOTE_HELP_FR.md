@@ -282,11 +282,22 @@ Le bouton de rangement du volet des notes (à droite de la recherche) choisit
 comment la liste est découpée. Les sections se replient.
 
 - **Par date** : l'ordre habituel.
-- **Par rayon** : le thème de chaque note. Écris `thème : Cuisine` sur une
-  ligne (ou menu de la note › « Thème… ») : c'est du texte, il se synchronise.
-  La dernière ligne de ce genre compte ; changer ou retirer le thème ne touche
-  qu'à elle (et à ses répétitions), les autres lignes restent.
-  Une note sans cette ligne reçoit un rayon **proposé**, calculé sur l'appareil
+- **Par rayon** : l'**étagère** de chaque note. Menu de la note › « Thème… »
+  la range (ou la retire) : l'étagère est à part du texte, qui ne change pas ;
+  elle se synchronise seule, sans conflit avec une modification du texte faite
+  ailleurs (la date du dernier rangement l'emporte). Raccourci : écris
+  `thème : Cuisine` sur une ligne ; quand tu quittes la note (autre note,
+  fenêtre cachée, retour à la liste), la ligne quitte le texte et devient
+  l'étagère. Une ligne de ce genre déjà là quand tu ouvres la note reste du
+  texte. Le raccourci ne vaut que dans une note de texte ordinaire : dans une
+  note code, calcul, liste ou minuteur, une ligne `thème : …` ou `theme: dark`
+  reste toujours du texte (range-la par le menu). Il ne vaut aussi que pour un
+  nom court écrit proprement (40 caractères au plus, sans double espace) : une
+  phrase comme `Thème : la liberté chez Camus, dissertation à rendre lundi…`
+  reste dans le texte telle quelle. Une note du coffre n'a jamais d'étagère :
+  passée au coffre, elle perd la sienne. Une note qui n'a plus qu'une étagère
+  (texte vide) n'est pas une note vide : le nettoyage ne la supprime pas.
+  Une note sans étagère reçoit un rayon **proposé**, calculé sur l'appareil
   (aucune IA, aucun réseau) : par ressemblance avec les notes déjà rangées,
   puis d'après le vocabulaire de cinq rayons (Informatique, Image & son,
   Argent & papiers, Vie perso, Cuisine), puis d'après sa forme (lignes de
@@ -297,23 +308,42 @@ comment la liste est découpée. Les sections se replient.
 - **Par mois de création**.
 - **Tri à faire** : ce qui est probablement à archiver ou à supprimer —
   doublons probables (même titre et même texte en entier, première ligne,
-  thème et rappels compris, à la casse, aux accents et aux espaces près ; la
+  rappels compris (l'étagère ne compte pas), à la casse, aux accents et aux espaces près ; la
   plus ancienne est gardée, dans « Le reste »), minuteurs,
   liens seuls (presque rien d'autre que le lien), notes d'une seule ligne.
   Le menu « … » d'une section archive ou supprime (après confirmation) toute la section. Une note épinglée,
   sécurisée, portant une pièce jointe ou un rappel à venir n'y figure jamais.
 
 **Ranger avec JEV** (même menu) : à ta demande seulement, le titre et le début
-de chaque note sans thème sont envoyés à ton serveur JEV, qui choisit un rayon
-parmi les cinq ; le rayon est écrit dans la note (`thème : …`). Une fenêtre
-dit combien de notes partent et vers quel serveur avant tout envoi. Les notes
-sécurisées et celles qui ont déjà un thème ne partent jamais ; une note trop
-vague reste sans thème. C'est le seul cas où du contenu de notes quitte
-l'appareil pour l'IA.
+de chaque note sans étagère sont envoyés à ton serveur JEV, qui choisit un rayon
+parmi les cinq ; le rayon devient l'étagère de la note, son texte ne change
+pas. Une fenêtre dit combien de notes partent et vers quel serveur avant tout
+envoi. Les notes sécurisées et celles qui sont déjà sur une étagère ne partent
+jamais ; une note trop vague reste sans thème. C'est le seul cas où du contenu
+de notes quitte l'appareil pour l'IA.
+
+**Mise à jour (étagères hors du texte).** À la première ouverture de cette
+version, chaque note de texte active ou archivée (hors coffre) perd sa dernière
+ligne `thème : …`, qui devient son étagère ; le premier appareil mis à jour
+envoie ces notes une fois, les suivants n'envoient rien. La règle est celle du
+raccourci : les notes code, calcul, liste et minuteur, et les phrases longues,
+gardent leur texte intact. Attention : une note de texte ordinaire dont la
+seule ligne de ce genre est `theme: dark` reçoit l'étagère « dark » (c'est le
+thème que la 0.7.0 lui montrait déjà). La même reprise se refait à chaque
+lancement pour les notes jamais rangées (une ligne écrite entre-temps par une
+0.7.0) : sur chaque appareil, elle donne le même résultat. Mets à jour tous tes appareils ensemble :
+un appareil resté en 0.7.0 ne voit plus les thèmes (il montre le thème proposé)
+et ne peut pas en retirer un. **N'utilise jamais « Ranger avec JEV » sur une
+0.7.0** : elle réécrirait des lignes `thème : …` dans les notes, qui
+remplaceraient les étagères choisies depuis. Une ligne écrite par une 0.7.0
+est reprise comme étagère si elle est plus récente que le dernier rangement.
 
 Import Apple Notes (Réglages › Synchronisation) : le dossier d'origine devient
-le thème, les dates d'origine sont gardées, les « Suppressions récentes » sont
+l'étagère, les dates d'origine sont gardées, les « Suppressions récentes » sont
 ignorées. Relancer l'import complète les notes déjà importées, sans doublon.
+Import de fichiers et de Nextcloud Notes : une **dernière** ligne `thème : X`
+(celle qu'écrit l'export Markdown) devient l'étagère, aux mêmes conditions que
+le raccourci ; ailleurs dans le texte, une telle ligne reste du texte.
 
 ### 5.9 Demande en langage naturel (⌘K)
 
@@ -725,7 +755,7 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 ### 6.7 Avancé
 
 - Dossier de la base : affichage, déplacement (copie + relance), Finder.
-- Export JSON (toutes les notes actives, au format de la synchronisation) et Markdown (un fichier par note, dans un nouveau dossier « AlphaNote export <date> » : un fichier existant n'est jamais remplacé).
+- Export JSON (toutes les notes actives, au format de la synchronisation) et Markdown (un fichier par note, dans un nouveau dossier « AlphaNote export <date> » : un fichier existant n'est jamais remplacé). L'étagère d'une note de texte y est écrite en dernière ligne, `thème : X` (avant les pièces jointes) : le fichier se réimporte tel quel. Une note code, calcul, liste ou minuteur n'a pas cette ligne (l'import la laisserait dans son texte) : son étagère n'est que dans le JSON. Le JSON la porte dans `shelf` et `shelfUpdatedAt`.
 
 ## 7. Synchronisation Nextcloud
 
@@ -742,6 +772,11 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 - Sur iPhone, iOS suspend l'app peu après sa sortie : une modification en attente part alors tout de suite, dans le temps qu'iOS accorde (une trentaine de secondes) ; sinon elle part au retour dans l'app.
 - Les notes distantes dont l'ETag n'a pas changé ne sont pas re-téléchargées.
 - Conflit : `updatedAt` le plus récent gagne, puis `lastModifiedByDeviceId`.
+- L'étagère (`shelf`, `shelfUpdatedAt` dans le JSON) se fusionne à part : le
+  rangement le plus récent gagne ; ranger une note ne change ni son texte, ni
+  `updatedAt`, ni l'appareil. Un fichier écrit par une 0.7.0 n'a pas ces clés :
+  l'étagère d'ici est gardée, et la note repart une fois pour la remettre dans
+  le fichier (en Wi-Fi, rien ne repart vers un Mac en 0.7.0).
 - Suppressions propagées ; tombstones purgés après 30 jours.
 - Une note sécurisée ne part que chiffrée : si son texte ne l'est pas encore
   (coffre fermé), elle reste sur l'appareil et l'état de la synchro le dit.
@@ -834,7 +869,7 @@ publicité.
   fixe. Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
-  thème. Les notes sécurisées ne partent jamais.
+  étagère. Les notes sécurisées ne partent jamais.
 - **Lien de recette** (mode list) : la page est téléchargée depuis son site,
   qui voit alors votre adresse IP.
 - **Taux de change** (mode math, devises) : le code de la devise, vers

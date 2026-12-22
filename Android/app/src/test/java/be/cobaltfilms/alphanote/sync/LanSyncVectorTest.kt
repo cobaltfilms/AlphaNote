@@ -137,7 +137,17 @@ class LanSyncVectorTest {
         // La note envoyée et la liste reçue se lisent avec le décodeur des notes.
         val listed = CloudJsonCoder.decodeNotes(calls.getJSONObject(1).getString("responseBody"))
         assertEquals(listOf("0b6e1d3c-aaaa-4bbb-8ccc-444455556666"), listed.map { it.uuid })
-        assertEquals("Courses : pain, café ☕\nthème : Maison", listed.single().content)
+        assertEquals("Courses : pain, café ☕", listed.single().content)
         assertEquals(CloudJsonCoder.parseInstant("2026-12-01T10:05:30.250Z"), listed.single().updatedAt)
+        // Note au format des étagères : le thème voyage hors du texte (shelves-v1.json).
+        val shelf = be.cobaltfilms.alphanote.domain.ShelfState("Maison", CloudJsonCoder.parseInstant("2026-12-01T10:06:00.000Z"))
+        assertEquals(shelf, listed.single().shelf)
+        val sent = CloudJsonCoder.decodeNote(calls.getJSONObject(0).getString("body"))
+        assertEquals(shelf, sent.shelf)
+        // Réécrite par ce téléphone, elle porte les mêmes clés (l'ordre des clés n'importe pas).
+        val rewritten = JSONObject(CloudJsonCoder.encodeNote(sent))
+        assertEquals("Maison", rewritten.getString("shelf"))
+        assertEquals(CloudJsonCoder.parseInstant("2026-12-01T10:06:00.000Z"), CloudJsonCoder.parseInstant(rewritten.getString("shelfUpdatedAt")))
+        assertEquals(sent, CloudJsonCoder.decodeNote(rewritten.toString()))
     }
 }

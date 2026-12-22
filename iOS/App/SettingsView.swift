@@ -404,7 +404,7 @@ struct SettingsView: View {
                 try encoder.encode(notes.map(CloudNoteDTO.init(note:))).write(to: url, options: .atomic)
             } else {
                 url = directory.appendingPathComponent("AlphaNote-export.md")
-                let markdown = notes.map { "# \(NoteFormatting.displayTitle($0))\n\n\($0.content)" }
+                let markdown = notes.map { "# \(NoteFormatting.displayTitle($0))\n\n\(NoteShelves.markdownText(of: $0))" }
                     .joined(separator: "\n\n---\n\n")
                 try markdown.write(to: url, atomically: true, encoding: .utf8)
             }

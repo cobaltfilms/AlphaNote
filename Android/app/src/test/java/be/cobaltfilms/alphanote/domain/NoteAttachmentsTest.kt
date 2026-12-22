@@ -56,7 +56,7 @@ class NoteAttachmentsTest {
     @Test fun addingVoiceNote() {
         assertEquals("Bonjour\n![audio](att:a.m4a)", NoteAttachments.addingVoiceNote("", "a.m4a", " Bonjour "))
         assertEquals(
-            "Idée\n\nAppeler le client\nthème : Travail\n![image](att:i.jpg)\n![audio](att:a.m4a)",
+            "Idée\nthème : Travail\n\nAppeler le client\n![image](att:i.jpg)\n![audio](att:a.m4a)",
             NoteAttachments.addingVoiceNote("Idée\nthème : Travail\n![image](att:i.jpg)", "a.m4a", "Appeler le client")
         )
         // Transcription vide : seule la référence est ajoutée.

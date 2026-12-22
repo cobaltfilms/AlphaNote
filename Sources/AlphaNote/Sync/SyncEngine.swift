@@ -721,9 +721,27 @@ final class SyncEngine: ObservableObject {
     /// telle qu'elle vient d'être lue (nil : il ne l'a pas). Identiques : rien
     /// à envoyer ; sinon seulement si celle d'ici l'emporte. Le cas « fichier
     /// inchangé sur le serveur » ne passe pas par ici (`NextcloudSyncState`).
-    nonisolated static func shouldUploadLocal(local: CloudNoteDTO, remote: CloudNoteDTO?) -> Bool {
+    ///
+    /// L'étagère compte à part : la note part aussi quand son étagère
+    /// l'emporte sur celle de la copie (`NoteShelves.merge`). Une copie sans
+    /// les clés (écrite par une 0.7.0) n'a pas d'avis : avec Nextcloud, une
+    /// note rangée part une fois pour remettre son étagère dans le fichier ;
+    /// en Wi-Fi (`.lan`), rien ne part, sinon chaque passe renverrait toutes
+    /// les notes rangées à un Mac resté en 0.7.0.
+    nonisolated static func shouldUploadLocal(local: CloudNoteDTO, remote: CloudNoteDTO?,
+                                              policy: ShelfUploadPolicy = .nextcloud) -> Bool {
         guard let remote else { return true }
-        return local != remote && isStrictlyNewer(local, than: remote)
+        if !local.hasSameText(as: remote), isStrictlyNewer(local, than: remote) { return true }
+        let mine = local.shelf ?? .never
+        guard let theirs = remote.shelf else {
+            return policy == .nextcloud && mine.updatedAt != nil
+        }
+        return mine != theirs && NoteShelves.wins(mine, over: theirs)
+    }
+
+    enum ShelfUploadPolicy: String, Sendable {
+        case nextcloud
+        case lan
     }
 
     nonisolated static func uuidFromRemoteHref(_ href: String) -> String? {

@@ -133,7 +133,8 @@ class JEVPayloadLeakTest {
         val archived = Note(uuid = "archivee", content = "Archivée mais à ranger", archived = true)
         val notes = listOf(
             recipe, long, photo, archived,
-            Note(uuid = "rangee", content = "Déjà rangée R-55\nthème : Cuisine"),
+            // Rangée : son étagère, hors du texte (une ligne « thème : » n'est plus le thème).
+            Note(uuid = "rangee", content = "Déjà rangée R-55", shelf = "Cuisine", shelfUpdatedAt = 1L),
             Note(uuid = "coffre", content = "vault: Banque\ncode 9876", keyword = "vault"),
             Note(uuid = "supprimee", content = "Supprimée S-77 pour de bon", isDeleted = true),
         )

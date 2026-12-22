@@ -320,7 +320,7 @@ fun NoteListScreen(
         AlertDialog(
             onDismissRequest = { confirmJev = false },
             title = { Text("Ranger avec JEV ?") },
-            text = { Text("Le titre et le début de ${viewModel.jevCandidateCount} note(s) sans thème seront envoyés à ${viewModel.jevServerName ?: "ton serveur JEV"}, qui choisit un rayon pour chacune. Le rayon est écrit dans la note (« thème : … »). Les notes sécurisées et celles qui ont déjà un thème ne partent pas.") },
+            text = { Text("Le titre et le début de ${viewModel.jevCandidateCount} note(s) sans thème seront envoyés à ${viewModel.jevServerName ?: "ton serveur JEV"}, qui choisit un rayon pour chacune. Le rayon devient l'étagère de la note, hors de son texte. Les notes sécurisées et celles qui sont déjà rangées ne partent pas. Sur un appareil resté en 0.7.0, n'utilise pas « Ranger avec JEV » : il réécrirait des lignes « thème : … » qui remplaceraient tes étagères.") },
             confirmButton = { TextButton(onClick = { confirmJev = false; viewModel.classifyWithJev() }) { Text("Envoyer et ranger") } },
             dismissButton = { TextButton(onClick = { confirmJev = false }) { Text("Annuler") } }
         )
@@ -341,8 +341,9 @@ fun NoteListScreen(
 
     theming?.let { note ->
         ThemeDialog(
-            current = themes[note.uuid] ?: NoteThemes.explicit(note.content),
-            isExplicit = NoteThemes.explicit(note.content) != null,
+            // Le thème choisi est l'étagère de la note, plus une ligne de son texte.
+            current = note.shelfName ?: themes[note.uuid],
+            isExplicit = note.shelfName != null,
             themes = remember(themes) { NoteThemes.distinctNames(themes.values) },
             onPick = { viewModel.setTheme(note, it); theming = null },
             onDismiss = { theming = null }

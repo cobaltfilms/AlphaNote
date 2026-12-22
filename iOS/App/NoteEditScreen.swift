@@ -96,7 +96,7 @@ struct NoteEditScreen: View {
         .sheet(item: $theming) { note in
             ThemeSheet(
                 current: store.theme(of: note),
-                isExplicit: NoteThemes.explicit(in: note.content) != nil,
+                isExplicit: note.shelf != nil,
                 themes: store.themeNames,
                 onPick: { theme in store.setTheme(theme, for: note); theming = nil },
                 onCancel: { theming = nil }
@@ -112,6 +112,8 @@ struct NoteEditScreen: View {
         .onAppear { voiceRecorder.onInterrupted = { finishVoiceNote(interrupted: true) } }
         .onDisappear {
             store.flushPendingSaves()
+            // Retour à la liste : une ligne « thème : X » tapée devient l'étagère.
+            store.leaveOpenNote()
             voicePlayer.stop()
             // Quitter l'écran termine la note vocale : elle n'est pas perdue.
             if voiceRecorder.isRecording { finishVoiceNote() }

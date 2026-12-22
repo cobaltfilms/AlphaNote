@@ -68,8 +68,10 @@ class SyncMergePolicyTest {
         assertNull(SyncMergePolicy.versionToWrite(stored, cloudNote(uuid = "note-1", content = "plus ancienne", updatedAt = 2000)))
         assertNull(SyncMergePolicy.versionToWrite(stored, stored))
         val newer = cloudNote(uuid = "note-1", content = "plus récente", updatedAt = 4000)
-        assertEquals(newer, SyncMergePolicy.versionToWrite(stored, newer))
-        assertEquals(newer, SyncMergePolicy.versionToWrite(null, newer))
+        // Écrite avec son étagère connue (ici : jamais rangée, la copie n'en disait rien).
+        val known = newer.copy(shelf = be.cobaltfilms.alphanote.domain.ShelfState.NEVER)
+        assertEquals(known, SyncMergePolicy.versionToWrite(stored, newer))
+        assertEquals(known, SyncMergePolicy.versionToWrite(null, newer))
     }
 
     /**

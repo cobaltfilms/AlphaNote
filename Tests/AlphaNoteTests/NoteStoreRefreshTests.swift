@@ -19,10 +19,10 @@ final class NoteStoreRefreshTests: XCTestCase {
     }
 
     /// Ce que fait une synchro (`LANDatabaseNoteStore.merge`, `SyncEngine`) :
-    /// la version d'un autre appareil écrite dans la base, sans passer par le NoteStore.
+    /// la version d'un autre appareil fusionnée dans la base, sans passer par le NoteStore.
     @discardableResult
     private func receive(_ note: Note) throws -> Note {
-        XCTAssertTrue(Note.saveFromSync(note))
+        XCTAssertTrue(try XCTUnwrap(Note.mergeFromSync(CloudNoteDTO(note: note), lastSyncedAt: nil)).written)
         return try XCTUnwrap(Note.fetchByUUID(note.uuid))
     }
 
@@ -253,9 +253,11 @@ final class NoteStoreRefreshTests: XCTestCase {
         let pinned = try XCTUnwrap(store.addNote())
         var row = try stored(renamed)
         row.title = "Réunion lundi"
+        row.updatedAt = row.updatedAt.addingTimeInterval(60)
         try receive(row)
         row = try stored(pinned)
         row.isPinned = true
+        row.updatedAt = row.updatedAt.addingTimeInterval(60)
         try receive(row)
         XCTAssertEqual(store.notes.first { $0.id == renamed.id }?.title, "")
 

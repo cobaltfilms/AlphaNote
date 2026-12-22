@@ -1,6 +1,8 @@
 package be.cobaltfilms.alphanote.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import be.cobaltfilms.alphanote.domain.NoteShelves
 import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import androidx.room.PrimaryKey
 import java.util.UUID
@@ -27,16 +29,29 @@ data class Note(
     val deletedAt: Long? = null,
     val lastSyncedAt: Long? = null,
     val lastModifiedByDeviceId: String = "",
-    val aiSummary: String = "",
-    val aiLastProcessedAt: Long? = null,
+    /**
+     * Étagère (thème) de la note, hors de son texte ([NoteShelves]) ; "" : pas
+     * d'étagère. Jamais de nom pour une note du coffre. Écrite seulement par
+     * [be.cobaltfilms.alphanote.data.NoteDao.setShelf], la migration et la
+     * fusion d'une synchro : une mise à jour ordinaire ne la touche pas.
+     *
+     * Colonne `aiSummary` de la 0.7.0, jamais écrite jusque-là : réutilisée
+     * pour garder le schéma Room (et son hachage) de la 0.7.0, sans migration
+     * ni effacement, même en revenant à la 0.7.0 (RoomSchemaLockTest).
+     */
+    @ColumnInfo(name = "aiSummary") val shelf: String = "",
+    /**
+     * Date du dernier rangement (ms), null : jamais rangée. Ranger ne touche ni
+     * `updatedAt` ni `lastModifiedByDeviceId`. Colonne `aiLastProcessedAt` de la 0.7.0.
+     */
+    @ColumnInfo(name = "aiLastProcessedAt") val shelfUpdatedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
 
-    companion object {
-        /** Mots-clés connus — correspondent aux modes d'affichage */
-        val knownKeywords: Set<String> = setOf("math", "list", "code", "timer", VaultEnvelope.KEYWORD)
-    }
+    /** Nom de l'étagère, null : aucune (jamais pour une note du coffre). */
+    val shelfName: String?
+        get() = if (isVault || shelfUpdatedAt == null) null else NoteShelves.normalizedName(shelf)
 
     /** Note sécurisée (« vault » en première ligne, ou corps déjà chiffré). */
     val isVault: Boolean
@@ -52,23 +67,31 @@ data class Note(
      * elle s'arrête à toute fin de ligne (U+2028 compris), sinon « vault » suivi
      * d'un U+2028, note sécurisée sur le Mac, était écrite en clair ici.
      */
-    fun detectKeyword(): String {
-        val rawFirstLine = trimHeaderSpaces(VaultEnvelope.header(content))
-        val firstLine = rawFirstLine.lowercase()
+    fun detectKeyword(): String = detectedKeyword(content)
 
-        if (knownKeywords.contains(firstLine)) {
-            return firstLine
-        }
+    companion object {
+        /** Mots-clés connus — correspondent aux modes d'affichage */
+        val knownKeywords: Set<String> = setOf("math", "list", "code", "timer", VaultEnvelope.KEYWORD)
 
-        val colonIndex = rawFirstLine.indexOf(':')
-        if (colonIndex >= 0) {
-            val possibleKeyword = trimHeaderSpaces(rawFirstLine.substring(0, colonIndex)).lowercase()
-            if (knownKeywords.contains(possibleKeyword)) {
-                return possibleKeyword
+        /** Mot-clé (mode) que donne la première ligne de [content], "" : texte ordinaire. */
+        fun detectedKeyword(content: String): String {
+            val rawFirstLine = trimHeaderSpaces(VaultEnvelope.header(content))
+            val firstLine = rawFirstLine.lowercase()
+
+            if (knownKeywords.contains(firstLine)) {
+                return firstLine
             }
-        }
 
-        return ""
+            val colonIndex = rawFirstLine.indexOf(':')
+            if (colonIndex >= 0) {
+                val possibleKeyword = trimHeaderSpaces(rawFirstLine.substring(0, colonIndex)).lowercase()
+                if (knownKeywords.contains(possibleKeyword)) {
+                    return possibleKeyword
+                }
+            }
+
+            return ""
+        }
     }
 
     /**

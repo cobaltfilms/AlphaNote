@@ -27,17 +27,16 @@ object ImageText {
     }
 
     /**
-     * La note avec le bloc à la fin du texte (thème gardé dernier, pièces jointes
-     * en fin) ; null si [image] n'est plus une pièce jointe de la note.
+     * La note avec le bloc à la fin du texte (pièces jointes en fin ; une ligne
+     * « thème : … » reste à sa place, l'étagère n'est plus dans le texte) ; null
+     * si [image] n'est plus une pièce jointe de la note.
      */
     fun inserting(block: String, image: String, content: String): String? {
         val refs = NoteAttachments.attachmentNames(content)
         if (image !in refs) return null
-        val theme = NoteThemes.explicit(content)
-        var body = NoteThemes.removingTheme(content).split("\n")
+        var body = content.split("\n")
             .filterNot(NoteAttachments::isImageLine).joinToString("\n").trimEnd('\n', ' ')
         body += if (body.isEmpty()) block else "\n\n$block"
-        body = NoteThemes.appendingThemeLine(theme, body)
         return body + "\n" + refs.joinToString("\n") { NoteAttachments.markdown(it) }
     }
 

@@ -137,7 +137,8 @@ class NextcloudNotesPassTest {
         runBlocking { local.mergeFromSync(fromTheMac, lastSyncedAt = t0 + 3 * minute) } // ce que fait LanSyncEngine
         val report = sync(server, now = t0 + 4 * minute)
         assertEquals(1, report.sent)
-        assertEquals(fromTheMac, server.note("note-1"))
+        // Envoyée par ce téléphone : avec les clés d'étagère (jamais rangée).
+        assertEquals(fromTheMac.copy(shelf = be.cobaltfilms.alphanote.domain.ShelfState.NEVER), server.note("note-1"))
     }
 
     /** Rien n'a changé : une passe ne coûte qu'une liste (ni lecture, ni envoi, ni manifeste). */

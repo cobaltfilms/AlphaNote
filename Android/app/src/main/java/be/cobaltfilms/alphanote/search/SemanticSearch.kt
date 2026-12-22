@@ -53,7 +53,7 @@ class SemanticSearch {
         if (trimmed.isEmpty()) return emptyList()
         val queryVector = HashEmbedding.embed(trimmed)
         val scored = notes.mapNotNull { note ->
-            if (!sharesWord(trimmed, note.effectiveTitle + "\n" + note.content)) return@mapNotNull null
+            if (!sharesWord(trimmed, searchableText(note))) return@mapNotNull null
             val vector = embedding(note)
             val semantic = HashEmbedding.cosineSimilarity(queryVector, vector)
             val lexical = lexicalScore(trimmed, note)
@@ -70,6 +70,13 @@ class SemanticSearch {
          * simple ignorés, mots vides exclus) doit commencer un mot du texte.
          * Port de VectorIndex.sharesWord (Swift).
          */
+        /**
+         * Titre, texte, puis le nom de l'étagère (comme `Note.searchableText`
+         * sur Mac et iPhone) ; sans étagère, le texte d'avant le Lot E.
+         */
+        fun searchableText(note: Note): String =
+            note.effectiveTitle + "\n" + note.content + (note.shelfName?.let { "\n$it" } ?: "")
+
         fun sharesWord(query: String, text: String): Boolean {
             val wanted = ThemeSorter.tokens(query).toSet()
             if (wanted.isEmpty()) return false
@@ -79,16 +86,17 @@ class SemanticSearch {
     }
 
     private fun embedding(note: Note): DoubleArray {
+        val stamp = maxOf(note.updatedAt, note.shelfUpdatedAt ?: note.updatedAt)
         val cached = cache[note.uuid]
-        if (cached != null && cached.first == note.updatedAt) return cached.second
-        val vector = HashEmbedding.embed(note.effectiveTitle + "\n" + note.content)
-        cache[note.uuid] = note.updatedAt to vector
+        if (cached != null && cached.first == stamp) return cached.second
+        val vector = HashEmbedding.embed(searchableText(note))
+        cache[note.uuid] = stamp to vector
         return vector
     }
 
     private fun lexicalScore(query: String, note: Note): Double {
         val q = query.lowercase()
-        val text = (note.effectiveTitle + "\n" + note.content).lowercase()
+        val text = searchableText(note).lowercase()
         if (text.contains(q)) return 1.0
         val tokens = q.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return 0.0

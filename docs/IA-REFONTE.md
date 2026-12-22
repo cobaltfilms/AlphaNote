@@ -411,6 +411,19 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
 8. Jour sans heure, « matin », « soir », « lundi » : **l'app demande**. Type de rappel
    par défaut : **sonnerie, vibration et notification**.
 9. Étagères : **on les range hors du contenu** (changement de format).
+    — fait le 22 décembre 2026 (lot E, docs/ETAGERES-HORS-CONTENU.md, réponses
+    recommandées de Paul) : l'étagère est un champ à part, `shelf` et
+    `shelfUpdatedAt` (Mac et iPhone : migration GRDB `v4_shelf` ; Android : les
+    colonnes inutilisées `aiSummary` et `aiLastProcessedAt`, base toujours en
+    version 1). Ranger ne touche ni le texte, ni `updatedAt`, ni l'appareil :
+    plus de conflit, la note ne repart que pour son étagère. Sur le fil (Nextcloud,
+    Wi-Fi v2, export JSON) : clés `shelf` et `shelfUpdatedAt` toujours écrites ;
+    clés absentes = copie 0.7.0, sans avis. Migration une fois par appareil avant
+    la première synchro : la ligne `thème : …` devient l'étagère, texte + 1 ms,
+    envoyé une fois par le premier appareil. Taper `thème : X` reste un raccourci,
+    absorbé en quittant la note ; export Markdown : dernière ligne `thème : X`,
+    relue à l'import. Coffre : jamais d'étagère. Aide : ne jamais lancer
+    « Ranger avec JEV » sur une 0.7.0. Cas partagés : docs/vectors/shelves-v1.json.
 10. Texte reconnu dans une image collée : **d'accord**, ML Kit compris sur Android.
     — fait le 22 décembre 2026 (lot F) : à l'entrée d'une image (Mac : coller,
     glisser, Notes › Ajouter une image…, nouveau — le Mac ne montrait aucune image
