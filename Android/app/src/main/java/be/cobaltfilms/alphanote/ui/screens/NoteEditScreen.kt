@@ -169,6 +169,19 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     var lastEdited by remember { mutableStateOf<String?>(null) }
     var showCommand by remember { mutableStateOf(false) }
     val reminderChoice by viewModel.reminderChoice.collectAsState()
+    // Rédaction demandée à la barre (décision 11) : l'aperçu, avant toute écriture.
+    val writingPreview by viewModel.writingPreview.collectAsState()
+    // L'écran de la note se ferme : sa rédaction en cours s'arrête, rien n'est écrit.
+    androidx.compose.runtime.DisposableEffect(noteId) { onDispose { viewModel.cancelWriting(noteId) } }
+    writingPreview?.takeIf { it.noteId == noteId }?.let { preview ->
+        be.cobaltfilms.alphanote.ui.components.WritingPreviewDialog(
+            preview = preview,
+            onReplace = { viewModel.applyWriting(be.cobaltfilms.alphanote.ai.WritingChoice.REPLACE, preview.id) },
+            onInsertBelow = { viewModel.applyWriting(be.cobaltfilms.alphanote.ai.WritingChoice.INSERT_BELOW, preview.id) },
+            onCopy = { text -> clipboard.setText(androidx.compose.ui.text.AnnotatedString(text)); viewModel.showToast("Texte copié.") },
+            onCancel = { viewModel.cancelWriting() }
+        )
+    }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -325,6 +338,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                     // Une note a changé : la barre se ferme. Rappel programmé : comme après
                     // « Rappel… », la permission de notifier. ASKING : les choix d'heure s'affichent.
                     val onRouteResult: (NoteViewModel.RouteResult) -> Unit = { result ->
+                        if (result == NoteViewModel.RouteResult.PREVIEWING) {
+                            showCommand = false
+                            commandDraft = ""
+                        }
                         if (result == NoteViewModel.RouteResult.APPLIED) {
                             showCommand = false
                             commandDraft = ""

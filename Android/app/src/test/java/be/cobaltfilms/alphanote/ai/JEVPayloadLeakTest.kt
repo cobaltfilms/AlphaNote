@@ -171,4 +171,82 @@ class JEVPayloadLeakTest {
         assertEquals(listOf(JevServerProbe.DECISION_FRAGMENT), contexts(transport.requests[0]))
         assertChatBody(transport.requests[1].body, JevServerProbe.FORMULA_QUESTION)
     }
+
+    // ---- Rédaction (décision 11) ----
+
+    /** Notes en mémoire, comme la base de NoteViewModel. */
+    private class Memory : BarNotes {
+        val notes = linkedMapOf<Long, Note>()
+        private var nextId = 1L
+        fun add(content: String): Note =
+            Note(id = nextId++, uuid = "u-$nextId", content = content, keyword = Note(content = content).detectKeyword()).also { notes[it.id] = it }
+        override suspend fun all(): List<Note> = notes.values.toList()
+        override suspend fun update(note: Note, content: String): Note = note.copy(content = content).also { notes[it.id] = it }
+        override suspend fun create(content: String): Note = add(content)
+        override suspend fun delete(note: Note) { notes.remove(note.id) }
+        override fun isWaitingForVault(id: Long): Boolean = false
+        override fun discardTimer(uuid: String) {}
+        override fun reopen(id: Long) {}
+    }
+
+    /**
+     * Traduire, résumer, réécrire : la consigne fixe et le texte utile de la
+     * note de la demande, rien d'autre — ni les autres notes, ni l'en-tête de
+     * mode, ni les lignes de rappel ou de thème.
+     */
+    @Test fun writingSendsOnlyTheFixedPromptAndTheNoteText() = runBlocking {
+        val memory = Memory()
+        for (content in listOf("Compte bancaire identifiant ABC-123", "vault: Banque\ncode 9876")) memory.add(content)
+        memory.add("Notes de chantier PRIV-88")
+        val note = memory.add("list: Courses\n* pain\nrappel 2026-12-24 09:00 : notification\nthème : Cuisine\n* lait")
+        val transport = Recording(JSONObject())
+        val flow = WritingBarFlow(CommandBarSession(memory), memory)
+        val opened = flow.start("traduis en anglais", note, true, config) as WritingBarFlow.Start.Opened
+        flow.generate(opened, transport)
+
+        assertEquals(listOf("/v1/chat/completions"), transport.requests.map { it.path })
+        val body = transport.requests[0].body
+        assertEquals(listOf("max_tokens", "messages", "temperature"), body.keys().asSequence().sorted().toList())
+        val messages = body.getJSONArray("messages")
+        assertEquals(2, messages.length())
+        assertEquals(WritingRequest.parse("traduis en anglais")!!.instructions, messages.getJSONObject(0).getString("content"))
+        assertEquals("system", messages.getJSONObject(0).getString("role"))
+        assertEquals("user", messages.getJSONObject(1).getString("role"))
+        assertEquals("* pain\n* lait", messages.getJSONObject(1).getString("content"))
+        assertEquals(0, body.getInt("temperature"))
+        assertEquals(WritingFeature.MAX_TOKENS, body.getInt("max_tokens"))
+        assertNothingLeaks(transport.requests, privateWords + listOf("PRIV-88", "chantier", "Courses", "rappel", "Cuisine"))
+    }
+
+    /** IA coupée ou sans serveur (config null), note du coffre : rien ne part. */
+    @Test fun writingWithoutServerOrFromTheVaultSendsNothing() = runBlocking {
+        val memory = Memory()
+        val transport = Recording(JSONObject())
+        val flow = WritingBarFlow(CommandBarSession(memory), memory)
+        val plain = memory.add("Un texte à traduire")
+        assertTrue(flow.start("traduis en anglais", plain, true, AISettings(enabled = false, jevUrl = config.url).config) is WritingBarFlow.Start.Refused)
+        assertTrue(flow.start("traduis en anglais", plain, true, AISettings(enabled = true, jevUrl = "").config) is WritingBarFlow.Start.Refused)
+        val vault = memory.add("vault: Banque\ncode 9876")
+        assertTrue(flow.start("traduis en anglais", vault, true, config) is WritingBarFlow.Start.Refused)
+        assertTrue(WritingFeature.write(WritingRequest.parse("résume")!!, "texte", null, transport) is JEVOutcome.Erreur)
+        assertTrue(transport.requests.isEmpty())
+    }
+
+    /** Chaque action : la consigne système envoyée est exactement celle que Réglages › IA montre. */
+    @Test fun everyWritingActionSendsTheShownPrompt() = runBlocking {
+        for (question in listOf("traduis en anglais", "résume", "résumé en 3 points", "réécris plus court", "réécris plus formel",
+            "réécris plus simple", "reformule", "corrige les fautes")) {
+            val memory = Memory()
+            val note = memory.add("Un texte à traiter")
+            val transport = Recording(JSONObject())
+            val flow = WritingBarFlow(CommandBarSession(memory), memory)
+            val opened = flow.start(question, note, true, config) as WritingBarFlow.Start.Opened
+            flow.generate(opened, transport)
+            val messages = transport.requests.single().body.getJSONArray("messages")
+            val request = WritingRequest.parse(question)!!
+            assertEquals(question, WritingRequest.shownPrompt(request.action), messages.getJSONObject(0).getString("content"))
+            assertEquals(question, request.instructions, messages.getJSONObject(0).getString("content"))
+            assertEquals(question, "Un texte à traiter", messages.getJSONObject(1).getString("content"))
+        }
+    }
 }

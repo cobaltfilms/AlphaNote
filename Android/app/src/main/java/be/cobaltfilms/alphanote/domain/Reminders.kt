@@ -47,11 +47,11 @@ object Reminders {
     private val line = Regex("""^\s*rappel\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s*:\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
 
     /** Ligne de la forme d'un rappel (« rappel 2026-11-10 18:00 : … »). */
-    fun isReminderLine(raw: String): Boolean = line.matches(raw)
+    fun isReminderLine(raw: String): Boolean = line.matches(UnicodeSpaces.normalized(raw))
 
     /** Rappels de la note, dans l'ordre du texte. Une ligne mal formée est ignorée. */
     fun parse(content: String): List<Reminder> = content.lines().mapNotNull { raw ->
-        val match = line.matchEntire(raw) ?: return@mapNotNull null
+        val match = line.matchEntire(UnicodeSpaces.normalized(raw)) ?: return@mapNotNull null
         val at = runCatching { LocalDateTime.parse(match.groupValues[1], stamp) }.getOrNull()?.takeIf { it.year >= 1 }
             ?: return@mapNotNull null
         val pieces = match.groupValues[2].split(',')
@@ -98,7 +98,7 @@ object Reminders {
             // Fin de ligne Windows : le « \r » est gardé tel quel.
             val ending = if (raw.endsWith("\r")) "\r" else ""
             val body = raw.removeSuffix("\r")
-            val match = line.matchEntire(body) ?: continue
+            val match = line.matchEntire(UnicodeSpaces.normalized(body)) ?: continue
             if (match.groupValues[1] != stamp) continue
             val kindsGroup = match.groups[2] ?: continue
             val pieces = kindsGroup.value.split(',').filter { it.isNotEmpty() }

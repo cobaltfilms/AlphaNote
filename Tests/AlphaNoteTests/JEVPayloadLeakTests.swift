@@ -58,7 +58,7 @@ final class JEVPayloadLeakTests: XCTestCase {
     override func tearDown() async throws {
         let defaults = UserDefaults.standard
         for key in [AISettingsKeys.enabled, AISettingsKeys.jevURL, AISettingsKeys.formulaDraftEnabled, AISettingsKeys.formulaEngine,
-                    AISettingsKeys.sendUnrecognisedToJEV] {
+                    AISettingsKeys.sendUnrecognisedToJEV, AISettingsKeys.writingEnabled] {
             defaults.removeObject(forKey: key)
         }
         JEVReachability.forget()
@@ -233,6 +233,92 @@ final class JEVPayloadLeakTests: XCTestCase {
         XCTAssertEqual(sent[0].body["temperature"] as? Int, 0)
         XCTAssertEqual(sent[0].body["max_tokens"] as? Int, 4_000)
         assertNothingLeaks(sent, privateWords + ["PRIV-88", "chantier"])
+    }
+
+    // MARK: - Rédaction (décision 11)
+
+    /// « traduis en anglais » rédigé par le serveur : il reçoit la consigne
+    /// fixe et le texte utile de la note de la demande, rien d'autre — ni les
+    /// autres notes, ni l'en-tête, ni les lignes de rappel ou de thème.
+    func testWritingSendsOnlyTheNoteTextAndTheFixedPrompt() async throws {
+        for content in privateNotes { _ = store.addNote(content: content) }
+        _ = store.addNote(content: "Notes de chantier PRIV-88")
+        _ = try XCTUnwrap(store.addNote(content: "list: Courses\n* pain\n* lait\nrappel 2030-01-01 09:00 : notification\nthème : Cuisine"))
+        let transport = RecordingTransport(decision: ["mode": "plain"])
+        store.aiStore = AIStore(noteStore: store, writer: WritingFeature(onDevice: .unavailable), transport: transport,
+                                localClassifier: { _ in nil })
+
+        let result = await store.aiStore.routeQuestion("traduis cette note en anglais")
+        await store.aiStore.writingTask?.value
+
+        XCTAssertEqual(result, .previewing)
+        let sent = transport.requests
+        XCTAssertEqual(sent.map(\.path), ["/v1/chat/completions"])
+        XCTAssertEqual(sent[0].body.keys.sorted(), ["max_tokens", "messages", "temperature"])
+        XCTAssertEqual(sent[0].body["messages"] as? [[String: String]], [
+            ["role": "system", "content": WritingRequest(action: .translate(language: "anglais")).instructions],
+            ["role": "user", "content": "* pain\n* lait"]
+        ])
+        XCTAssertEqual(sent[0].body["temperature"] as? Int, 0)
+        XCTAssertEqual(sent[0].body["max_tokens"] as? Int, WritingFeature.maxTokens)
+        assertNothingLeaks(sent, privateWords + ["PRIV-88", "Courses", "rappel", "Cuisine", "traduis cette note"])
+    }
+
+    /// Chaque action envoie, en message système, exactement la consigne que
+    /// Réglages › IA montre (variables remplacées), et la note en message utilisateur.
+    func testEveryWritingActionSendsItsShownPrompt() async throws {
+        let shown = Dictionary(uniqueKeysWithValues: WritingRequest.promptsForSettings.map { ($0.title, $0.prompt) })
+        let cases: [(String, String)] = [
+            ("traduis en anglais", shown["Traduire"]!.replacingOccurrences(of: "{langue}", with: "anglais")),
+            ("résume", shown["Résumer"]!.replacingOccurrences(of: "{forme}", with: WritingRequest.summaryFreeForm)),
+            ("résumé en 3 points", shown["Résumer"]!.replacingOccurrences(
+                of: "{forme}", with: WritingRequest.summaryPointsForm.replacingOccurrences(of: "{n}", with: "3"))),
+            ("réécris plus court", shown["Réécrire"]!.replacingOccurrences(of: "{style}", with: "en plus court")),
+            ("réécris plus formel", shown["Réécrire"]!.replacingOccurrences(of: "{style}", with: "dans un style plus formel")),
+            ("réécris plus simple", shown["Réécrire"]!.replacingOccurrences(of: "{style}", with: "en plus simple")),
+            ("reformule", shown["Réécrire"]!.replacingOccurrences(of: "{style}", with: "en plus clair")),
+            ("corrige les fautes", shown["Corriger"]!)
+        ]
+        _ = try XCTUnwrap(store.addNote(content: "Texte de la note"))
+        for (question, prompt) in cases {
+            let transport = RecordingTransport(decision: ["mode": "plain"])
+            store.aiStore = AIStore(noteStore: store, writer: WritingFeature(onDevice: .unavailable), transport: transport,
+                                    localClassifier: { _ in nil })
+            await store.aiStore.routeQuestion(question)
+            await store.aiStore.writingTask?.value
+            store.cancelWriting()
+            XCTAssertEqual(transport.requests.count, 1, question)
+            XCTAssertEqual(transport.requests.first?.body["messages"] as? [[String: String]],
+                           [["role": "system", "content": prompt], ["role": "user", "content": "Texte de la note"]], question)
+        }
+    }
+
+    /// IA coupée, ou sans adresse de serveur : rien ne part (sans Apple
+    /// Intelligence, la barre dit qu'aucun moteur n'est disponible). Une note
+    /// du coffre n'est jamais lue.
+    func testWritingSendsNothingWithoutServerOrFromTheVault() async throws {
+        _ = try XCTUnwrap(store.addNote(content: "Texte à traduire SECRET-1"))
+        let transport = RecordingTransport(decision: ["mode": "plain"])
+        store.aiStore = AIStore(noteStore: store, writer: WritingFeature(onDevice: .unavailable), transport: transport)
+
+        UserDefaults.standard.set(false, forKey: AISettingsKeys.enabled)
+        let r1 = await store.aiStore.routeQuestion("traduis en anglais")
+        XCTAssertEqual(r1, .unchanged)
+        XCTAssertEqual(store.aiStatusMessage, WritingFeature.noEngineMessage)
+
+        UserDefaults.standard.set(true, forKey: AISettingsKeys.enabled)
+        UserDefaults.standard.set("", forKey: AISettingsKeys.jevURL)
+        let r2 = await store.aiStore.routeQuestion("résume")
+        XCTAssertEqual(r2, .unchanged)
+
+        UserDefaults.standard.set(serverURL, forKey: AISettingsKeys.jevURL)
+        _ = try XCTUnwrap(store.addNote(content: "vault: Banque\ncode 9876"))
+        XCTAssertEqual(store.currentNote?.isVault, true)
+        let r3 = await store.aiStore.routeQuestion("résume")
+        XCTAssertEqual(r3, .unchanged)
+
+        XCTAssertTrue(transport.requests.isEmpty)
+        XCTAssertNil(store.writingPreview)
     }
 
     // MARK: - Ranger avec JEV

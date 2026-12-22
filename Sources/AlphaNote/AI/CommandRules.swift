@@ -25,15 +25,28 @@ enum CommandRule: String, Equatable, Sendable {
     case list
     /// « passe cette note en code », ou une demande d'écrire du code (refusée).
     case code
+    /// « traduis en anglais », « résume cette note », « réécris plus court »,
+    /// « corrige les fautes » (décision 11) : la note de la demande est
+    /// rédigée par un moteur, montrée dans un aperçu, jamais écrite d'office.
+    case writing
 
-    /// Le mode appliqué, comme avant, pour la règle.
+    /// Le mode appliqué, comme avant, pour la règle (la rédaction n'en change aucun).
     var mode: NoteMode {
         switch self {
         case .bareLink, .list: return .list
         case .reminder, .timer: return .timer
         case .math: return .math
         case .code: return .code
+        case .writing: return .plain
         }
+    }
+
+    /// La pastille de la barre pendant la saisie : ce que fera Entrée. Même
+    /// texte sur Android (`CommandRule.pillText`).
+    static func pillText(for rule: CommandRule?) -> String {
+        guard let rule else { return "BOÎTE ?" }
+        if rule == .writing { return "RÉDIGER ?" }
+        return "\(rule.mode.label) ?"
     }
 
     /// Nil : aucune règle, la demande va dans la Boîte de réception.
@@ -41,6 +54,9 @@ enum CommandRule: String, Equatable, Sendable {
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if KeywordIntentRouter.isBareLink(text) { return .bareLink }
+        // La phrase entière est une demande de rédaction (« résumé en 3 points »
+        // n'est pas un calcul) ; « je dois traduire le contrat » n'en est pas une.
+        if WritingRequest.parse(text) != nil { return .writing }
         // Avant les rappels : « dans 45 jours » est une date, « 2 To à 400 Mo/s »
         // une durée. Seule une phrase entière faite de nombres, d'unités et de
         // mots de calcul compte (« Anne arrive le 24/12 » n'en est pas une).

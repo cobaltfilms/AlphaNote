@@ -23,6 +23,41 @@ final class AIStore {
         /// montre les choix (`NoteStore.reminderChoice`), rien n'est écrit, le
         /// brouillon reste dans le champ.
         case asking
+        /// Rédaction demandée (décision 11) : l'aperçu s'ouvre
+        /// (`NoteStore.writingPreview`), rien n'est écrit sans un choix.
+        case previewing
+    }
+
+    /// Ce qu'une demande de rédaction a donné, montré avant toute écriture.
+    /// En mémoire seulement ; jamais pour une note du coffre.
+    struct WritingPreview: Identifiable, Equatable {
+        enum State: Equatable {
+            case generating
+            case ready(WritingFeature.Result)
+            case failed(String)
+            /// Apple Intelligence a échoué ; le serveur JEV n'a rien reçu. Il ne
+            /// reçoit la note que sur « Envoyer au serveur JEV ».
+            case deviceFailed(String)
+        }
+
+        let id = UUID()
+        let request: WritingRequest
+        let question: String
+        let noteID: Int64
+        let noteUUID: String
+        let noteTitle: String
+        /// Le texte de la note au moment de la demande : « Remplacer » refuse s'il a changé depuis.
+        let originalContent: String
+        /// Le texte envoyé au moteur (sans en-tête ni lignes de pilotage).
+        let sentText: String
+        var state: State
+        /// Pourquoi un choix n'a rien écrit (la note a changé…), l'aperçu restant ouvert.
+        var notice: String?
+    }
+
+    enum WritingChoice: Equatable {
+        case replace
+        case insertBelow
     }
 
     /// Rappel en attente d'une heure : la question, et d'où venait la demande.
@@ -115,6 +150,9 @@ final class AIStore {
     private let mathEvaluator = MathEvaluator()
     private let converter: Converter
     private let formulas: FormulaDraftFeature
+    private let writer: WritingFeature
+    /// La rédaction en cours (aperçu ouvert) ; annulée par Échap / « Annuler ».
+    private(set) var writingTask: Task<Void, Never>?
     /// Transport vers JEV : le vrai réseau, remplacé dans les tests (jamais de serveur réel).
     private let transport: JEVTransport
     private let now: () -> Date
@@ -125,6 +163,7 @@ final class AIStore {
         noteStore: NoteStore,
         converter: Converter = Converter(),
         formulas: FormulaDraftFeature = FormulaDraftFeature(),
+        writer: WritingFeature = WritingFeature(),
         transport: JEVTransport = URLSessionJEVTransport(),
         now: @escaping () -> Date = Date.init,
         localClassifier: @escaping (String) -> LocalModeClassifier.Decision? = { LocalModeClassifier.shared.classify($0) }
@@ -133,6 +172,7 @@ final class AIStore {
         self.localClassifier = localClassifier
         self.converter = converter
         self.formulas = formulas
+        self.writer = writer
         self.transport = transport
         self.now = now
     }
@@ -176,6 +216,16 @@ final class AIStore {
         // 1. Les règles du code décident : aucun modèle n'est appelé quand
         // l'une d'elles reconnaît la demande (un lien seul compris, décision 15).
         if let rule = CommandRule.match(trimmed, now: now()) {
+            if rule == .writing {
+                // Rédaction coupée : la phrase va dans la Boîte de réception, sans modèle.
+                guard WritingFeature.isEnabled else {
+                    noteStore.lastRoute = ModeDecision(mode: .plain, source: .motsCles)
+                    let outcome = recordAction(originNoteID: noteID, question: trimmed) { appendToInbox(trimmed) }
+                    noteStore.aiStatusMessage = outcome.wroteNote ? WritingFeature.disabledInboxMessage : outcome.detail
+                    return outcome.wroteNote ? .applied : .unchanged
+                }
+                return startWriting(trimmed, noteID: noteID)
+            }
             let decision = ModeDecision(mode: rule.mode, source: .motsCles)
             noteStore.lastRoute = decision
             // Le serveur (et donc le trousseau) n'est lu que pour rédiger une formule.
@@ -368,6 +418,7 @@ final class AIStore {
     /// La note est passée au coffre : l'action qui la touche est oubliée, son
     /// texte ne reste pas en mémoire en clair.
     func forgetAction(touching noteID: Int64) {
+        if noteStore.writingPreview?.noteID == noteID { cancelWriting() }
         if lastAction?.touches(noteID) == true { lastAction = nil }
         if pending?.touches(noteID) == true { pending?.edited[noteID] = nil; pending?.created[noteID] = nil }
     }
@@ -426,6 +477,146 @@ final class AIStore {
     func cancelPendingRoute() {
         generation += 1
         noteStore.isAIProcessing = false
+    }
+
+    // MARK: - Rédaction (décision 11)
+
+    /// « traduis en anglais », « résume », « réécris plus court », « corrige
+    /// les fautes » : le texte utile de la note part vers le moteur (Apple
+    /// Intelligence d'abord, JEV ensuite s'il est activé), et l'aperçu montre
+    /// le résultat. Rien n'est écrit ici.
+    /// Interne (et non privée) pour que les tests l'atteignent sans la garde de `routeQuestion`.
+    func startWriting(_ question: String, noteID: Int64) -> RouteResult {
+        guard let request = WritingRequest.parse(question) else { return .unchanged }
+        noteStore.lastRoute = ModeDecision(mode: .plain, source: .motsCles)
+        guard WritingFeature.isEnabled else {
+            noteStore.aiStatusMessage = WritingFeature.disabledMessage
+            return .unchanged
+        }
+        noteStore.flushPendingSaves()
+        guard let note = live(noteID), !note.isVault else {
+            noteStore.aiStatusMessage = "Note sécurisée : la barre de commande et l'IA n'y ont pas accès."
+            return .unchanged
+        }
+        if let refusal = WritingFeature.refusal(forKeyword: note.keyword) {
+            noteStore.aiStatusMessage = refusal
+            return .unchanged
+        }
+        let text = WritingFeature.parts(of: note.content, keyword: note.keyword).text
+        if let refusal = WritingFeature.inputRefusal(text) {
+            noteStore.aiStatusMessage = refusal
+            return .unchanged
+        }
+        let server = Self.currentServer()
+        guard writer.hasWriter(server: server) else {
+            noteStore.aiStatusMessage = WritingFeature.noEngineMessage
+            return .unchanged
+        }
+        cancelWriting()
+        let preview = WritingPreview(request: request, question: question, noteID: noteID, noteUUID: note.uuid,
+                                     noteTitle: note.effectiveTitle, originalContent: note.content, sentText: text,
+                                     state: .generating)
+        noteStore.writingPreview = preview
+        let id = preview.id
+        let writer = self.writer
+        let transport = self.transport
+        let engine = FormulaDraftFeature.preferredEngine
+        writingTask = Task { [weak self] in
+            let outcome = await writer.write(request, text: text, server: server, engine: engine, transport: transport)
+            // Annulée (Échap, « Annuler ») ou remplacée : rien n'est montré, rien n'est écrit.
+            guard let self, !Task.isCancelled, self.noteStore.writingPreview?.id == id else { return }
+            switch outcome {
+            case let .ok(result): self.noteStore.writingPreview?.state = .ready(result)
+            case let .failed(message): self.noteStore.writingPreview?.state = .failed(message)
+            case let .deviceFailed(message):
+                // Le serveur pourrait essayer ; il ne reçoit rien sans ce choix.
+                let server = AIStore.currentServer() != nil
+                self.noteStore.writingPreview?.state = server ? .deviceFailed(message) : .failed(message)
+            }
+        }
+        return .previewing
+    }
+
+    /// « Envoyer au serveur JEV », après l'échec d'Apple Intelligence : le
+    /// seul chemin par lequel le texte de la note part au serveur quand
+    /// l'appareil devait rédiger d'abord. `expected` : l'aperçu du bouton.
+    func sendWritingToServer(expected: UUID) {
+        guard let preview = noteStore.writingPreview, preview.id == expected,
+              case .deviceFailed = preview.state else { return }
+        guard let server = Self.currentServer() else {
+            noteStore.writingPreview?.state = .failed(WritingFeature.noEngineMessage)
+            return
+        }
+        noteStore.writingPreview?.state = .generating
+        noteStore.writingPreview?.notice = nil
+        let writer = self.writer
+        let transport = self.transport
+        let request = preview.request
+        let text = preview.sentText
+        writingTask?.cancel()
+        writingTask = Task { [weak self] in
+            let outcome = await writer.write(request, text: text, config: server, transport: transport)
+            guard let self, !Task.isCancelled, self.noteStore.writingPreview?.id == expected else { return }
+            switch outcome {
+            case let .ok(result): self.noteStore.writingPreview?.state = .ready(result)
+            case let .erreur(message): self.noteStore.writingPreview?.state = .failed(message)
+            }
+        }
+    }
+
+    /// Échap ou « Annuler » dans l'aperçu : la rédaction s'arrête, sa réponse
+    /// tardive n'est ni montrée ni écrite.
+    func cancelWriting() {
+        writingTask?.cancel()
+        writingTask = nil
+        noteStore.writingPreview = nil
+    }
+
+    /// « Remplacer la note » ou « Insérer en dessous » : écrit le texte de
+    /// l'aperçu dans la note de la demande, annulable comme toute action de la
+    /// barre. Remplacer refuse si la note a changé pendant la rédaction.
+    /// `expected` : l'aperçu dont vient le bouton.
+    @discardableResult
+    func applyWriting(_ choice: WritingChoice, expected: UUID) -> RouteResult {
+        guard let preview = noteStore.writingPreview, preview.id == expected,
+              case let .ready(result) = preview.state else { return .unchanged }
+        noteStore.flushPendingSaves()
+        guard let note = live(preview.noteID), note.uuid == preview.noteUUID, !note.isVault else {
+            noteStore.writingPreview?.notice = "La note de la demande n'est plus là (ou est passée au coffre) : rien n'est écrit."
+            return .unchanged
+        }
+        // La note a pu devenir minuteur ou calcul pendant la rédaction.
+        if let refusal = WritingFeature.refusal(forKeyword: note.keyword) {
+            noteStore.writingPreview?.notice = refusal.replacingOccurrences(of: "rien n'est envoyé", with: "rien n'est écrit")
+            return .unchanged
+        }
+        let written: String?
+        switch choice {
+        case .replace:
+            guard note.content == preview.originalContent else {
+                noteStore.writingPreview?.notice = "La note a changé pendant la rédaction : rien n'est remplacé. « Insérer en dessous » ou « Copier » restent possibles."
+                return .unchanged
+            }
+            written = WritingFeature.replaced(content: note.content, keyword: note.keyword, with: result.text)
+        case .insertBelow:
+            written = WritingFeature.inserted(content: note.content, adding: result.text)
+        }
+        guard let content = written else {
+            noteStore.writingPreview?.notice = WritingFeature.modeChangeMessage
+            return .unchanged
+        }
+        noteStore.writingPreview = nil
+        writingTask = nil
+        pending = BarAction(originNoteID: preview.noteID, question: preview.question)
+        defer { pending = nil }
+        var updated = note
+        updated.content = content
+        updated.detectKeyword()
+        save(updated, before: note.content)
+        if let action = pending, !action.isEmpty { lastAction = action }
+        let done = choice == .replace ? "note remplacée" : "texte inséré sous la note"
+        noteStore.aiStatusMessage = "\(preview.request.label) par \(result.engine.label) — \(done). À relire."
+        return .applied
     }
 
     // MARK: - Heure du rappel choisie (décision 8)

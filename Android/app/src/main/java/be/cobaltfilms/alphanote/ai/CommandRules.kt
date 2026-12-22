@@ -28,7 +28,13 @@ enum class CommandRule(val raw: String) {
     MATH("math"),
     LIST("list"),
     /** « passe cette note en code », ou une demande d'écrire du code (refusée). */
-    CODE("code");
+    CODE("code"),
+    /**
+     * « traduis en anglais », « résume cette note », « réécris plus court »,
+     * « corrige les fautes » (décision 11) : la note de la demande est rédigée
+     * par le serveur, montrée dans un aperçu, jamais écrite d'office.
+     */
+    WRITING("writing");
 
     /** Le mode appliqué, comme avant, pour la règle. */
     val mode: NoteMode
@@ -37,14 +43,29 @@ enum class CommandRule(val raw: String) {
             REMINDER, TIMER -> NoteMode.TIMER
             MATH -> NoteMode.MATH
             CODE -> NoteMode.CODE
+            WRITING -> NoteMode.PLAIN
         }
 
     companion object {
+        /**
+         * La pastille de la barre : ce que fera Entrée. null → la Boîte de
+         * réception ; une rédaction n'est pas un mode, elle a sa pastille.
+         */
+        fun pillText(rule: CommandRule?): String = when (rule) {
+            null -> "BOÎTE ?"
+            WRITING -> "RÉDIGER ?"
+            else -> "${rule.mode.label} ?"
+        }
+
         /** null : aucune règle, la demande va dans la Boîte de réception. */
         fun match(question: String, now: LocalDateTime = LocalDateTime.now()): CommandRule? {
-            val text = question.trim()
+            // Une espace insécable compte comme une espace, comme \s (ICU) sur Mac.
+            val text = be.cobaltfilms.alphanote.domain.UnicodeSpaces.normalized(question).trim()
             if (text.isEmpty()) return null
             if (KeywordIntentRouter.isBareLink(text)) return BARE_LINK
+            // La phrase entière est une demande de rédaction (« résumé en 3 points »
+            // n'est pas un calcul) ; « je dois traduire le contrat » n'en est pas une.
+            if (WritingRequest.parse(text) != null) return WRITING
             // Avant les rappels : « dans 45 jours » est une date, « 2 To à 400 Mo/s »
             // une durée. Seule une phrase entière faite de nombres, d'unités et de
             // mots de calcul compte (« Anne arrive le 24/12 » n'en est pas une).

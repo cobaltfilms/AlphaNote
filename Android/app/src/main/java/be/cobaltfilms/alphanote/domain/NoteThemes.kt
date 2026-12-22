@@ -27,7 +27,7 @@ object NoteThemes {
     private val line = Regex("""^\s*th[eè]me\s*:\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
     private val marks = Regex("\\p{Mn}+")
 
-    fun isThemeLine(raw: String): Boolean = line.find(raw) != null
+    fun isThemeLine(raw: String): Boolean = line.find(UnicodeSpaces.normalized(raw)) != null
 
     /** Thème écrit dans la note (dernière ligne « thème : … »), sinon null. */
     fun explicit(content: String): String? {
@@ -39,7 +39,7 @@ object NoteThemes {
 
     /** Nom porté par une ligne de thème, null si la ligne n'en est pas une ou s'il est vide. */
     private fun nameInLine(raw: String): String? {
-        val match = line.find(raw) ?: return null
+        val match = line.find(UnicodeSpaces.normalized(raw)) ?: return null
         return normalized(match.groupValues[1]).takeIf { it.isNotEmpty() }
     }
 

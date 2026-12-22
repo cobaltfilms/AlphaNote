@@ -128,7 +128,8 @@ fun CommandField(
     androidx.activity.compose.BackHandler(enabled = reminderChoice != null) { onDismissReminderChoice() }
     val focusRequester = remember { FocusRequester() }
     // La pastille dit ce que fera Entrée : la règle du code (sans pastille, la Boîte de réception).
-    val preview = remember(draft) { be.cobaltfilms.alphanote.ai.CommandRule.match(draft)?.mode ?: NoteMode.PLAIN }
+    val rule = remember(draft) { be.cobaltfilms.alphanote.ai.CommandRule.match(draft) }
+    val preview = rule?.mode ?: NoteMode.PLAIN
 
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -204,7 +205,7 @@ fun CommandField(
         if (draft.isNotBlank()) {
             // Sans règle : la demande ira dans la Boîte de réception.
             Text(
-                if (preview == NoteMode.PLAIN) "BOÎTE ?" else "${preview.label} ?",
+                be.cobaltfilms.alphanote.ai.CommandRule.pillText(rule),
                 color = palette.mode(preview),
                 style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 modifier = Modifier.background(palette.modeBackground(preview), RoundedCornerShape(50)).padding(horizontal = 7.dp, vertical = 3.dp)

@@ -79,6 +79,14 @@ struct NoteEditScreen: View {
         .sheet(item: $sharing) { content in
             ActivityView(items: content.items).presentationDetents([.medium, .large])
         }
+        // Rédaction demandée à la barre (décision 11) : rien n'est écrit sans un choix.
+        .sheet(item: store.writingPreviewBinding) { preview in
+            NavigationStack {
+                WritingPreviewView(opened: preview)
+            }
+            .presentationDetents([.medium, .large])
+            .environmentObject(store)
+        }
         .fullScreenCover(item: $viewing) { ref in
             ImageViewer(ref: ref) {
                 removeImage(ref)

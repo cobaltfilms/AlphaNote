@@ -25,6 +25,12 @@ data class AISettings(
      * (pour suggérer un mode) que si ce réglage est activé. Défaut : non.
      */
     val sendUnrecognisedToJev: Boolean = false,
+    /**
+     * Décision 11 : traduire, résumer, réécrire la note sur demande de la barre
+     * ([WritingFeature]). Défaut : oui ; sur Android elle ne sert qu'avec un
+     * serveur JEV activé et configuré (seul moteur).
+     */
+    val writingEnabled: Boolean = true,
     /** Jeton de service Cloudflare Access ; vides pour un serveur local ou Tailscale. */
     val accessClientId: String = "",
     val accessClientSecret: String = "",
@@ -72,6 +78,14 @@ data class AISettings(
             else -> "Indisponible" to "Il faut un serveur JEV avec son URL : le téléphone n'a pas de modèle capable de rédiger."
         }
 
+    /** Qui rédige (traduire, résumer, réécrire) : (moteur, détail). */
+    val writingEngine: Pair<String, String>
+        get() = when {
+            !writingEnabled -> "Désactivée" to "Les demandes « traduis », « résume », « réécris », « corrige » ne partent nulle part."
+            serverInUse -> "Serveur JEV" to "Le texte de la note de la demande part au serveur, avec la consigne ci-dessous ; le résultat s'affiche dans un aperçu, écrit seulement si vous touchez « Remplacer » ou « Insérer ». Jamais une note du coffre."
+            else -> "Indisponible" to "Il faut un serveur JEV activé, avec son URL : le téléphone n'a pas de modèle capable de rédiger."
+        }
+
     /** Les réglages tels que saisis dans les champs (pas encore enregistrés), pour « Tester ». */
     fun typed(url: String, clientId: String, secret: String, delaiSeconds: String): AISettings = copy(
         enabled = true,
@@ -103,6 +117,7 @@ class AISettingsRepository internal constructor(
             jevDelaiMs = prefs[JEV_DELAI] ?: JEV_DELAI_DEFAULT,
             formulaDraftEnabled = prefs[FORMULA_DRAFT] ?: true,
             sendUnrecognisedToJev = prefs[SEND_UNRECOGNISED] ?: false,
+            writingEnabled = prefs[WRITING] ?: true,
             accessClientId = clientId,
             accessClientSecret = secret.value.orEmpty(),
             // Sans identifiant, pas de jeton à présenter : rien à bloquer.
@@ -143,6 +158,7 @@ class AISettingsRepository internal constructor(
         return true
     }
     suspend fun setFormulaDraftEnabled(enabled: Boolean) { dataStore.edit { it[FORMULA_DRAFT] = enabled } }
+    suspend fun setWritingEnabled(enabled: Boolean) { dataStore.edit { it[WRITING] = enabled } }
     suspend fun setSendUnrecognisedToJev(enabled: Boolean) { dataStore.edit { it[SEND_UNRECOGNISED] = enabled } }
 
     companion object {
@@ -163,6 +179,7 @@ class AISettingsRepository internal constructor(
         private val JEV_DELAI = intPreferencesKey("jev_delai_ms")
         private val FORMULA_DRAFT = booleanPreferencesKey("ai_formula_draft_enabled")
         private val SEND_UNRECOGNISED = booleanPreferencesKey("ai_send_unrecognised_to_jev")
+        private val WRITING = booleanPreferencesKey("ai_writing_enabled")
         private val ACCESS_CLIENT_ID = stringPreferencesKey("jev_access_client_id")
     }
 }

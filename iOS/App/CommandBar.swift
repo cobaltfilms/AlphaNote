@@ -159,7 +159,8 @@ struct CommandBar: View {
             let result = await store.routeQuestion(question)
             guard !Task.isCancelled else { return }
             routeTask = nil
-            if result == .applied { query = "" }
+            // Rédaction : l'aperçu prend la suite.
+            if result == .applied || result == .previewing { query = "" }
         }
     }
 

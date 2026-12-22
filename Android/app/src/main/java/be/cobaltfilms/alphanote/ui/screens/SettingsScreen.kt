@@ -77,6 +77,8 @@ import be.cobaltfilms.alphanote.ai.AISettingsRepository
 import be.cobaltfilms.alphanote.ai.FormulaDraftFeature
 import be.cobaltfilms.alphanote.ai.ModeRoutingFeature
 import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
+import be.cobaltfilms.alphanote.ai.WritingFeature
+import be.cobaltfilms.alphanote.ai.WritingRequest
 import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.sync.SyncRunState
 import be.cobaltfilms.alphanote.sync.NextcloudPasswordField
@@ -377,6 +379,25 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
 
             if (page == "ia") SettingsCard("Rédaction des formules") {
                 SwitchSetting("Laisser l'IA rédiger les formules", "Formule marquée « à vérifier », gardée seulement si la note sait la calculer.", aiSettings.formulaDraftEnabled, viewModel::setFormulaDraftEnabled)
+            }
+
+            if (page == "ia") SettingsCard("Rédaction (traduire, résumer, réécrire)") {
+                // Décision 11 : sur demande de la barre (« traduis en anglais », « résume »,
+                // « réécris plus court », « corrige les fautes »), aperçu avant toute écriture.
+                SwitchSetting("Traduire, résumer, réécrire sur demande", "« traduis en anglais », « résume », « réécris plus court », « corrige les fautes » dans la barre : le résultat s'affiche dans un aperçu, écrit seulement si vous le choisissez (« Annuler » ensuite).", aiSettings.writingEnabled, viewModel::setWritingEnabled)
+                val writer = aiSettings.writingEngine
+                EngineRow("Moteur", writer.first, writer.second)
+                Text("Android : serveur JEV seulement, si l'IA est activée et un serveur configuré ; les notes du coffre ne partent jamais. Seul le texte de la note de la demande part (sans son en-tête de mode ni ses lignes de rappel, de thème ou d'image), avec la consigne fixe ci-dessous ; au-delà de ${WritingFeature.grouped(WritingFeature.MAX_INPUT_CHARACTERS)} caractères, rien ne part. Le résultat s'affiche dans un aperçu : rien n'est écrit sans « Remplacer la note » ou « Insérer en dessous ».", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                var prompts by remember { mutableStateOf(false) }
+                TextButton(onClick = { prompts = !prompts }) { Text(if (prompts) "Masquer les consignes" else "Consignes envoyées…") }
+                if (prompts) {
+                    Text("POST /v1/chat/completions — messages : la consigne (« system ») et le texte de la note (« user ») ; temperature 0, max_tokens ${WritingFeature.MAX_TOKENS}.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    WritingRequest.promptsForSettings.forEach { shown ->
+                        Text(shown.title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Text(shown.template, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = palette.secondary)
+                        shown.variables?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
+                    }
+                }
             }
 
             if (page == "ia") SettingsCard("Serveur JEV (facultatif)") {

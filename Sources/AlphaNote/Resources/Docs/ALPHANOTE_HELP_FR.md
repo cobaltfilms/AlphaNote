@@ -321,7 +321,8 @@ ignorées. Relancer l'import complète les notes déjà importées, sans doublon
 règles écrites dans AlphaNote, les mêmes sur Mac, iPhone et Android, reconnaissent
 la demande et l'appliquent, sans appeler aucun modèle : un lien seul (recette),
 un rappel daté, une demande d'écrire du code ou de passer la note en code, un
-minuteur ou une alarme, un calcul ou une conversion, une liste. Un mot d'appel
+minuteur ou une alarme, un calcul ou une conversion, une liste, une demande
+de traduire, résumer ou réécrire la note. Un mot d'appel
 (« calcule », « combien », « liste », « courses », « minuteur », « alarme »,
 « rappel »…) suffit ; sans lui, seule une demande qui n'est que l'heure ou la
 durée (« à 20h », « 25 min »), le calcul (« 3 x 12 », « 12 km to mi ») ou les
@@ -329,7 +330,8 @@ durée (« à 20h », « 25 min »), le calcul (« 3 x 12 », « 12 km to mi »)
 « Anne arrive le 24/12 » ou « Anne, Marc, Léa viennent samedi » vont dans la
 Boîte de réception. Un lien seul commence par `http(s)://` ou `www.`. La note
 ouverte ne change pas la règle : la même phrase fait la même chose partout. L'IA ne
-rédige qu'une chose : une formule, en mode math.
+rédige que sur demande : une formule en mode math, et la traduction, le résumé
+ou la réécriture d'une note (avec aperçu, ci-dessous).
 
 - `math` : l'expression est notée dans la note, calculée par la note
   (« 12 * 8 », « 3 x 12 », « 3 × 12 € », « 1 250,50 € + 300 € », « 100 USD to EUR » :
@@ -400,6 +402,40 @@ rédige qu'une chose : une formule, en mode math.
 - `code` : passe la note en mode code, quand la demande parle de la note
   (« passe cette note en code ») ou que la note est vide. AlphaNote n'écrit
   pas de code : « écris une fonction… » laisse la note telle quelle.
+- **Traduire, résumer, réécrire** (la note d'où part la demande) :
+  « traduis en anglais », « traduis cette note en néerlandais », « translate to
+  French », « résume », « résume cette note », « résumé en 3 points »,
+  « réécris plus court », « réécris plus formel », « réécris plus simple »,
+  « reformule », « corrige les fautes ». La phrase entière doit être la
+  demande : « je dois traduire le contrat » va dans la Boîte de réception,
+  comme un mot seul ambigu (« résumé », « summary », « fix », « relis ») ;
+  « résume » et « reformule » seuls restent des demandes. Pendant la saisie, la
+  pastille dit `RÉDIGER ?`. Moteur : Apple Intelligence sur l'appareil d'abord
+  (Mac, iPhone). Si elle échoue, l'aperçu le dit et, quand un serveur JEV est
+  activé et configuré, propose « Envoyer au serveur JEV » : **rien ne part au
+  serveur sans ce choix**. Avec « Rédiger d'abord avec : Serveur JEV »
+  (Réglages › IA), la note part directement au serveur et Apple Intelligence
+  sert de secours ; sans Apple Intelligence, le serveur configuré rédige. Sur
+  Android, le serveur JEV seulement. Une réponse coupée (trop longue) ou faite
+  de raisonnement seul n'est jamais proposée. **Rien n'est
+  écrit à l'aveugle** : le texte rendu s'affiche dans un aperçu qui dit quel
+  moteur l'a rédigé, avec « Remplacer la note », « Insérer en dessous »,
+  « Copier » et « Annuler ». Le choix s'annule ensuite pendant 10 s
+  (« Annuler » du toast). « Remplacer » refuse si la note a changé pendant la
+  rédaction. Échap ou « Annuler » pendant la rédaction l'arrête : rien n'est
+  écrit, même si la réponse arrive ensuite. Seul le texte de la note part,
+  avec une consigne fixe (affichée dans Réglages › IA) ; son en-tête de mode et
+  ses lignes de rappel, de thème et d'image (même une image citée dans une
+  phrase) ne partent pas et restent à leur place ; une telle ligne inventée par
+  le modèle est retirée, et une première ligne qui changerait le mode de la
+  note (« vault », « code »…) reçoit « — » devant. L'aperçu montre exactement
+  ce qui sera écrit ou copié. « Insérer en dessous » place le texte après le
+  dernier paragraphe, avant les thèmes et images de la fin. Une note minuteur, une note de calcul, une note vide ou de plus de
+  8 000 caractères est refusée (rien ne part, la note n'est pas coupée) ; si la
+  rédaction est désactivée, la phrase va dans la Boîte de réception ; une
+  note sécurisée n'est jamais lue. La demande porte sur la note entière, pas
+  sur une sélection. Sans moteur : « Aucun moteur de rédaction disponible ».
+  Le résultat d'un modèle peut être faux : relis-le.
 - **Rien de reconnu** : la phrase est ajoutée telle quelle, en nouveau
   paragraphe, à la note **« Boîte de réception »** (créée au besoin, en texte),
   jamais à la note ouverte ni à une note sécurisée. Le toast dit « Ajouté à la
@@ -588,6 +624,10 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
   choisit lequel essaie en premier ; l'autre sert de secours. Par défaut,
   Apple Intelligence : la demande reste sur l'appareil. Sur Android, seul le
   serveur JEV rédige.
+- Rédaction (traduire, résumer, réécrire) : activée par défaut ; même ordre
+  de moteurs que les formules (Apple Intelligence d'abord, JEV ensuite ; sur
+  Android, JEV seulement, si l'IA est activée et un serveur configuré). Les
+  quatre consignes envoyées au moteur sont affichées telles quelles.
 - URL du serveur, délai. « Tester le serveur » envoie une demande dont la
   réponse est connue (« minuteur 5 minutes » doit donner `timer`) ; « Tester
   une formule » fait rédiger une formule par le serveur (7 à 20 s). Les deux
@@ -728,8 +768,10 @@ publicité.
 - **Serveur JEV** (si activé, votre serveur) : la phrase d'une demande `⌘K`
   qu'aucune règle ne reconnaît, seulement avec « Envoyer à JEV les demandes non
   reconnues » ; en mode math, la phrase d'une formule à rédiger (selon
-  « Rédiger d'abord avec »). Jamais une demande reconnue par une règle, ni un
-  lien seul. **Ranger avec JEV**
+  « Rédiger d'abord avec ») ; quand vous demandez de traduire, résumer ou
+  réécrire une note et que le serveur rédige, le texte de cette note (sans
+  son en-tête ni ses lignes de rappel, de thème ou d'image) et la consigne
+  fixe. Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
   thème. Les notes sécurisées ne partent jamais.
@@ -743,7 +785,7 @@ publicité.
 - Restent sur l'appareil : la recherche (sémantique comprise), les règles de
   la barre ⌘K, la Boîte de réception, l'historique d'annulation (en mémoire),
   les suggestions du modèle local, les rayons proposés, la rédaction de
-  formules par Apple Intelligence.
+  formules, les traductions, résumés et réécritures par Apple Intelligence.
 
 ## 11. Support
 

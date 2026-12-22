@@ -285,7 +285,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
 
             - `⌥⌘L` ouvre le volet des notes à gauche (recherche, épinglées, archives). Il pousse l'éditeur et reste ouvert tant que vous ne le refermez pas ; ↑ / ↓ dans la recherche changent de note.
             - Swipe horizontal sur le trackpad, ou `⌥⌘←` / `⌥⌘→`, pour passer d'une note à l'autre.
-            - `⌘K` ouvre la demande en langage naturel (« minuteur 25 min », « courses : pain, lait »). Les règles d'AlphaNote décident de l'action ; une phrase non reconnue va dans la note « Boîte de réception ». « Annuler » (dans le message, 10 s, ou Notes › « Annuler la dernière action de la barre ») la défait.
+            - `⌘K` ouvre la demande en langage naturel (« minuteur 25 min », « courses : pain, lait »). Les règles d'AlphaNote décident de l'action ; une phrase non reconnue va dans la note « Boîte de réception ». « traduis en anglais », « résume », « réécris plus court » montrent un aperçu avant d'écrire. « Annuler » (dans le message, 10 s, ou Notes › « Annuler la dernière action de la barre ») la défait.
             - Rappels : « rappelle-moi demain à 9h d'appeler Marc », « dans 20 minutes sortir le linge ». Quand l'heure manque (« … demain », « … ce soir », « … lundi »), la barre propose des heures et « Autre heure… » : rien n'est créé avant le choix, Échap garde la demande.
             - Rappels répétés : « rappel chaque lundi à 9h : sport », « rappelle-moi toutes les 2 heures de boire de l'eau », « … jusqu'au 31 décembre ». « réveille-moi tous les jours à 7h » crée une alarme répétée. La notification a un bouton « Arrêter » qui retire la répétition de la note, sur tous les appareils.
 
@@ -418,7 +418,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
 
             - Ce que fait Entrée dans la barre ⌘K est décidé par les règles d'AlphaNote, jamais par un modèle. Une demande non reconnue va dans la note « Boîte de réception ».
             - Suggestions : le modèle de l'appareil peut proposer un mode (« Appliquer : … » dans le message, jamais appliqué seul). Le serveur JEV ne reçoit une demande non reconnue que si « Envoyer à JEV les demandes non reconnues » est activé (désactivé par défaut). Le schéma envoyé est affiché.
-            - Seule exception : en mode math, l'IA peut rédiger une formule à partir d'une demande en mots. Elle est marquée « à vérifier » et désactivable.
+            - Deux exceptions, sur demande : en mode math, l'IA peut rédiger une formule à partir d'une demande en mots (marquée « à vérifier », désactivable) ; et ⌘K « traduis en anglais », « résume cette note », « résumé en 3 points », « réécris plus court / plus formel / plus simple », « corrige les fautes » rédige la note d'où part la demande. Apple Intelligence sur l'appareil d'abord ; si elle échoue, le serveur JEV ne reçoit la note que sur « Envoyer au serveur JEV » dans l'aperçu (ou directement si « Rédiger d'abord avec » le choisit). Le résultat s'affiche dans un aperçu qui nomme le moteur : rien n'est écrit sans « Remplacer la note » ou « Insérer en dessous », et « Annuler » le défait. Les consignes envoyées sont affichées ; une note sécurisée n'est jamais lue.
             - Un lien de recette devient la liste de ses ingrédients, lue dans la page (sans IA).
 
             ## Coffre

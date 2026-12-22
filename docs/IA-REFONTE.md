@@ -415,6 +415,16 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
 11. Traduire, résumer, réécrire : **à intégrer**, avec le même ordre de moteurs que
     les formules (Apple d'abord, JEV ensuite si activé ; Android par JEV). Les notes du
     coffre ne vont jamais vers JEV.
+    — fait le 22 décembre 2026 (lot D) : règles ⌘K « traduis en … », « résume »,
+    « résumé en N points », « réécris plus court / plus formel / plus simple »,
+    « corrige les fautes » (`CommandRule.writing`, cas partagés dans
+    command-bar-v1.json), aperçu avant toute écriture (Remplacer la note, Insérer en
+    dessous, Copier, Annuler), écriture annulable, consignes fixes montrées dans
+    Réglages › IA, 8 000 caractères au plus. Sur la note entière seulement (pas de
+    sélection). Après la revue : pas de secours silencieux vers JEV — si Apple
+    Intelligence échoue, l'aperçu propose « Envoyer au serveur JEV » et rien ne part
+    sans ce choix (sauf « Rédiger d'abord avec : Serveur JEV ») ; le texte affiché est
+    exactement celui écrit ; cas partagés dans docs/vectors/writing-v1.json.
 12. TVA : **21 % par défaut**, modifiable dans un réglage — fait le 21 décembre 2026
     (lot C : Réglages › Général sur Mac, › Notes sur iPhone et Android). Après la
     revue : une ligne sans taux est toujours à 21 % ; le réglage est le taux que ⌘K

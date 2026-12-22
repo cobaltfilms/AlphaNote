@@ -41,6 +41,8 @@ final class NoteStore: ObservableObject {
     @Published var aiStatusMessage: String?
     /// La barre ⌘K demande l'heure d'un rappel (décision 8) : ses choix.
     @Published var reminderChoice: AIStore.ReminderChoice?
+    /// Rédaction demandée à la barre (décision 11) : l'aperçu, avant toute écriture.
+    @Published var writingPreview: AIStore.WritingPreview?
     @Published var semanticSearchResults: [SemanticSearchHit] = []
 
     @Published var toast: Toast?
@@ -1052,7 +1054,7 @@ final class NoteStore: ObservableObject {
     /// Le message de la demande, avec « Annuler » (et « Appliquer : … » pour
     /// une suggestion) pendant 10 s au moins quand une note a été écrite.
     private func showRouteToast(_ result: AIStore.RouteResult) {
-        guard result != .cancelled, result != .asking, let message = aiStatusMessage else { return }
+        guard result != .cancelled, result != .asking, result != .previewing, let message = aiStatusMessage else { return }
         let failed = result == .unchanged || lastRoute?.echec != nil
         let actions = result == .applied ? Self.toastActions(for: aiStore.lastAction) : []
         var duration = Self.toastDuration(for: message, failure: failed)
@@ -1117,6 +1119,25 @@ final class NoteStore: ObservableObject {
     /// Échap ou ✕ devant la question : rien n'est créé, le brouillon reste.
     func dismissReminderChoice() {
         aiStore.dismissReminderChoice()
+    }
+
+    /// « Remplacer la note » / « Insérer en dessous » dans l'aperçu de rédaction
+    /// (« Annuler » pendant 10 s ensuite).
+    func applyWriting(_ choice: AIStore.WritingChoice, expected: UUID) {
+        flushPendingSaves()
+        aiStatusMessage = nil
+        let result = aiStore.applyWriting(choice, expected: expected)
+        showRouteToast(result)
+    }
+
+    /// « Envoyer au serveur JEV » après l'échec d'Apple Intelligence : le seul consentement à l'envoi.
+    func sendWritingToServer(expected: UUID) {
+        aiStore.sendWritingToServer(expected: expected)
+    }
+
+    /// Échap ou « Annuler » dans l'aperçu : la rédaction s'arrête, rien n'est écrit.
+    func cancelWriting() {
+        aiStore.cancelWriting()
     }
 
     /// Échap ou ✕ pendant une demande : elle n'écrira rien.

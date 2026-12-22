@@ -246,6 +246,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private val reminderChoices = reminderBar.choices
     val reminderChoice: StateFlow<be.cobaltfilms.alphanote.ai.PendingReminderChoice?> = reminderChoices.choice
 
+    /** Rédaction demandée à la barre (décision 11) : l'aperçu, avant toute écriture. */
+    private val writingBar = be.cobaltfilms.alphanote.ai.WritingBarFlow(barSession, barNotes)
+    val writingPreview: StateFlow<be.cobaltfilms.alphanote.ai.WritingPreview?> = writingBar.preview
+    private var writingJob: Job? = null
+
     /** Écritures de la note courante en cours : une relecture faite pendant ce temps est déjà dépassée. */
     private var savesInFlight = 0
     /** Dernière note demandée par open() : une ouverture plus ancienne qui finit après elle
@@ -292,6 +297,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 _activeNotes.value = it
                 // Une note passée au coffre (par n'importe quel chemin) : l'action de la barre qui la touche est oubliée.
                 barSession.forgetVaultNotes(it)
+                // Son aperçu de rédaction aussi : le texte ne reste pas en mémoire.
+                it.filter { note -> note.isVault }.forEach { note -> writingBar.forgetNote(note.id) }
             }
         }
         viewModelScope.launch { repository.archivedNotes.collectLatest { _archivedNotes.value = it } }
@@ -1014,7 +1021,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Issue d'une demande : la barre se ferme seulement quand une note a changé. */
     /** ASKING : l'heure du rappel manque, la barre montre les choix ; rien n'est écrit, le brouillon reste. */
-    enum class RouteResult { APPLIED, UNCHANGED, ASKING }
+    /** PREVIEWING : rédaction demandée (décision 11), l'aperçu s'ouvre ; rien n'est écrit sans un choix. */
+    enum class RouteResult { APPLIED, UNCHANGED, ASKING, PREVIEWING }
 
     /** Ce qu'une demande fait à la note. Jamais d'écrasement : un texte garde son texte. */
     sealed class NoteEdit {
@@ -1069,6 +1077,31 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     server = if (ai.sendUnrecognisedToJev) ai.config else null,
                     local = { text -> localClassifier.classify(text) })
                 if (request != routeGeneration) return@launch
+                // Rédaction (décision 11) : la note de la demande, relue, part au
+                // serveur ; l'aperçu montre le résultat, rien n'est écrit ici.
+                if (plan is BarPlan.Rule && plan.rule == be.cobaltfilms.alphanote.ai.CommandRule.WRITING) {
+                    _lastRoute.value = plan.decision
+                    val source = noteId?.let { repository.getNoteById(it) }?.takeIf { !it.isDeleted }
+                    when (val start = writingBar.start(trimmed, source, ai.writingEnabled, ai.config)) {
+                        is be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.Refused -> {
+                            showToast(start.message)
+                            onResult(RouteResult.UNCHANGED)
+                        }
+                        // Rédaction désactivée : la phrase va dans la Boîte de réception, sans modèle.
+                        be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.ToInbox -> {
+                            val outcome = perform(noteId, trimmed, inbox = true) { appendToInbox(trimmed, request) } ?: return@launch
+                            if (request != routeGeneration) return@launch
+                            announce(if (outcome.wrote) be.cobaltfilms.alphanote.ai.WritingFeature.DISABLED_INBOX_MESSAGE else outcome.detail, outcome.wrote)
+                            onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
+                        }
+                        is be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.Opened -> {
+                            writingJob?.cancel()
+                            writingJob = viewModelScope.launch { writingBar.generate(start) }
+                            onResult(RouteResult.PREVIEWING)
+                        }
+                    }
+                    return@launch
+                }
                 val outcome: RouteOutcome
                 val message: String
                 when (plan) {
@@ -1180,6 +1213,34 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     routeJob = null
                 }
             }
+        }
+    }
+
+    // ---- Rédaction (décision 11) ----
+
+    /**
+     * Annuler ou retour dans l'aperçu : la rédaction s'arrête, sa réponse
+     * tardive n'est ni montrée ni écrite. [noteId] : seulement si l'aperçu
+     * ouvert est celui de cette note (l'écran de la note se ferme).
+     */
+    fun cancelWriting(noteId: Long? = null) {
+        val open = writingBar.preview.value ?: return
+        if (noteId != null && open.noteId != noteId) return
+        writingJob?.cancel()
+        writingJob = null
+        writingBar.cancel(open.id)
+    }
+
+    /** « Remplacer la note » / « Insérer en dessous » : écrit, puis « Annuler » pendant 10 s. */
+    fun applyWriting(choice: be.cobaltfilms.alphanote.ai.WritingChoice, previewId: Long) {
+        if (_isRouting.value) return
+        // Réservé tout de suite, avant toute attente : un double appui n'écrit qu'une fois.
+        if (!writingBar.claim(previewId)) return
+        viewModelScope.launch {
+            flush()
+            val outcome = writingBar.apply(choice, previewId) ?: return@launch
+            writingJob = null
+            announce(outcome.detail, outcome.wrote)
         }
     }
 
@@ -1573,6 +1634,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAiEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setEnabled(enabled) }
     fun setFormulaDraftEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setFormulaDraftEnabled(enabled) }
+    fun setWritingEnabled(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setWritingEnabled(enabled) }
     fun setSendUnrecognisedToJev(enabled: Boolean) = viewModelScope.launch { aiSettingsRepository.setSendUnrecognisedToJev(enabled) }
     fun setJevUrl(url: String) = viewModelScope.launch { aiSettingsRepository.setJevUrl(url) }
     fun setJevAccessToken(clientId: String, secret: String) = viewModelScope.launch {

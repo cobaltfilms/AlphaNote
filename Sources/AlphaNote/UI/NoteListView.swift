@@ -91,6 +91,10 @@ struct NoteListView: View {
                 }
             }
             .sheet(item: $renamingNote) { note in renameSheet(for: note) }
+            // Rédaction demandée à la barre (décision 11) : rien n'est écrit sans un choix.
+            .sheet(item: store.writingPreviewBinding) { preview in
+                WritingPreviewView(opened: preview).environmentObject(store)
+            }
             .sheet(item: $reminderNote) { note in
                 ReminderSheet(
                     onAdd: { at, kinds in addReminder(to: note, at: at, kinds: kinds); reminderNote = nil },
@@ -603,8 +607,9 @@ struct NoteListView: View {
                 }
 
             if !commandDraft.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text(rule == nil ? "BOÎTE ?" : "\(preview.label) ?")
-                    .help(rule == nil ? "Aucune règle ne reconnaît la demande : elle ira dans la note « Boîte de réception »." : "Ce que fera Entrée")
+                Text(CommandRule.pillText(for: rule))
+                    .help(rule == nil ? "Aucune règle ne reconnaît la demande : elle ira dans la note « Boîte de réception »."
+                          : rule == .writing ? "Entrée rédige la note (traduire, résumer, réécrire) et montre un aperçu avant d'écrire." : "Ce que fera Entrée")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(ModePalette.foreground(preview))
                     .padding(.horizontal, 7).padding(.vertical, 3)
@@ -669,7 +674,8 @@ struct NoteListView: View {
             guard !Task.isCancelled, result != .cancelled else { return }
             isRouting = false
             routeTask = nil
-            if result == .applied {
+            // Rédaction : l'aperçu prend la suite, la barre se ferme.
+            if result == .applied || result == .previewing {
                 commandDraft = ""
                 closeCommandField()
             }

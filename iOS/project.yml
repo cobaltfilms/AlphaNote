@@ -46,6 +46,8 @@ targets:
           - AI/JEVAccessToken.swift
           - AI/LocalModeClassifier.swift
           - AI/Features/AppleFormulaDrafter.swift
+          - AI/Features/AppleWriter.swift
+          - AI/Features/WritingFeature.swift
           - AI/KeywordIntentRouter.swift
           - AI/CommandRules.swift
           - AI/Features/FormulaDraftFeature.swift
@@ -72,6 +74,7 @@ targets:
           - Sync/SyncModels.swift
           - UI/NoteViews/TimerNoteView.swift
           - UI/ReminderChoiceView.swift
+          - UI/WritingPreviewView.swift
           - UI/NoteViews/NoteTitleField.swift
           - UI/NoteViews/VoiceNoteViews.swift
           - UI/Theme/AlphaNoteTheme.swift
@@ -212,6 +215,7 @@ targets:
           - JEVPayloadLeakTests.swift
           - NextcloudWebDAVClientTests.swift
           - OnDeviceModelOnlyTests.swift
+          - WritingFeatureTests.swift
     dependencies:
       - target: AlphaNote
     settings:
