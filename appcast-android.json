@@ -1,7 +1,7 @@
 {
-  "version": "0.7.0",
-  "versionCode": 700,
-  "notes": "Version de fiabilit\u00e9 : pr\u00e8s de 300 corrections sur Mac, iPhone et Android. Premi\u00e8re version sign\u00e9e par la cl\u00e9 de release d'AlphaNote. IA : une demande de liste ne remplace plus jamais une note, rappels dat\u00e9s fiables, \u00e9changes avec JEV s\u00e9curis\u00e9s. Coffre : une note s\u00e9curis\u00e9e ne part plus jamais en clair. Synchro : fusions plus s\u00fbres. Calculs identiques sur toutes les plateformes.",
-  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.7.0/AlphaNote-0.7.0.apk",
+  "version": "0.8.0",
+  "versionCode": 800,
+  "notes": "Refonte de l'IA : la barre de commande suit des r\u00e8gles claires, les mod\u00e8les ne font que sugg\u00e9rer, et toute action s'annule. Rappels : l'app demande l'heure qui manque, rappels et alarmes r\u00e9p\u00e9t\u00e9s, bouton Arr\u00eater. Calculs : TVA, tailles de fichiers, images et timecode, dates ; nombres au format de ta langue. R\u00e9daction via JEV : traduire, r\u00e9sumer, r\u00e9\u00e9crire et corriger une note, avec aper\u00e7u. Texte des images reconnu sur le t\u00e9l\u00e9phone (ML Kit, sans r\u00e9seau). \u00c9tag\u00e8res rang\u00e9es hors du texte des notes. Journal local des demandes (facultatif).",
+  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.8.0/AlphaNote-0.8.0.apk",
   "minimumSdk": 26
 }
