@@ -69,7 +69,7 @@ object VoiceNoteRules {
         row.isDeleted -> when {
             row.isVault || row.lastModifiedByDeviceId == deviceId -> Outcome.NOTE_DELETED
             audioKept -> Outcome.REVIVED
-            transcript.isNotBlank() -> Outcome.REVIVED_AUDIO_LOST
+            be.cobaltfilms.alphanote.domain.ExternalText.transcript(transcript).isNotEmpty() -> Outcome.REVIVED_AUDIO_LOST
             else -> Outcome.NOTE_DELETED
         }
         waitingVault || row.isVault -> Outcome.VAULT

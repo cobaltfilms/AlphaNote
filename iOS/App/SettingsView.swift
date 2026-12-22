@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
     @AppStorage(ReminderNotificationText.showWordsKey) private var reminderWords = false
     @AppStorage(MathSettings.vatRateKey) private var vatRate = MathSettings.defaultVATRate
+    @AppStorage(ImageText.settingKey) private var recognizeImageText = true
     @State private var vatText = ""
     @State private var vatRejected = false
     @FocusState private var vatFocused: Bool
@@ -42,7 +43,7 @@ struct SettingsView: View {
             Form {
                 Section {
                     page("Apparence", systemImage: "paintbrush", color: .indigo) { appearanceSection }
-                    page("Notes", systemImage: "note.text", color: .orange) { notesSection; calculationSection }
+                    page("Notes", systemImage: "note.text", color: .orange) { notesSection; imageTextSection; calculationSection }
                     page("Minuteur et rappels", systemImage: "timer", color: .red) { timerSection; reminderSection }
                 }
                 Section {
@@ -134,6 +135,16 @@ struct SettingsView: View {
             Text("Notes")
         } footer: {
             Text("En mode liste, une ligne qui finit par « \(checkTrigger.isEmpty ? "/x" : checkTrigger) » est cochée. Les notes vides disparaissent au retour à la liste.")
+        }
+    }
+
+    /// Décision 10 : le texte d'une image ajoutée, reconnu sur l'iPhone.
+    private var imageTextSection: some View {
+        Section {
+            Toggle("Reconnaître le texte des images", isOn: $recognizeImageText)
+                .accessibilityIdentifier("recognizeImageText")
+        } footer: {
+            Text(ImageText.settingHelp)
         }
     }
 

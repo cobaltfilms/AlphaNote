@@ -94,7 +94,8 @@ object NoteAttachments {
         val theme = NoteThemes.explicit(content)
         val lines = NoteThemes.removingTheme(content).split("\n")
         var body = lines.filterNot(::isImageLine).joinToString("\n").trimEnd('\n', ' ')
-        val spoken = transcript.trim()
+        // Nettoyée : une ligne dictée ne devient jamais un rappel, un thème ou un en-tête (ExternalText).
+        val spoken = ExternalText.transcript(transcript)
         if (spoken.isNotEmpty()) body += if (body.isEmpty()) spoken else "\n\n$spoken"
         // Le thème a déjà été retiré : rien d'autre ne part (une ligne « theme: … » du texte reste).
         body = NoteThemes.appendingThemeLine(theme, body)
@@ -127,6 +128,10 @@ object NoteAttachments {
         if (refs.isEmpty()) return visible
         return visible + "\n" + refs.joinToString("\n") { markdown(it) }
     }
+
+    /** La note avec une image de plus : sa ligne rejoint les pièces jointes, en fin de note. */
+    fun addingImage(content: String, name: String): String =
+        withImages(visibleText(content), content + "\n" + markdown(name))
 
     /** Texte sans les lignes d'images (pour le partage et l'aperçu). */
     fun textWithoutImages(content: String): String =
@@ -317,15 +322,18 @@ object NoteAttachments {
         }
     }
 
-    private fun decode(context: Context, source: Uri): Bitmap? {
+    /** L'image choisie, plus grande que la copie gardée ([maxSide] px), pour en reconnaître le texte. */
+    fun decodeForRecognition(context: Context, source: Uri, maxSide: Int): Bitmap? = decode(context, source, maxSide)
+
+    private fun decode(context: Context, source: Uri, maxSide: Int = MAX_SIDE): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             return runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, source)) { decoder, info, _ ->
                     // Software : indispensable pour compresser en JPEG.
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     val largest = maxOf(info.size.width, info.size.height)
-                    if (largest > MAX_SIDE) {
-                        val scale = MAX_SIDE.toFloat() / largest
+                    if (largest > maxSide) {
+                        val scale = maxSide.toFloat() / largest
                         decoder.setTargetSize((info.size.width * scale).roundToInt(), (info.size.height * scale).roundToInt())
                     }
                 }
@@ -337,7 +345,7 @@ object NoteAttachments {
         val largest = maxOf(bounds.outWidth, bounds.outHeight)
         if (largest <= 0) return null
         var sample = 1
-        while (largest / (sample * 2) >= MAX_SIDE) sample *= 2
+        while (largest / (sample * 2) >= maxSide) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         return context.contentResolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, options) }
     }

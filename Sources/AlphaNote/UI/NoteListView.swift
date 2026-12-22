@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// Vue principale : une surface d'écriture, une barre d'outils minimale, la
 /// liste des notes en volet superposé (⌥⌘L), la demande en langage naturel en
@@ -185,6 +186,13 @@ struct NoteListView: View {
                 }
                 editorArea
                 if let note = store.currentNote, !note.isVault {
+                    let images = NoteAttachments.imageNames(in: note.content)
+                    if !images.isEmpty {
+                        NoteImageStrip(noteUUID: note.uuid, names: images) { name in
+                            store.removeImage(named: name, from: note)
+                            store.showToast("Image retirée", symbol: "trash")
+                        }
+                    }
                     let recordings = NoteAttachments.audioNames(in: note.content)
                     if !recordings.isEmpty {
                         VoiceNoteStrip(noteUUID: note.uuid, names: recordings, player: voicePlayer) { name in
@@ -222,7 +230,8 @@ struct NoteListView: View {
 
         func body(content: Content) -> some View {
             let center = NotificationCenter.default
-            content
+            // En deux temps : une seule chaîne est trop longue pour le vérificateur de types.
+            let first = content
                 .onReceive(center.publisher(for: .alphaNoteCreateNote)) { _ in view.store.addNote(); view.closeOverlays() }
                 .onReceive(center.publisher(for: .alphaNoteToggleSidebar)) { _ in view.toggleSidebar() }
                 .onReceive(center.publisher(for: .alphaNoteFocusSearch)) { _ in view.openSearch() }
@@ -230,6 +239,8 @@ struct NoteListView: View {
                 .onReceive(center.publisher(for: .alphaNoteUndoBarAction)) { _ in view.store.undoBarAction() }
                 .onReceive(center.publisher(for: .alphaNoteConvertToList)) { _ in view.store.convertCurrentNoteToList() }
                 .onReceive(center.publisher(for: .alphaNoteToggleVoiceNote)) { _ in view.toggleVoiceNote() }
+                .onReceive(center.publisher(for: .alphaNoteAddImage)) { _ in view.chooseImages() }
+            return first
                 .onReceive(center.publisher(for: .alphaNoteNavigateNext)) { _ in view.store.navigateNext() }
                 .onReceive(center.publisher(for: .alphaNoteNavigatePrevious)) { _ in view.store.navigatePrevious() }
                 .onReceive(center.publisher(for: .alphaNoteTogglePin)) { _ in view.togglePinCurrent() }
@@ -269,6 +280,32 @@ struct NoteListView: View {
     // MARK: - Note vocale
 
     /// Démarre une note vocale dans la note courante, ou termine celle en cours.
+    // MARK: - Images (lot F)
+
+    /// « Ajouter une image… » (menu Notes) : une ou plusieurs images du disque.
+    fileprivate func chooseImages() {
+        guard let note = store.currentNote else { return }
+        if let refusal = store.imageRefusal(noteUUID: note.uuid) {
+            store.showToast(refusal, symbol: "lock")
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Ajouter"
+        guard panel.runModal() == .OK else { return }
+        addImages(panel.urls.map { .file($0) })
+    }
+
+    /// Images collées, déposées ou choisies : jointes à la note ouverte, une
+    /// à la fois hors du fil principal, puis leur texte reconnu sur le Mac
+    /// (Réglages › Général). Le message dit ce qui n'a pas été ajouté.
+    private func addImages(_ images: [NoteStore.ImageSource]) {
+        guard let note = store.currentNote else { return }
+        Task { await store.importImages(images, toNoteUUID: note.uuid) }
+    }
+
     fileprivate func toggleVoiceNote() {
         if voiceRecorder.isRecording {
             finishVoiceNote()
@@ -519,7 +556,9 @@ struct NoteListView: View {
                         mode: NoteMode(rawValue: note.keyword) ?? .plain,
                         fontSize: fontSize,
                         checkTrigger: listCheckTrigger,
-                        onEscape: handleEscape
+                        onEscape: handleEscape,
+                        // Coller ou déposer une image : pièce jointe, texte reconnu (lot F).
+                        onImages: store.imageRefusal(noteUUID: note.uuid) != nil ? nil : { addImages($0) }
                     )
                     .id(note.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -561,8 +600,8 @@ struct NoteListView: View {
             get: {
                 // Les lignes de pièces jointes ne s'affichent pas dans le texte,
                 // comme sur iPhone et Android : notes vocales en barre de lecture
-                // sous l'éditeur ; images (ajoutées sur un téléphone) gardées telles
-                // quelles, ni modifiables ni cochables par erreur ici.
+                // et images en vignettes sous l'éditeur (NoteImageStrip), ni
+                // modifiables ni cochables par erreur ici.
                 guard let id = note.id, let current = store.notes.first(where: { $0.id == id }) else {
                     return NoteAttachments.visibleText(store.plaintext(of: note) ?? "")
                 }
@@ -1370,6 +1409,7 @@ extension Notification.Name {
     static let alphaNoteUndoBarAction = Notification.Name("alphaNoteUndoBarAction")
     static let alphaNoteConvertToList = Notification.Name("alphaNoteConvertToList")
     static let alphaNoteToggleVoiceNote = Notification.Name("alphaNoteToggleVoiceNote")
+    static let alphaNoteAddImage = Notification.Name("alphaNoteAddImage")
     static let alphaNoteNavigateNext = Notification.Name("alphaNoteNavigateNext")
     static let alphaNoteNavigatePrevious = Notification.Name("alphaNoteNavigatePrevious")
     static let alphaNoteTogglePin = Notification.Name("alphaNoteTogglePin")

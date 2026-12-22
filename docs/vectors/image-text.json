@@ -1,0 +1,125 @@
+{
+  "comment": "Texte reconnu dans une image (décision 10, lot F, 22 décembre 2026). Lu par ImageTextTests.swift (Mac, iOS) et ImageTextTest.kt (Android) : le même texte reconnu donne le même bloc partout, puisqu'il se synchronise tel quel. 'blocks' : ce que rend ImageText.block pour le texte brut du moteur (Vision, ML Kit) ; null : rien n'est inséré (texte vide, ou sans aucune lettre ni chiffre). Le bloc est une ligne « Texte de l'image : » puis chaque ligne reconnue précédée de « > ». Nettoyage, dans cet ordre : coupure aux fins de ligne (LF, CR, CR LF, VT, FF, NEL, U+2028, U+2029) ; tabulation → espace ; caractères de contrôle (Cc) et de format (Cf : U+200B, U+200E, U+202E, U+2066, U+FEFF…) retirés ; espaces (tabulation et catégorie Zs, insécable compris) resserrés en une seule ; ligne rognée ; « ![ » remplacé par « [ » (comparaison scalaire par scalaire : un accent combinant qui suit ne le protège pas) jusqu'à ce qu'il n'en reste plus (une ligne reconnue ne cite jamais une pièce jointe, même au milieu du texte) ; lignes vides retirées. Le « > » devant chaque ligne fait qu'aucune ne peut être lue comme un en-tête de mode, une ligne de rappel, de thème, de réglage de minuteur ou une pièce jointe. Bornes (tests unitaires, pas de vecteur) : 200 lignes au plus, puis une ligne « > … » ; une ligne de plus de 1 000 points de code est coupée et finit par « … ». 'insertions' : la note après ImageText.inserting(block, image, content) ; le bloc rejoint le texte comme une transcription vocale (paragraphe à part en fin de texte, juste au-dessus des pièces jointes, que l'app garde en fin de note), le thème reste la dernière ligne de texte, les pièces jointes restent à la fin dans le même ordre ; null : l'image n'est plus une pièce jointe de la note (ligne retirée, ou seulement citée dans une phrase), le résultat est jeté. 'removals' : « Annuler » après l'insertion (ImageText.removing) : la dernière occurrence du bloc, lignes entières comparées scalaire par scalaire, part avec la ligne qui la précède si elle est exactement vide (une ligne d'espaces reste) ; null : le bloc n'est plus là, rien n'est touché.",
+  "blocks": [
+    { "name": "deux lignes", "recognized": "Facture 42\nTotal 120 €", "expected": "Texte de l'image :\n> Facture 42\n> Total 120 €" },
+    { "name": "vide", "recognized": "", "expected": null },
+    { "name": "blancs seulement", "recognized": "  \n\t\n\u00a0", "expected": null },
+    { "name": "ni lettre ni chiffre", "recognized": "| — ·\n...\n--", "expected": null },
+    { "name": "fins de ligne de toutes sortes", "recognized": "a1\r\nb2\rc3\u000bd4\u000ce5\u0085f6\u2028g7\u2029h8", "expected": "Texte de l'image :\n> a1\n> b2\n> c3\n> d4\n> e5\n> f6\n> g7\n> h8" },
+    { "name": "lignes vides retirées", "recognized": "\n\nhaut\n\n\n bas \n\n", "expected": "Texte de l'image :\n> haut\n> bas" },
+    { "name": "espaces resserrés", "recognized": "  Bonjour\u00a0\u00a0 le \t monde\u202f! ", "expected": "Texte de l'image :\n> Bonjour le monde !" },
+    { "name": "contrôles et format retirés", "recognized": "ab\u0000c\u202ed\u200be\ufeff\u2066f\u0007", "expected": "Texte de l'image :\n> abcdef" },
+    { "name": "ligne de rappel", "recognized": "rappel 2026-12-24 18:00 : notification, sonnerie", "expected": "Texte de l'image :\n> rappel 2026-12-24 18:00 : notification, sonnerie" },
+    { "name": "ligne de thème", "recognized": "Réunion\nthème : Travail", "expected": "Texte de l'image :\n> Réunion\n> thème : Travail" },
+    { "name": "en-tête de mode", "recognized": "vault\ncode 1234", "expected": "Texte de l'image :\n> vault\n> code 1234" },
+    { "name": "réglage de minuteur", "recognized": "countdown 5:00\nrépéter : chaque jour", "expected": "Texte de l'image :\n> countdown 5:00\n> répéter : chaque jour" },
+    { "name": "pièce jointe", "recognized": "![image](att:abc.jpg)", "expected": "Texte de l'image :\n> [image](att:abc.jpg)" },
+    { "name": "pièce jointe au milieu d'une phrase", "recognized": "voir ![audio](att:x.m4a) ici", "expected": "Texte de l'image :\n> voir [audio](att:x.m4a) ici" },
+    { "name": "point d'exclamation doublé", "recognized": "!![image](att:a.jpg) et ! [b]", "expected": "Texte de l'image :\n> [image](att:a.jpg) et ! [b]" },
+    { "name": "déjà cité", "recognized": "> citation", "expected": "Texte de l'image :\n> > citation" },
+    { "name": "un seul chiffre suffit", "recognized": "— 7 —", "expected": "Texte de l'image :\n> — 7 —" },
+    { "name": "accent combinant après ![", "recognized": "![\u0301](att:a.jpg) 1", "expected": "Texte de l'image :\n> [\u0301](att:a.jpg) 1" }
+  ],
+  "insertions": [
+    {
+      "name": "sous le texte",
+      "content": "Repérage\n![image](att:p.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\n\nTexte de l'image :\n> Total 12\n![image](att:p.jpg)"
+    },
+    {
+      "name": "note sans texte",
+      "content": "![image](att:p.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Texte de l'image :\n> Total 12\n![image](att:p.jpg)"
+    },
+    {
+      "name": "le thème reste dernier",
+      "content": "Repérage\nthème : Tournage\n![image](att:p.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\n\nTexte de l'image :\n> Total 12\nthème : Tournage\n![image](att:p.jpg)"
+    },
+    {
+      "name": "blancs de fin resserrés, pièces jointes dans l'ordre",
+      "content": "Texte  \n\n\n![image](att:a.jpg)\n![audio](att:v.m4a)\n![image](att:p.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Texte\n\nTexte de l'image :\n> Total 12\n![image](att:a.jpg)\n![audio](att:v.m4a)\n![image](att:p.jpg)"
+    },
+    {
+      "name": "texte tapé pendant la reconnaissance gardé",
+      "content": "Repérage\nencore une ligne\n![image](att:p.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\nencore une ligne\n\nTexte de l'image :\n> Total 12\n![image](att:p.jpg)"
+    },
+    {
+      "name": "image retirée entre-temps",
+      "content": "Repérage",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": null
+    },
+    {
+      "name": "image seulement citée dans une phrase",
+      "content": "voir ![image](att:p.jpg) ici",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": null
+    },
+    {
+      "name": "une autre image",
+      "content": "Repérage\n![image](att:a.jpg)",
+      "image": "p.jpg",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": null
+    }
+  ],
+  "removals": [
+    {
+      "name": "retour à la note d'avant",
+      "content": "Repérage\n\nTexte de l'image :\n> Total 12\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\n![image](att:p.jpg)"
+    },
+    {
+      "name": "note sans texte",
+      "content": "Texte de l'image :\n> Total 12\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "![image](att:p.jpg)"
+    },
+    {
+      "name": "thème gardé",
+      "content": "Repérage\n\nTexte de l'image :\n> Total 12\nthème : Tournage\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\nthème : Tournage\n![image](att:p.jpg)"
+    },
+    {
+      "name": "texte tapé après gardé",
+      "content": "Repérage\n\nTexte de l'image :\n> Total 12\nsuite\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\nsuite\n![image](att:p.jpg)"
+    },
+    {
+      "name": "la dernière occurrence",
+      "content": "Texte de l'image :\n> Total 12\n\nTexte de l'image :\n> Total 12\n![image](att:a.jpg)\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Texte de l'image :\n> Total 12\n![image](att:a.jpg)\n![image](att:p.jpg)"
+    },
+    {
+      "name": "une ligne d'espaces avant le bloc reste",
+      "content": "Repérage\n  \nTexte de l'image :\n> Total 12\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": "Repérage\n  \n![image](att:p.jpg)"
+    },
+    {
+      "name": "bloc modifié",
+      "content": "Repérage\n\nTexte de l'image :\n> Total 13\n![image](att:p.jpg)",
+      "block": "Texte de l'image :\n> Total 12",
+      "expected": null
+    }
+  ]
+}

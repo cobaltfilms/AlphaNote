@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Éditeur unique iOS : un seul UITextView (TextKit 1) pour tous les modes,
 /// comme l'éditeur macOS (NoteEditorView) et Android (NoteEditor.kt). Le mode
@@ -10,6 +11,8 @@ struct NoteTextView: UIViewRepresentable {
     var fontSize: Double
     var checkTrigger: String
     @Binding var isFocused: Bool
+    /// Une image collée (Coller avec une image dans le presse-papiers) : jointe à la note.
+    var onPasteImage: ((Data) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -27,6 +30,7 @@ struct NoteTextView: UIViewRepresentable {
         textView.linkTextAttributes = [:] // couleur posée par la décoration
         textView.textContainer.lineFragmentPadding = 0
         textView.text = text
+        textView.onPasteImage = onPasteImage
         textView.onToggleItem = { [weak coordinator = context.coordinator] range in
             coordinator?.toggleListItem(in: range)
         }
@@ -38,6 +42,7 @@ struct NoteTextView: UIViewRepresentable {
     func updateUIView(_ textView: ChecklistTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        textView.onPasteImage = onPasteImage
         var needsRefresh = coordinator.appliedFontSize != fontSize || coordinator.appliedTrigger != checkTrigger
         if textView.text != text, !textView.isEditingProgrammatically {
             // Changement venu de l'extérieur (synchro, IA, mode, image) : on garde
@@ -397,6 +402,30 @@ final class ChecklistTextView: UITextView {
 
     var isEditingProgrammatically = false
     var onToggleItem: (NSRange) -> Void = { _ in }
+    /// Coller une image : elle va à la note (pièce jointe), jamais dans le texte.
+    var onPasteImage: ((Data) -> Void)?
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), onPasteImage != nil, UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    /// Du texte dans le presse-papiers passe d'abord : seule une image sans texte devient une pièce jointe.
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        if let onPasteImage, board.hasImages, !board.hasStrings, let data = Self.imageData(on: board) {
+            onPasteImage(data)
+            return
+        }
+        super.paste(sender)
+    }
+
+    static func imageData(on board: UIPasteboard) -> Data? {
+        for type in [UTType.heic, .jpeg, .png, .tiff, .image] {
+            if let data = board.data(forPasteboardType: type.identifier) { return data }
+        }
+        return board.image?.pngData()
+    }
 
     /// Texte remplacé d'un bloc (autre note, version reçue par la synchro, IA, mode,
     /// image) : l'historique d'annulation décrit l'ancien texte. Rejoué sur le

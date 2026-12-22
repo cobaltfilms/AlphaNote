@@ -1,0 +1,59 @@
+{
+  "comment": "Journal local des demandes ⌘K (décision 13, lot F, 22 décembre 2026). Lu par CommandJournalTests.swift (Mac, iOS) et CommandJournalTest.kt (Android) : le fichier exporté a la même forme partout, pour qu'un seul script lise les phrases des trois appareils. Coupé par défaut ; une fois activé, chaque demande ⌘K faite depuis une note hors coffre ajoute une entrée à un fichier privé de l'app (Mac et iOS : Application Support/AlphaNote/command-journal.json, exclu des sauvegardes ; Android : noBackupFilesDir/command-journal.json), jamais dans la base des notes, jamais synchronisé, jamais envoyé. 'document' : le fichier tel qu'il est écrit et exporté (l'export ajoute 'exportedAt'). Champs d'une entrée : 'id' (UUID en minuscules), 'at' (UTC, AAAA-MM-JJTHH:MM:SSZ), 'text' (la demande telle qu'envoyée, blancs de bord retirés), 'outcome' (rule : une règle a reconnu la demande ; inbox : aucune règle, la demande est notée dans la Boîte de réception ; asks : l'app demande l'heure d'un rappel ; writing : l'aperçu de rédaction s'ouvre ; cancelled : la demande a été annulée avant d'écrire), 'rule' (le nom de la règle — bare-link, reminder, timer, math, list, code, writing — ou null), 'wrote' (une note a été écrite), 'suggestion' (null, ou le mode proposé par un modèle et sa source : local ou jev), 'then' (ce que l'utilisateur a choisi ensuite, dans l'ordre : appliquer — « Appliquer : … », « Remplacer la note », « Insérer en dessous », une heure choisie — ou annuler — « Annuler » d'un toast, de l'aperçu). Un lecteur accepte une clé absente comme null. 'maxEntries' : au-delà, les plus anciennes partent. 'autoOffDays' : le journal se coupe tout seul ce nombre de jours après son activation ('expiry' : coupé ou non à 'now'), et le dit en une ligne ; ses entrées restent jusqu'à « Effacer le journal ».",
+  "maxEntries": 5000,
+  "autoOffDays": 21,
+  "document": {
+    "format": "alphanote-command-journal",
+    "version": 1,
+    "platform": "macOS",
+    "exportedAt": "2026-12-22T18:00:00Z",
+    "entries": [
+      {
+        "id": "6f1c2a8e-3b0d-4c55-9e7a-1d2b3c4d5e6f",
+        "at": "2026-12-22T09:14:03Z",
+        "text": "minuteur 25 min",
+        "outcome": "rule",
+        "rule": "timer",
+        "wrote": true,
+        "suggestion": null,
+        "then": []
+      },
+      {
+        "id": "0a9b8c7d-6e5f-4a3b-8c1d-0e9f8a7b6c5d",
+        "at": "2026-12-22T09:20:41Z",
+        "text": "pain lait oeufs",
+        "outcome": "inbox",
+        "rule": null,
+        "wrote": true,
+        "suggestion": { "mode": "list", "source": "local" },
+        "then": ["appliquer", "annuler"]
+      },
+      {
+        "id": "11111111-2222-4333-8444-555555555555",
+        "at": "2026-12-22T10:02:00Z",
+        "text": "rappelle-moi d'appeler Marc demain",
+        "outcome": "asks",
+        "rule": "reminder",
+        "wrote": false,
+        "then": ["appliquer"]
+      },
+      {
+        "id": "99999999-8888-4777-a666-555555555555",
+        "at": "2026-12-22T11:30:00Z",
+        "text": "traduis en anglais",
+        "outcome": "writing",
+        "rule": "writing",
+        "wrote": false,
+        "suggestion": null,
+        "then": ["annuler"]
+      }
+    ]
+  },
+  "expiry": [
+    { "enabledAt": "2026-12-01T10:00:00Z", "now": "2026-12-01T10:00:00Z", "expired": false },
+    { "enabledAt": "2026-12-01T10:00:00Z", "now": "2026-12-22T09:59:59Z", "expired": false },
+    { "enabledAt": "2026-12-01T10:00:00Z", "now": "2026-12-22T10:00:00Z", "expired": true },
+    { "enabledAt": "2026-12-01T10:00:00Z", "now": "2027-03-01T00:00:00Z", "expired": true },
+    { "enabledAt": "2026-12-22T10:00:00Z", "now": "2026-12-01T10:00:00Z", "expired": false }
+  ]
+}

@@ -197,6 +197,11 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 )
                 SwitchSetting("Supprimer les notes vides", "À l'ouverture de la liste, les notes sans contenu disparaissent.", settings.autoCleanup, viewModel::setAutoCleanup)
                 SwitchSetting("Confirmer la suppression", "Demande confirmation avant de supprimer une note non vide.", settings.confirmDelete, viewModel::setConfirmDelete)
+                SwitchSetting(
+                    "Reconnaître le texte des images",
+                    "Sur l'appareil : le texte d'une image ajoutée s'écrit sous la note. Rien n'est envoyé. Jamais dans le coffre.",
+                    settings.recognizeImageText, viewModel::setRecognizeImageText
+                )
                 OutlinedTextField(
                     value = localVat, onValueChange = { localVat = it.filter { ch -> ch.isDigit() || ch in ",. %" }.take(8) },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
@@ -400,6 +405,35 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 }
             }
 
+            if (page == "ia") SettingsCard("Mesure") {
+                val journal by viewModel.journalState.collectAsState()
+                var confirmClear by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { viewModel.refreshJournal() }
+                SwitchSetting(
+                    "Journal des demandes ⌘K (local)",
+                    "Tes demandes ⌘K restent sur cet appareil : jamais synchronisées ni envoyées. Coupé tout seul après 21 jours.",
+                    journal.enabled, viewModel::setJournalEnabled
+                )
+                journal.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
+                Text(
+                    when (journal.count) { 0 -> "Aucune demande notée."; 1 -> "1 demande notée."; else -> "${journal.count} demandes notées." },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = journal.count > 0, onClick = {
+                        scope.launch { share(context, viewModel.journalExportName, "application/json", viewModel.exportJournal(), "Exporter le journal") }
+                    }) { Text("Exporter…") }
+                    OutlinedButton(enabled = journal.count > 0, onClick = { confirmClear = true }) { Text("Effacer le journal") }
+                }
+                if (confirmClear) AlertDialog(
+                    onDismissRequest = { confirmClear = false },
+                    title = { Text("Effacer le journal ?") },
+                    text = { Text("Les demandes notées sur cet appareil sont effacées. Le réglage reste tel quel.") },
+                    confirmButton = { TextButton(onClick = { confirmClear = false; viewModel.clearJournal() }) { Text("Effacer") } },
+                    dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } }
+                )
+            }
+
             if (page == "ia") SettingsCard("Serveur JEV (facultatif)") {
                 SwitchSetting("Utiliser un serveur JEV", "Pour rédiger les formules avec votre propre serveur et, si vous le permettez, suggérer un mode.", aiSettings.enabled, viewModel::setAiEnabled)
                 if (aiSettings.enabled) {
@@ -486,12 +520,12 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
     }
 }
 
-private fun share(context: android.content.Context, filename: String, mime: String, content: String) {
+private fun share(context: android.content.Context, filename: String, mime: String, content: String, title: String = "Exporter les notes") {
     val dir = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
     val file = java.io.File(dir, filename).apply { writeText(content) }
     val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(Intent.createChooser(intent, "Exporter les notes"))
+    context.startActivity(Intent.createChooser(intent, title))
 }
 
 @Composable
@@ -562,11 +596,11 @@ private data class SettingsPage(val id: String, val title: String, val subtitle:
 
 private val SETTINGS_PAGES = listOf(
     SettingsPage("apparence", "Apparence", "Thème, couleurs, taille du texte", Icons.Default.Palette),
-    SettingsPage("notes", "Notes", "Listes, notes vides, suppression", Icons.Default.Description),
+    SettingsPage("notes", "Notes", "Listes, notes vides, texte des images", Icons.Default.Description),
     SettingsPage("minuteur", "Minuteur et rappels", "Sonnerie, écran verrouillé", Icons.Default.Timer),
     SettingsPage("synchro", "Synchronisation", "Mac sur le Wi-Fi, Nextcloud", Icons.Default.Sync),
     SettingsPage("coffre", "Coffre", "Notes sécurisées", Icons.Default.Lock),
-    SettingsPage("ia", "Intelligence artificielle", "Modèle local, serveur JEV", Icons.Default.AutoAwesome),
+    SettingsPage("ia", "Intelligence artificielle", "Modèle local, serveur JEV, journal ⌘K", Icons.Default.AutoAwesome),
     SettingsPage("maj", "Mises à jour", "Version installée, vérification", Icons.Default.SystemUpdate),
     SettingsPage("avance", "Avancé", "Export, sauvegarde", Icons.Default.Tune),
 )

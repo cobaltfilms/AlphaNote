@@ -53,6 +53,8 @@ final class AIStore {
         var state: State
         /// Pourquoi un choix n'a rien écrit (la note a changé…), l'aperçu restant ouvert.
         var notice: String?
+        /// L'entrée du journal ⌘K de la demande (décision 13), nil s'il est coupé.
+        var journalID: String?
     }
 
     enum WritingChoice: Equatable {
@@ -69,6 +71,8 @@ final class AIStore {
         /// Vérifié au rechargement des notes : une autre base peut réutiliser l'id.
         var originUUID = ""
         let ask: ReminderQuestion
+        /// L'entrée du journal ⌘K de la demande, nil s'il est coupé.
+        var journalID: String?
     }
 
     /// Ce que l'application d'un mode a fait : le détail affiché, et si une note a changé.
@@ -122,6 +126,8 @@ final class AIStore {
         var wentToInbox = false
         /// Suggestion appliquée : l'annuler remet aussi la demande dans la Boîte de réception.
         var restoreToInbox = false
+        /// L'entrée du journal ⌘K de la demande (décision 13), nil s'il est coupé.
+        var journalID: String?
 
         struct Edit: Equatable {
             let before: String
@@ -158,6 +164,8 @@ final class AIStore {
     private let now: () -> Date
     /// Numéro de la dernière demande : une demande annulée ou remplacée n'écrit plus rien.
     private var generation = 0
+    /// Journal local des demandes (décision 13) : ne note rien tant qu'il est coupé.
+    let journal: CommandJournal
 
     init(
         noteStore: NoteStore,
@@ -166,9 +174,11 @@ final class AIStore {
         writer: WritingFeature = WritingFeature(),
         transport: JEVTransport = URLSessionJEVTransport(),
         now: @escaping () -> Date = Date.init,
-        localClassifier: @escaping (String) -> LocalModeClassifier.Decision? = { LocalModeClassifier.shared.classify($0) }
+        localClassifier: @escaping (String) -> LocalModeClassifier.Decision? = { LocalModeClassifier.shared.classify($0) },
+        journal: CommandJournal? = nil
     ) {
         self.noteStore = noteStore
+        self.journal = journal ?? .shared
         self.localClassifier = localClassifier
         self.converter = converter
         self.formulas = formulas
@@ -201,7 +211,8 @@ final class AIStore {
             noteStore.aiStatusMessage = "Aucune note courante sélectionnée."
             return .unchanged
         }
-        // Une note sécurisée ne sort jamais de l'appareil, même la demande.
+        // Une note sécurisée ne sort jamais de l'appareil, même la demande ;
+        // elle n'est pas non plus notée dans le journal ⌘K (rien n'est appelé ici).
         guard !note.isVault else {
             noteStore.aiStatusMessage = "Note sécurisée : la barre de commande et l'IA n'y ont pas accès."
             return .unchanged
@@ -221,10 +232,15 @@ final class AIStore {
                 guard WritingFeature.isEnabled else {
                     noteStore.lastRoute = ModeDecision(mode: .plain, source: .motsCles)
                     let outcome = recordAction(originNoteID: noteID, question: trimmed) { appendToInbox(trimmed) }
+                    let entry = log(trimmed, .inbox, rule: rule, wrote: outcome.wroteNote)
+                    if outcome.wroteNote { lastAction?.journalID = entry }
                     noteStore.aiStatusMessage = outcome.wroteNote ? WritingFeature.disabledInboxMessage : outcome.detail
                     return outcome.wroteNote ? .applied : .unchanged
                 }
-                return startWriting(trimmed, noteID: noteID)
+                let result = startWriting(trimmed, noteID: noteID)
+                let entry = log(trimmed, result == .previewing ? .writing : .rule, rule: rule, wrote: false)
+                if result == .previewing { noteStore.writingPreview?.journalID = entry }
+                return result
             }
             let decision = ModeDecision(mode: rule.mode, source: .motsCles)
             noteStore.lastRoute = decision
@@ -232,9 +248,15 @@ final class AIStore {
             let server = rule == .math ? Self.currentServer() : nil
             guard let outcome = await perform(decision: decision, question: trimmed, noteID: noteID, request: request,
                                               server: server) else {
+                log(trimmed, .cancelled, rule: rule, wrote: false)
                 return .cancelled
             }
-            if outcome.asks { return .asking }
+            if outcome.asks {
+                noteStore.reminderChoice?.journalID = log(trimmed, .asks, rule: rule, wrote: false)
+                return .asking
+            }
+            let entry = log(trimmed, .rule, rule: rule, wrote: outcome.wroteNote)
+            if outcome.wroteNote { lastAction?.journalID = entry }
             noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
             return outcome.wroteNote ? .applied : .unchanged
         }
@@ -247,16 +269,37 @@ final class AIStore {
         // La note ouverte ne suggère rien : seuls les modèles suggèrent.
         let guess = await routing.route(question: trimmed, noteKeyword: nil, config: server,
                                         transport: transport, local: localClassifier)
-        guard isCurrent(request) else { return .cancelled }
+        guard isCurrent(request) else {
+            log(trimmed, .cancelled, rule: nil, wrote: false)
+            return .cancelled
+        }
         let suggestion = Self.suggestion(from: guess)
         noteStore.lastRoute = ModeDecision(mode: .plain, source: suggestion?.source ?? .motsCles, echec: guess.echec)
         let outcome = recordAction(originNoteID: noteID, question: trimmed) { appendToInbox(trimmed) }
+        let entry = log(trimmed, .inbox, rule: nil, wrote: outcome.wroteNote, suggestion: suggestion)
+        if outcome.wroteNote { lastAction?.journalID = entry }
         if outcome.wroteNote, suggestion != nil {
             lastAction?.suggestion = suggestion
         }
         noteStore.aiStatusMessage = Self.inboxMessage(detail: outcome.detail, suggestion: outcome.wroteNote ? suggestion : nil,
                                                       echec: guess.echec)
         return outcome.wroteNote ? .applied : .unchanged
+    }
+
+    // MARK: - Journal ⌘K (décision 13)
+
+    /// Note la demande dans le journal local, s'il est activé. La demande vient
+    /// toujours d'une note hors coffre (`routeQuestion` refuse les autres
+    /// avant) ; la garde est redite ici. Interne pour que les tests l'atteignent.
+    @discardableResult
+    func log(_ text: String, _ outcome: CommandJournal.Outcome, rule: CommandRule?, wrote: Bool,
+                     suggestion: Suggestion? = nil) -> String? {
+        journal.record(text, outcome: outcome, rule: rule?.rawValue, wrote: wrote,
+                       suggestion: suggestion.map(Self.journalSuggestion), fromVault: currentNote?.isVault ?? true)
+    }
+
+    nonisolated static func journalSuggestion(_ suggestion: Suggestion) -> CommandJournal.Suggestion {
+        CommandJournal.Suggestion(mode: suggestion.mode.rawValue, source: suggestion.source == .jev ? "jev" : "local")
     }
 
     /// Un modèle qui répond « texte » (ou rien) ne suggère rien ; les
@@ -404,6 +447,7 @@ final class AIStore {
         if let blocker = undoBlocker(action) { return blocker }
         lastAction = nil
         revert(action)
+        journal.mark(action.journalID, .annuler)
         var message = action.wentToInbox ? "Ajout à la \(Self.inboxTitle) annulé." : "Action de la barre annulée."
         if action.restoreToInbox {
             _ = appendToInbox(action.question) // hors de toute action : pas inscrit
@@ -458,6 +502,10 @@ final class AIStore {
         // L'heure manque : la question s'affiche, la demande reste dans la Boîte de réception.
         if outcome.asks { return .asking }
         var detail = outcome.detail
+        if outcome.wroteNote {
+            journal.mark(action.journalID, .appliquer)
+            if lastAction?.id != action.id { lastAction?.journalID = action.journalID }
+        }
         if outcome.wroteNote, lastAction?.id != action.id {
             if undoBlocker(action) == nil {
                 revert(action)
@@ -566,7 +614,9 @@ final class AIStore {
 
     /// Échap ou « Annuler » dans l'aperçu : la rédaction s'arrête, sa réponse
     /// tardive n'est ni montrée ni écrite.
-    func cancelWriting() {
+    /// `byUser` : Échap ou « Annuler » de l'aperçu (noté « annuler » au journal ⌘K).
+    func cancelWriting(byUser: Bool = false) {
+        if byUser { journal.mark(noteStore.writingPreview?.journalID, .annuler) }
         writingTask?.cancel()
         writingTask = nil
         noteStore.writingPreview = nil
@@ -613,7 +663,11 @@ final class AIStore {
         updated.content = content
         updated.detectKeyword()
         save(updated, before: note.content)
-        if let action = pending, !action.isEmpty { lastAction = action }
+        if var action = pending, !action.isEmpty {
+            action.journalID = preview.journalID
+            lastAction = action
+        }
+        journal.mark(preview.journalID, .appliquer)
         let done = choice == .replace ? "note remplacée" : "texte inséré sous la note"
         noteStore.aiStatusMessage = "\(preview.request.label) par \(result.engine.label) — \(done). À relire."
         return .applied
@@ -650,7 +704,11 @@ final class AIStore {
         } catch {
             return .cancelled
         }
-        if outcome.wroteNote, let action = pending, !action.isEmpty { lastAction = action }
+        if outcome.wroteNote, var action = pending, !action.isEmpty {
+            action.journalID = choice.journalID
+            lastAction = action
+        }
+        if outcome.wroteNote { journal.mark(choice.journalID, .appliquer) }
         noteStore.aiStatusMessage = Self.message(for: decision, detail: outcome.detail)
         return outcome.wroteNote ? .applied : .unchanged
     }

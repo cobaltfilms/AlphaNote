@@ -33,7 +33,9 @@ data class AppSettings(
     val grouping: NoteGrouping = NoteGrouping.RECENT,
     val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT,
     /** Taux de TVA des calculs, en % (21 par défaut ; même réglage que « mathVATRate » côté Apple). */
-    val vatRate: Double = MathSettings.DEFAULT_VAT_RATE
+    val vatRate: Double = MathSettings.DEFAULT_VAT_RATE,
+    /** Texte reconnu sur l'appareil dans une image ajoutée (décision 10 ; même réglage que « recognizeImageText » côté Apple). */
+    val recognizeImageText: Boolean = true
 )
 
 /** Réglages généraux (miroir de Réglages › Général / Apparence sur macOS). */
@@ -51,7 +53,8 @@ class AppSettingsRepository(context: Context) {
             confirmDelete = prefs[CONFIRM_DELETE] ?: true,
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
             appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT,
-            vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE)
+            vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE),
+            recognizeImageText = prefs[RECOGNIZE_IMAGE_TEXT] ?: true
         ).also { lastRead = it; MathSettings.vatRate = it.vatRate }
     }
 
@@ -63,6 +66,7 @@ class AppSettingsRepository(context: Context) {
     suspend fun setAutoCleanup(enabled: Boolean) { dataStore.edit { it[AUTO_CLEANUP] = enabled } }
     suspend fun setConfirmDelete(enabled: Boolean) { dataStore.edit { it[CONFIRM_DELETE] = enabled } }
     suspend fun setGrouping(grouping: NoteGrouping) { dataStore.edit { it[NOTE_GROUPING] = grouping.raw } }
+    suspend fun setRecognizeImageText(enabled: Boolean) { dataStore.edit { it[RECOGNIZE_IMAGE_TEXT] = enabled } }
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
 
     /** Taux de TVA : refusé hors de 0–100 % (rien n'est enregistré). */
@@ -95,5 +99,6 @@ class AppSettingsRepository(context: Context) {
         private val NOTE_GROUPING = stringPreferencesKey("note_grouping")
         private val APPCAST_URL = stringPreferencesKey("appcast_url")
         private val VAT_RATE = doublePreferencesKey("math_vat_rate")
+        private val RECOGNIZE_IMAGE_TEXT = booleanPreferencesKey("recognize_image_text")
     }
 }

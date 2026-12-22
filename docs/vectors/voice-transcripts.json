@@ -1,0 +1,42 @@
+{
+  "comment": "Transcription d'une note vocale, nettoyée avant d'être écrite (lot F, décision de Paul du 22 décembre 2026 : « nettoyer seulement »). Lu par ThemesAndVoiceTests.swift / ImageTextTests.swift (Mac, iOS) et ExternalTextTest.kt (Android). Même nettoyage que le texte reconnu dans une image (docs/vectors/image-text.json : fins de ligne de toutes sortes, Cc et Cf retirés, espaces resserrés, « ![ » → « [ » comparé scalaire par scalaire, lignes vides retirées), sans « > » devant. Une ligne qui, écrite telle quelle, piloterait la note reçoit « — » (tiret cadratin et espace) devant, comme le fait la rédaction pour un en-tête de mode : en-tête de mode (la ligne seule ferait une note vault, math, list, code ou timer), ligne de rappel, ligne de thème, réglage de minuteur (premier mot countdown, stopwatch, alarm, alarme, pomodoro, minuteur, chrono) ou répétition d'alarme (« répéter : … »). 'expected' : le texte ajouté à la note ; vide : rien n'est ajouté. 'notes' : la note après NoteAttachments.addingVoiceNote(content, audio, transcript).",
+  "transcripts": [
+    { "name": "phrase ordinaire", "transcript": "Acheter du pain", "expected": "Acheter du pain" },
+    { "name": "heure dans une phrase", "transcript": "Réunion à 14:30 demain", "expected": "Réunion à 14:30 demain" },
+    { "name": "vide", "transcript": " \n\t ", "expected": "" },
+    { "name": "rappel", "transcript": "rappel 2026-12-24 18:00 : notification", "expected": "— rappel 2026-12-24 18:00 : notification" },
+    { "name": "thème", "transcript": "thème : Travail", "expected": "— thème : Travail" },
+    { "name": "en-têtes de mode", "transcript": "vault\nList: courses\nmath\ncode\ntimer", "expected": "— vault\n— List: courses\n— math\n— code\n— timer" },
+    { "name": "réglage de minuteur", "transcript": "countdown 5:00\nAlarme 7h30\nrépéter : chaque jour", "expected": "— countdown 5:00\n— Alarme 7h30\n— répéter : chaque jour" },
+    { "name": "un mot de mode dans une phrase", "transcript": "la liste des courses\nle code de la porte", "expected": "la liste des courses\nle code de la porte" },
+    { "name": "pièce jointe", "transcript": "![image](att:a.jpg)\nvoir ![audio](att:v.m4a) ici", "expected": "[image](att:a.jpg)\nvoir [audio](att:v.m4a) ici" },
+    { "name": "accent combinant après ![", "transcript": "![\u0301](att:a.jpg)", "expected": "[\u0301](att:a.jpg)" },
+    { "name": "contrôles et format", "transcript": "ab\u200bc\u0007d\u202e", "expected": "abcd" },
+    { "name": "fins de ligne", "transcript": "un\u2028deux\r\ntrois\n\n\nquatre", "expected": "un\ndeux\ntrois\nquatre" },
+    { "name": "espaces", "transcript": "  bonjour\u00a0\u00a0 à\ttous ", "expected": "bonjour à tous" },
+    { "name": "déjà cité", "transcript": "> citation", "expected": "> citation" }
+  ],
+  "notes": [
+    {
+      "name": "une ligne de rappel dictée ne crée pas de rappel",
+      "content": "Courses",
+      "audio": "v.m4a",
+      "transcript": "rappel 2026-12-24 18:00 : notification",
+      "expected": "Courses\n\n— rappel 2026-12-24 18:00 : notification\n![audio](att:v.m4a)"
+    },
+    {
+      "name": "note vide : pas d'en-tête de mode",
+      "content": "",
+      "audio": "v.m4a",
+      "transcript": "vault",
+      "expected": "— vault\n![audio](att:v.m4a)"
+    },
+    {
+      "name": "le thème de la note reste le sien",
+      "content": "Réunion\nthème : Perso",
+      "audio": "v.m4a",
+      "transcript": "thème : Travail",
+      "expected": "Réunion\n\n— thème : Travail\nthème : Perso\n![audio](att:v.m4a)"
+    }
+  ]
+}

@@ -137,6 +137,60 @@ inbox. `WritingFeature` (Swift and Kotlin):
 - whole note only (no text selection); toggle "Traduire, résumer, réécrire
   sur demande" (default on).
 
+**Text recognised in images (decided by Paul, 2026-12-21, docs/IA-REFONTE.md
+§7 decision 10; built 2026-12-22, lot F).** When an image enters a note, its
+text is recognised **on the device** — Apple Vision `VNRecognizeTextRequest`
+(accurate, automatic language detection with fr-FR / en-US / nl-NL first,
+language correction) on Mac and iPhone; Google ML
+Kit Text Recognition with the **bundled** Latin model on Android (`com.google.mlkit:text-recognition:16.0.1`,
+approved by Paul; LiteRT was already a Google library; ML Kit's usage metrics
+are cut by removing the datatransport CCT backend registration from the merged
+manifest, so their batches are dropped on the device; never the Play-services
+model download) —
+in the background, never blocking the UI, and written like a voice
+transcript: a paragraph at the end of the text, just above the attachment
+lines (`ImageText`, Swift and Kotlin):
+
+    Texte de l'image :
+    > Facture 42
+
+Every recognised line is quoted with `> ` and cleaned (newline kinds split,
+Cc/Cf removed, spaces collapsed, `![` → `[`), so outside text can never become
+a mode header, reminder, theme, timer setting or attachment reference; no
+letter or digit → nothing is written; 200 lines / 1 000 code points per line
+at most. Inserted only if the image is still an attachment line of the note
+(else dropped), never in a vault or timer note (images are refused there; a
+note that became one meanwhile gets nothing; the legacy timer scan also skips
+`>` lines), text typed meanwhile kept; the toast's "Retirer le texte" removes
+the block (`ImageText.removing`), appended to a live ⌘K toast instead of
+replacing it. Imports are serial and off the main actor (`NoteStore.importImages`),
+10 images at most per import, 50 MB per file; blocks follow image order; on Mac
+a dropped non-image file is refused. Voice transcripts get the same cleaning
+(`ExternalText.transcript`) without `>`: a dictated line that would steer the
+note (mode header, reminder, theme, timer setting, alarm repeat) gets "— " in
+front (`docs/vectors/voice-transcripts.json`). Toggle "Reconnaître le
+texte des images" (default on; Mac › Général, iPhone and Android › Notes).
+Entry points: Mac paste (⌘V) and drag of image data or image files and
+Notes › Ajouter une image… — **new on Mac**, which also shows images now
+(`NoteImageStrip`); iPhone photo picker and paste; Android photo picker.
+Shared cases: `docs/vectors/image-text.json`. Tests use fake recognisers.
+
+**Local ⌘K measurement journal (decided by Paul, 2026-12-21, decision 13;
+built 2026-12-22, lot F).** Opt-in "Journal des demandes ⌘K (local)" (default
+off, Settings › AI on Mac/iPhone, Settings on Android): each ⌘K request from a
+non-vault note is appended to `command-journal.json` in app-private storage
+(Mac/iPhone: Application Support/AlphaNote, excluded from backups — never the
+chosen database folder; Android: `noBackupFilesDir`), never in the notes
+database, never synced or sent. Entry: id, UTC timestamp, text, outcome (`rule`
+/ `inbox` / `asks` / `writing` / `cancelled`), rule name, whether a note was
+written, the model suggestion and its source (`local` / `jev`), and the
+follow-ups (`appliquer`, `annuler`). 5 000 entries max (oldest dropped);
+auto-off 21 days after enabling (device clock; a missing or unreadable
+enabling date means off), with a one-line notice; an unreadable journal file is
+set aside as `.bak`, never overwritten; entry count,
+"Exporter…" (JSON file) and "Effacer le journal". Shape shared in
+`docs/vectors/command-journal-v1.json` (`CommandJournal`, Swift and Kotlin).
+
 **Shelf classification on demand (decided by Paul, 2026-11-10).** "Ranger avec
 JEV" sends the title and first 700 characters of each note that has no written
 theme to `POST /v1/decision` (one enum field `rayon`, six choices described in
@@ -299,7 +353,7 @@ Sources/AlphaNote/
 - [x] Keyboard shortcuts within notes (modes ⌥⌘1-6, pin, archive, delete, prev/next)
 - [x] Search across notes (text + local semantic, ⇧⌘F)
 - [x] Find within note (⌘F find bar)
-- [ ] Smart paste with OCR (Apple Vision) — not built yet: paste an image, recognise its text on the device with `VNRecognizeTextRequest` (offline), insert the text into the note. Nothing in the code does this today (no Vision call, no image paste handler); Android would need its own on-device recogniser, a decision to take separately (no proprietary dependency in a GPL-3.0-only app).
+- [x] Smart paste with OCR — built 2026-12-22 (lot F, decision 10): images pasted, dropped or picked get their text recognised on the device (Vision on Mac/iPhone, bundled ML Kit on Android) and written under the note (see AI section).
 - [x] Note pinning UI
 - [x] Theme support (light/dark/auto, applied app-wide)
 - [x] Custom font size
@@ -341,7 +395,7 @@ Sources/AlphaNote/
 - [x] Code editor mode
 - [x] Timer modes (stopwatch, countdown, alarm)
 - [x] Settings (general, appearance, sync, AI, vault, updates, advanced)
-- [ ] OCR paste (Phase 2)
+- [x] OCR paste (Phase 2) — lot F, 2026-12-22
 - [x] Search (Phase 2)
 - [ ] Replace (Phase 2)
 - [x] Theme support (Phase 2)

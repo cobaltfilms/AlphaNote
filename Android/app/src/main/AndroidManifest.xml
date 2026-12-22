@@ -164,5 +164,17 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- Texte des images (ML Kit, décision 10) : ML Kit envoie à Google des
+             statistiques d'usage par datatransport, dont le seul transport est le
+             backend « cct ». Sans sa déclaration, datatransport ne trouve aucun
+             transport et jette ces statistiques : rien ne quitte le téléphone.
+             (Retirer la bibliothèque du backend casse R8 : ML Kit cite ses classes.) -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="merge">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                tools:node="remove" />
+        </service>
     </application>
 </manifest>

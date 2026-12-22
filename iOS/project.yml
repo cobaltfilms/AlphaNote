@@ -67,6 +67,7 @@ targets:
           - Services/SharedInboxImporter.swift
           - Services/SpeechRecognizer.swift
           - Services/VoiceNoteRecorder.swift
+          - Services/VisionTextRecognizer.swift
           - Services/UnitTestHost.swift
           - Services/URLDetector.swift
           - Sync/AttachmentSync.swift
@@ -216,6 +217,8 @@ targets:
           - NextcloudWebDAVClientTests.swift
           - OnDeviceModelOnlyTests.swift
           - WritingFeatureTests.swift
+          - ImageTextTests.swift
+          - CommandJournalTests.swift
     dependencies:
       - target: AlphaNote
     settings:

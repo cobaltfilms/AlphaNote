@@ -77,6 +77,7 @@ import be.cobaltfilms.alphanote.update.AppUpdateInfo
 import be.cobaltfilms.alphanote.update.UpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -251,6 +252,49 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     val writingPreview: StateFlow<be.cobaltfilms.alphanote.ai.WritingPreview?> = writingBar.preview
     private var writingJob: Job? = null
 
+    /**
+     * Journal local des demandes ⌘K (décision 13) : coupé par défaut, fichier
+     * privé hors sauvegarde (noBackupFilesDir), jamais synchronisé ni envoyé.
+     * Lu et écrit sur un seul fil, dans l'ordre des demandes.
+     */
+    private val commandJournal = be.cobaltfilms.alphanote.ai.CommandJournal(
+        application.noBackupFilesDir, exportDirectory = java.io.File(application.cacheDir, "exports")
+    )
+    private val journalLinks = be.cobaltfilms.alphanote.ai.CommandJournalLinks(commandJournal)
+    private val journalExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    data class JournalState(val enabled: Boolean = false, val count: Int = 0, val notice: String? = null)
+    private val _journalState = MutableStateFlow(JournalState())
+    val journalState: StateFlow<JournalState> = _journalState.asStateFlow()
+
+    /** Sur le fil du journal ; jamais d'exception (fil arrêté, disque plein) : le journal n'est qu'une mesure. */
+    private fun onJournal(block: () -> Unit) {
+        runCatching { journalExecutor.execute { runCatching(block) } }
+    }
+
+    private fun journal(block: be.cobaltfilms.alphanote.ai.CommandJournalLinks.() -> Unit) = onJournal { journalLinks.block() }
+
+    fun refreshJournal() = onJournal {
+        _journalState.value = JournalState(commandJournal.isEnabled(), commandJournal.count(), commandJournal.autoOffNotice())
+    }
+
+    fun setJournalEnabled(enabled: Boolean) = onJournal {
+        commandJournal.setEnabled(enabled)
+        _journalState.value = JournalState(commandJournal.isEnabled(), commandJournal.count(), commandJournal.autoOffNotice())
+    }
+
+    fun clearJournal() = onJournal {
+        commandJournal.clear()
+        _journalState.value = JournalState(commandJournal.isEnabled(), commandJournal.count(), commandJournal.autoOffNotice())
+    }
+
+    /** Le journal en JSON, pour « Exporter… ». */
+    suspend fun exportJournal(): String = withContext(journalDispatcher) { commandJournal.exportJson() }
+
+    /** Le nom du fichier exporté (dans cacheDir/exports, effacé avec le journal). */
+    val journalExportName: String get() = be.cobaltfilms.alphanote.ai.CommandJournal.EXPORT_FILE_NAME
+    private val journalDispatcher by lazy { journalExecutor.asCoroutineDispatcher() }
+
     /** Écritures de la note courante en cours : une relecture faite pendant ce temps est déjà dépassée. */
     private var savesInFlight = 0
     /** Dernière note demandée par open() : une ouverture plus ancienne qui finit après elle
@@ -258,6 +302,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private var requestedNoteId = 0L
 
     init {
+        // Journal coupé : une copie exportée restée dans le cache part (décision 13).
+        onJournal { commandJournal.removeStaleExport() }
         VaultKeyring.init(application)
         viewModelScope.launch {
             VaultKeyring.isUnlocked.collectLatest { unlocked -> if (unlocked) onVaultOpened() else onVaultClosed() }
@@ -416,16 +462,137 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { flush() }
     }
 
-    /** Modification en mémoire, persistée au plus toutes les 400 ms. */
-    /** Copie une image choisie dans la note courante et ajoute sa ligne au texte. */
+    /**
+     * Copie une image choisie dans la note courante et ajoute sa ligne au texte.
+     * La référence va toujours à la note sous laquelle le fichier a été copié,
+     * même si une autre note est ouverte entre-temps (comme sur Mac et iOS).
+     * Jamais dans une note du coffre ni une note minuteur.
+     */
     fun addImage(source: Uri) {
         val current = _currentNote.value ?: return
+        if (!be.cobaltfilms.alphanote.domain.ImageTextFlow.accepts(current) || currentIsVault.value) {
+            showToast(if (current.keyword == "timer") "Pas d'image dans une note minuteur." else "Pas d'image dans une note sécurisée : elle ne serait pas chiffrée.")
+            return
+        }
         viewModelScope.launch {
             val name = withContext(Dispatchers.IO) { NoteAttachments.import(getApplication(), current.uuid, source) }
             if (name == null) { showToast("Cette image ne peut pas être lue."); return@launch }
+            if (!attachImage(current.id, current.uuid, name)) {
+                NoteAttachments.remove(getApplication(), current.uuid, name)
+                showToast("La note a changé pendant l'import : l'image n'est pas ajoutée.")
+                return@launch
+            }
+            recognizeImageText(current.id, name, source)
+        }
+    }
+
+    /** La ligne de l'image, en fin de note, dans la note [noteId] (ouverte ou non). Faux : note partie, du coffre ou minuteur. */
+    private suspend fun attachImage(noteId: Long, noteUuid: String, name: String): Boolean {
+        val shown = _currentNote.value
+        if (shown?.id == noteId) {
+            if (!be.cobaltfilms.alphanote.domain.ImageTextFlow.accepts(shown) || currentIsVault.value) return false
             // Les références d'images restent groupées en fin de note (l'éditeur les cache).
-            val text = _currentNote.value?.content ?: current.content
-            edit(NoteAttachments.withImages(NoteAttachments.visibleText(text), text + "\n" + NoteAttachments.markdown(name)))
+            edit(NoteAttachments.addingImage(shown.content, name))
+            return true
+        }
+        flush()
+        val fresh = repository.getNoteById(noteId)?.takeIf { it.uuid == noteUuid } ?: return false
+        if (!be.cobaltfilms.alphanote.domain.ImageTextFlow.accepts(fresh) || waitingVaultNotes.containsKey(fresh.id)) return false
+        replaceCurrent(fresh, NoteAttachments.addingImage(fresh.content, name))
+        return true
+    }
+
+    /** Moteur du texte des images (décision 10) : ML Kit embarqué ; jamais le réseau. */
+    var imageTextRecognizer: be.cobaltfilms.alphanote.services.ImageTextRecognizer = be.cobaltfilms.alphanote.services.MlKitImageTextRecognizer
+
+    /** Le dernier texte d'image inséré, pour « Retirer le texte ». En mémoire seulement. */
+    private var lastImageText: Triple<Long, Long, String>? = null // (id, note, bloc)
+    private var imageTextIds = 0L
+
+    private fun belongsToVault(note: Note): Boolean =
+        waitingVaultNotes.containsKey(note.id) || (_currentNote.value?.id == note.id && currentIsVault.value)
+
+    /**
+     * Reconnaît le texte de l'image en arrière-plan, puis l'écrit sous la note
+     * telle qu'elle est à ce moment-là, avec « Retirer le texte » pendant 10 s.
+     * Jamais dans le coffre ; rien si le réglage est coupé ou si l'image n'a pas
+     * de texte ; un message si l'image n'est plus dans la note.
+     */
+    private fun recognizeImageText(noteId: Long, image: String, source: Uri) {
+        if (!_settings.value.recognizeImageText) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val block = be.cobaltfilms.alphanote.domain.ImageTextFlow.recognize(
+                recognize = { withContext(Dispatchers.Default) { imageTextRecognizer.recognize(app, source) } },
+                enabled = { _settings.value.recognizeImageText },
+                read = { _currentNote.value?.takeIf { it.id == noteId } ?: repository.getNoteById(noteId) },
+                belongsToVault = ::belongsToVault
+            ) ?: return@launch
+            val placed = writeAtNote(noteId) { note -> be.cobaltfilms.alphanote.domain.ImageTextFlow.place(block, image, note, ::belongsToVault) }
+            if (!placed) {
+                showToast("Texte de l'image non ajouté : l'image n'est plus dans la note (ou la note a changé de nature).")
+                return@launch
+            }
+            val id = ++imageTextIds
+            lastImageText = Triple(id, noteId, block)
+            announceImageText(id)
+        }
+    }
+
+    /**
+     * Écrit [change] dans la note [noteId] sans perdre une frappe : la note ouverte
+     * passe par [edit] (même chemin que la frappe) ; une autre note est relue
+     * après l'écriture en attente, et l'écriture est retentée une fois si une
+     * frappe est arrivée entre-temps. Faux : [change] a refusé.
+     */
+    private suspend fun writeAtNote(noteId: Long, change: (Note) -> String?): Boolean {
+        _currentNote.value?.takeIf { it.id == noteId }?.let { shown ->
+            val content = change(shown) ?: return false
+            edit(content)
+            return true
+        }
+        repeat(2) { attempt ->
+            flush()
+            if (_currentNote.value?.id == noteId) return writeAtNote(noteId, change)
+            val fresh = repository.getNoteById(noteId) ?: return false
+            if (dirtyNote?.id == noteId || savesInFlight > 0) { if (attempt == 0) { delay(50); return@repeat } }
+            val content = change(fresh) ?: return false
+            replaceCurrent(fresh, content)
+            return true
+        }
+        return false
+    }
+
+    /** Le message du texte d'image ; ajouté à un message de la barre encore à l'écran plutôt que de le remplacer. */
+    private fun announceImageText(id: Long) {
+        val action = BarToastAction.UndoImageText(id)
+        val live = lastBarToast?.takeIf { android.os.SystemClock.elapsedRealtime() - lastBarToastAt < BarToastAction.DURATION_MS }
+        val toast = if (live != null && live.actions.none { it is BarToastAction.UndoImageText })
+            BarToast("${live.text} — Texte de l'image ajouté.", live.actions + action)
+        else BarToast("Texte de l'image ajouté sous la note.", listOf(action))
+        emitBarToast(toast)
+    }
+
+    private var lastBarToast: BarToast? = null
+    private var lastBarToastAt = 0L
+
+    private fun emitBarToast(toast: BarToast) {
+        lastBarToast = toast
+        lastBarToastAt = android.os.SystemClock.elapsedRealtime()
+        _barToast.tryEmit(toast)
+    }
+
+    /** « Retirer le texte » : le bloc part, le reste de la note (tapé depuis) reste. */
+    private fun undoImageText(id: Long) {
+        val (lastId, noteId, block) = lastImageText ?: run { showToast(BarAction.STALE); return }
+        if (lastId != id) { showToast(BarAction.STALE); return }
+        viewModelScope.launch {
+            val done = writeAtNote(noteId) { note ->
+                note.takeIf { !it.isVault && !belongsToVault(it) }?.let { be.cobaltfilms.alphanote.domain.ImageText.removing(block, it.content) }
+            }
+            if (!done) { showToast("Le texte de l'image a changé : rien n'est retiré."); return@launch }
+            lastImageText = null
+            showToast("Texte de l'image retiré.")
         }
     }
 
@@ -675,6 +842,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         edit(NoteAttachments.removingReference(name, current.content))
     }
 
+    /** Modification en mémoire, persistée au plus toutes les 400 ms. */
     fun edit(content: String) {
         val current = _currentNote.value ?: return
         if (current.content == content) return
@@ -1060,6 +1228,17 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         reminderChoices.dismiss()
         // Le résultat va à la note de la demande, relue par son id au moment d'écrire.
         val noteId = note?.id
+        // Journal ⌘K (décision 13) : une entrée par demande, jamais pour une note du coffre.
+        val fromVault = note?.isVault == true || currentIsVault.value
+        var logged = false
+        var plannedRule: String? = null
+        fun log(outcome: String, wrote: Boolean, suggestion: be.cobaltfilms.alphanote.ai.Suggestion? = null,
+                actionId: Long? = null, previewId: Long? = null, choiceId: Long? = null) {
+            logged = true
+            val rule = plannedRule
+            val suggested = suggestion?.let { be.cobaltfilms.alphanote.ai.CommandJournal.Suggested(it.mode.keyword, be.cobaltfilms.alphanote.ai.CommandJournal.sourceName(it.source)) }
+            journal { record(trimmed, outcome, rule, wrote, suggested, fromVault, actionId, previewId, choiceId) }
+        }
         // Levé tout de suite (pas dans la coroutine) : l'écran garde la barre
         // de demande ouverte, avec son indicateur, jusqu'à la réponse.
         _isRouting.value = true
@@ -1077,6 +1256,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     server = if (ai.sendUnrecognisedToJev) ai.config else null,
                     local = { text -> localClassifier.classify(text) })
                 if (request != routeGeneration) return@launch
+                if (plan is BarPlan.Rule) plannedRule = plan.rule.raw
                 // Rédaction (décision 11) : la note de la demande, relue, part au
                 // serveur ; l'aperçu montre le résultat, rien n'est écrit ici.
                 if (plan is BarPlan.Rule && plan.rule == be.cobaltfilms.alphanote.ai.CommandRule.WRITING) {
@@ -1084,6 +1264,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     val source = noteId?.let { repository.getNoteById(it) }?.takeIf { !it.isDeleted }
                     when (val start = writingBar.start(trimmed, source, ai.writingEnabled, ai.config)) {
                         is be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.Refused -> {
+                            log(be.cobaltfilms.alphanote.ai.CommandJournal.RULE, wrote = false)
                             showToast(start.message)
                             onResult(RouteResult.UNCHANGED)
                         }
@@ -1091,12 +1272,14 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                         be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.ToInbox -> {
                             val outcome = perform(noteId, trimmed, inbox = true) { appendToInbox(trimmed, request) } ?: return@launch
                             if (request != routeGeneration) return@launch
+                            log(be.cobaltfilms.alphanote.ai.CommandJournal.INBOX, outcome.wrote, actionId = barSession.lastAction?.id.takeIf { outcome.wrote })
                             announce(if (outcome.wrote) be.cobaltfilms.alphanote.ai.WritingFeature.DISABLED_INBOX_MESSAGE else outcome.detail, outcome.wrote)
                             onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
                         }
                         is be.cobaltfilms.alphanote.ai.WritingBarFlow.Start.Opened -> {
                             writingJob?.cancel()
                             writingJob = viewModelScope.launch { writingBar.generate(start) }
+                            log(be.cobaltfilms.alphanote.ai.CommandJournal.WRITING, wrote = false, previewId = start.preview.id)
                             onResult(RouteResult.PREVIEWING)
                         }
                     }
@@ -1110,7 +1293,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                         outcome = perform(noteId, trimmed, inbox = false) { apply(plan.decision, trimmed, noteId, request, ai) } ?: return@launch
                         // L'heure du rappel manque : la barre demande, sans message.
                         if (outcome.asks) {
-                            if (request == routeGeneration) onResult(RouteResult.ASKING)
+                            if (request == routeGeneration) {
+                                log(be.cobaltfilms.alphanote.ai.CommandJournal.ASKS, wrote = false, choiceId = reminderChoices.choice.value?.id)
+                                onResult(RouteResult.ASKING)
+                            }
                             return@launch
                         }
                         message = routeMessage(plan.decision, outcome.detail)
@@ -1124,9 +1310,15 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 if (request != routeGeneration) return@launch
+                val inboxPlan = plan as? BarPlan.Inbox
+                log(if (inboxPlan != null) be.cobaltfilms.alphanote.ai.CommandJournal.INBOX else be.cobaltfilms.alphanote.ai.CommandJournal.RULE, outcome.wrote,
+                    suggestion = inboxPlan?.suggestion.takeIf { outcome.wrote },
+                    actionId = barSession.lastAction?.id.takeIf { outcome.wrote })
                 announce(message, outcome.wrote)
                 onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
             } finally {
+                // Annulée ou remplacée avant d'avoir abouti : notée comme telle.
+                if (!logged) log(be.cobaltfilms.alphanote.ai.CommandJournal.CANCELLED, wrote = false)
                 if (request == routeGeneration) {
                     _isRouting.value = false
                     routeJob = null
@@ -1146,7 +1338,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** Le message de la demande ; avec « Annuler » (et « Appliquer : … ») quand une note a été écrite. */
     private fun announce(message: String, wrote: Boolean) {
         val actions = if (wrote) BarToastAction.forAction(barSession.lastAction) else emptyList()
-        if (actions.isEmpty()) showToast(message) else _barToast.tryEmit(BarToast(message, actions))
+        if (actions.isEmpty()) showToast(message) else emitBarToast(BarToast(message, actions))
     }
 
     /** La demande, en nouveau paragraphe de la note « Boîte de réception » (créée au besoin, sans quitter la note ouverte). */
@@ -1159,8 +1351,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Un bouton du message d'une action de la barre : sans effet si l'action n'est plus la dernière. */
     fun performBarToastAction(action: BarToastAction) {
+        if (action is BarToastAction.UndoImageText) { undoImageText(action.actionId); return }
         if (!barSession.isLast(action.actionId)) { showToast(BarAction.STALE); return }
         when (action) {
+            is BarToastAction.UndoImageText -> Unit
             is BarToastAction.Undo -> undoBarAction(action.actionId)
             is BarToastAction.ApplySuggestion -> applySuggestion(action.actionId)
         }
@@ -1171,7 +1365,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         if (_isRouting.value) return
         viewModelScope.launch {
             flush()
-            showToast(barSession.undo(actionId).second)
+            val target = actionId ?: barSession.lastAction?.id
+            val (done, message) = barSession.undo(actionId)
+            if (done && target != null) journal { follow(be.cobaltfilms.alphanote.ai.CommandJournal.UNDO, actionId = target) }
+            showToast(message)
         }
     }
 
@@ -1203,6 +1400,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 if (request != routeGeneration) return@launch
                 // L'heure du rappel manque : la question s'affiche, la demande reste dans la Boîte de réception.
                 if (asked) return@launch
+                if (outcome.wrote) {
+                    val written = barSession.lastAction?.id
+                    journal { follow(be.cobaltfilms.alphanote.ai.CommandJournal.APPLY, actionId = actionId, newActionId = written) }
+                }
                 val applied = decision
                 if (applied != null && outcome.wrote) announce(routeMessage(applied, outcome.detail), wrote = true)
                 else if (applied != null) showToast(routeMessage(applied, outcome.detail))
@@ -1229,6 +1430,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         writingJob?.cancel()
         writingJob = null
         writingBar.cancel(open.id)
+        // « Annuler » de l'aperçu (pas la fermeture de l'écran) : noté au journal.
+        if (noteId == null) journal { follow(be.cobaltfilms.alphanote.ai.CommandJournal.UNDO, previewId = open.id) }
     }
 
     /** « Remplacer la note » / « Insérer en dessous » : écrit, puis « Annuler » pendant 10 s. */
@@ -1240,6 +1443,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             flush()
             val outcome = writingBar.apply(choice, previewId) ?: return@launch
             writingJob = null
+            if (outcome.wrote) {
+                val written = barSession.lastAction?.id
+                journal { follow(be.cobaltfilms.alphanote.ai.CommandJournal.APPLY, previewId = previewId, newActionId = written) }
+            }
             announce(outcome.detail, outcome.wrote)
         }
     }
@@ -1284,6 +1491,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     be.cobaltfilms.alphanote.ai.ReminderBarFlow.Result.Gone -> return@launch
                 }
                 if (request != routeGeneration) return@launch
+                if (outcome.wrote) {
+                    val written = barSession.lastAction?.id
+                    journal { follow(be.cobaltfilms.alphanote.ai.CommandJournal.APPLY, choiceId = choiceId, newActionId = written) }
+                }
                 announce(routeMessage(decision, outcome.detail), outcome.wrote)
                 onResult(if (outcome.wrote) RouteResult.APPLIED else RouteResult.UNCHANGED)
             } finally {
@@ -1593,6 +1804,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun setListCheckTrigger(trigger: String) = viewModelScope.launch { appSettingsRepository.setListCheckTrigger(trigger) }
     fun setAutoCleanup(enabled: Boolean) = viewModelScope.launch { appSettingsRepository.setAutoCleanup(enabled) }
     fun setConfirmDelete(enabled: Boolean) = viewModelScope.launch { appSettingsRepository.setConfirmDelete(enabled) }
+    fun setRecognizeImageText(enabled: Boolean) = viewModelScope.launch { appSettingsRepository.setRecognizeImageText(enabled) }
     fun setGrouping(grouping: NoteGrouping) = viewModelScope.launch { appSettingsRepository.setGrouping(grouping) }
     fun setAppcastUrl(url: String) = viewModelScope.launch { appSettingsRepository.setAppcastUrl(url) }
 

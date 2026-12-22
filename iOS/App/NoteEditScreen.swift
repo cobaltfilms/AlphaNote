@@ -170,7 +170,9 @@ struct NoteEditScreen: View {
                     .layoutPriority(1)
                     Divider()
                 }
-                NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused)
+                NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused,
+                             // Coller une image : comme « Ajouter une image » (jamais dans le coffre).
+                             onPasteImage: note.isVault || note.keyword == NoteMode.timer.rawValue ? nil : { data in addImage(data, to: note) })
                     // Sous un minuteur qui défile, le texte de la note reste visible (3 lignes).
                     .frame(minHeight: mode == .timer && !sideBySide ? 72 : nil)
                     // Un éditeur (et son historique d'annulation) par note : annuler ne
@@ -297,7 +299,10 @@ struct NoteEditScreen: View {
             }
         } else {
             // Les images restent en clair sur l'appareil : pas dans le coffre.
-            Button { showPhotoPicker = true } label: { Label("Ajouter une image", systemImage: "photo.badge.plus") }
+            // Pas dans une note minuteur : un texte reconnu changerait son réglage (comme Android).
+            if note.keyword != NoteMode.timer.rawValue {
+                Button { showPhotoPicker = true } label: { Label("Ajouter une image", systemImage: "photo.badge.plus") }
+            }
             Button { theming = note } label: { Label("Thème…", systemImage: "tag") }
         }
         Button { share(note) } label: { Label("Partager", systemImage: "square.and.arrow.up") }
@@ -413,16 +418,22 @@ struct NoteEditScreen: View {
 
     private func addImage(from item: PhotosPickerItem) async {
         guard let note = store.currentNote,
-              let data = try? await item.loadTransferable(type: Data.self),
-              let name = NoteAttachments.importImage(data, noteUUID: note.uuid) else {
+              let data = try? await item.loadTransferable(type: Data.self) else {
             store.showToast("Image illisible", symbol: "exclamationmark.triangle")
             return
         }
-        guard var current = store.currentNote, current.uuid == note.uuid else { return }
-        // Références groupées en fin de note (l'éditeur les cache).
-        current.content = NoteAttachments.withImages(NoteAttachments.visibleText(current.content),
-                                                     content: current.content + "\n" + NoteAttachments.markdown(name))
-        store.updateNote(current)
+        addImage(data, to: note)
+    }
+
+    /// Image choisie ou collée : jointe à la note (références groupées en fin
+    /// de note, que l'éditeur cache), puis son texte reconnu sur l'appareil.
+    /// Jamais dans le coffre ni dans une note minuteur (message).
+    private func addImage(_ data: Data, to note: Note) {
+        if let refusal = store.imageRefusal(noteUUID: note.uuid) {
+            store.showToast(refusal, symbol: "lock")
+            return
+        }
+        Task { await store.importImages([.data(data)], toNoteUUID: note.uuid) }
     }
 
     private func removeImage(_ ref: AttachmentRef) {

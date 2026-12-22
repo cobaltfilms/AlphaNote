@@ -82,7 +82,7 @@ enum NoteAttachments {
         lineReference(line).map(isAudio) ?? false
     }
 
-    /// Ajoute une note vocale : la transcription rejoint le texte (paragraphe à
+    /// Ajoute une note vocale : la transcription, nettoyée, rejoint le texte (paragraphe à
     /// part), la référence du fichier va en fin de note avec les autres pièces
     /// jointes. Le thème éventuel reste la dernière ligne de texte.
     static func addingVoiceNote(to content: String, audioName: String, transcript: String) -> String {
@@ -90,7 +90,9 @@ enum NoteAttachments {
         let lines = NoteThemes.removingTheme(from: content).components(separatedBy: "\n")
         var body = lines.filter { !isImageLine($0) }.joined(separator: "\n")
         while body.hasSuffix("\n") || body.hasSuffix(" ") { body.removeLast() }
-        let spoken = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Texte venu de l'extérieur : nettoyé, une ligne qui piloterait la note
+        // reçoit « — » devant (ExternalText, docs/vectors/voice-transcripts.json).
+        let spoken = ExternalText.transcript(transcript)
         if !spoken.isEmpty {
             body += body.isEmpty ? spoken : "\n\n" + spoken
         }
@@ -239,10 +241,10 @@ enum NoteAttachments {
     /// Copie l'image dans le stockage de l'app, réduite à `maxSide` px et
     /// réencodée en JPEG 85 % (orientation EXIF appliquée). Retourne le nom, ou
     /// nil si les données ne sont pas une image lisible.
-    static func importImage(_ data: Data, noteUUID: String) -> String? {
+    static func importImage(_ data: Data, noteUUID: String, root: URL = rootDirectory) -> String? {
         guard let jpeg = normalizedJPEG(from: data) else { return nil }
         let name = UUID().uuidString.lowercased() + ".jpg"
-        guard let target = fileURL(noteUUID: noteUUID, name: name) else { return nil }
+        guard let target = fileURL(noteUUID: noteUUID, name: name, root: root) else { return nil }
         do {
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try jpeg.write(to: target, options: .atomic)

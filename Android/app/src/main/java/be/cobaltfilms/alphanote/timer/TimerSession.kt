@@ -782,7 +782,9 @@ class TimerRegistry internal constructor() {
             } else {
                 var pair: Pair<Long, Long>? = null
                 for (line in lines) {
-                    if (Reminders.isReminderLine(line) || line.trim().startsWith("//")) continue
+                    // Rappels, commentaires et lignes citées (« > … », texte d'une image) : jamais un réglage.
+                    val trimmed = line.trim()
+                    if (Reminders.isReminderLine(line) || trimmed.startsWith("//") || trimmed.startsWith(">")) continue
                     TimerSession.Mode.fromKeyword(line)?.let { mode = it }
                     numbers(CLOCK, line)?.let { pair = it[0] to it[1] }
                 }
@@ -802,7 +804,7 @@ class TimerRegistry internal constructor() {
         private val HOUR_CLOCK = Regex("(?<!\\d)(\\d{1,2})\\s*h\\s*(\\d{1,2})?(?!\\d)")
 
         /** Le mot de mode qui ouvre une ligne de réglage (« countdown 4:30 »), ou null. */
-        private fun settingWord(line: String): String? =
+        fun settingWord(line: String): String? =
             line.trim().lowercase().split(" ").first().takeIf { it in MODE_WORDS }
 
         /** Réglage d'une ligne : « 4:30 », « 1:30:00 » (durée) ; « 07:30 », « 7h30 » (alarme). */
@@ -846,6 +848,9 @@ class TimerRegistry internal constructor() {
                 is be.cobaltfilms.alphanote.domain.ReminderRepeat.Rule.Weekly -> rule.days.takeIf { it.isNotEmpty() }
                 else -> null
             }
+
+        /** Une ligne « répéter : … », lisible ou non (une transcription n'en écrit jamais : ExternalText). */
+        fun isRepeatLine(line: String): Boolean = REPEAT_LINE.matchEntire(line.removeSuffix("\r").lowercase()) != null
 
         /** « répéter : … » (majuscules, accents et espaces libres). */
         private val REPEAT_LINE = Regex("""^\s*r[ée]p[ée]ter\s*:\s*(.+?)\s*$""")

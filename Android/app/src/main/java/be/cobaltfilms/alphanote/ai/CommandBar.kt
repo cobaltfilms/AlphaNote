@@ -335,6 +335,8 @@ sealed class BarToastAction(val label: String) {
     data class Undo(override val actionId: Long) : BarToastAction("Annuler")
     /** Applique le mode suggéré ; la demande quitte la Boîte de réception si le mode a écrit. */
     data class ApplySuggestion(val mode: NoteMode, override val actionId: Long) : BarToastAction("Appliquer : ${mode.label}")
+    /** Retire le texte d'une image qui vient d'être écrit sous la note (décision 10) ; hors des actions de la barre. */
+    data class UndoImageText(override val actionId: Long) : BarToastAction("Retirer le texte")
 
     companion object {
         /** Le temps d'annuler une action de la barre. */

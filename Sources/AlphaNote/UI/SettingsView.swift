@@ -55,6 +55,7 @@ struct GeneralSettingsView: View {
     @AppStorage(AppDelegate.autoCleanupKey) private var autoCleanup = true
     @AppStorage(AlarmSound.storageKey) private var alarmSound = AlarmSound.minuterie.rawValue
     @AppStorage(ReminderNotificationText.showWordsKey) private var reminderWords = false
+    @AppStorage(ImageText.settingKey) private var recognizeImageText = true
     @State private var preview = AlarmPlayer()
     @ObservedObject private var hotkeyStatus = HotkeyStatus.shared
 
@@ -149,6 +150,12 @@ struct GeneralSettingsView: View {
                     .onChange(of: reminderWords) { _, _ in ReminderScheduler.shared.rescheduleAll() }
             } header: {
                 Text("Rappels")
+            }
+
+            Section {
+                HelpToggle("Reconnaître le texte des images", isOn: $recognizeImageText, help: ImageText.settingHelp)
+            } header: {
+                Text("Images")
             }
 
             Section {

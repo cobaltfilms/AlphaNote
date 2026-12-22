@@ -1,4 +1,7 @@
 AlphaNote
 Copyright 2026 Cobalt Films
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is licensed under the GNU General Public License, version 3 only
+(SPDX: GPL-3.0-only, see LICENSE), with an additional permission under section 7
+for Google ML Kit Text Recognition (see LICENSE-MLKit-exception.md).
+Versions published before 2026-12-01 were licensed under the Apache License, Version 2.0.

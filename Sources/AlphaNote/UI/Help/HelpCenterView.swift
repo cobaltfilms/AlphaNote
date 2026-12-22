@@ -307,6 +307,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - `⇧⌘F` : rechercher dans les notes
             - `⌘K` : demande en langage naturel
             - `⌥⌘R` : note vocale (enregistrer, puis terminer)
+            - `⌘V` avec une image, ou glisser une image dans la note : l'ajouter (menu Notes › Ajouter une image…)
             - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre
             - `⇧⌘L` (réglable) : convertir la note en liste
             - `⌥⌘P` : épingler / désépingler
@@ -403,6 +404,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - Suppression des notes vides quand la fenêtre se cache.
             - Minuteur : la sonnerie de fin (▶︎ pour l'écouter).
             - Rappels : « Afficher le texte des rappels sur l'écran verrouillé » (désactivé par défaut : la notification dit seulement « Rappel AlphaNote » et l'heure, partout, même Mac déverrouillé).
+            - Images : « Reconnaître le texte des images » (activé par défaut). Le texte d'une image collée, déposée ou choisie est lu sur le Mac (Vision) et écrit sous la note, chaque ligne précédée de `>`, après « Texte de l'image : » ; « Retirer le texte » dans le message le retire. Rien n'est envoyé ; ni dans le coffre ni dans une note minuteur (pas d'image). 10 images au plus à la fois, 50 Mo chacune ; un fichier qui n'est pas une image glissé dans la note ne fait rien. Les transcriptions vocales sont nettoyées de même : une ligne dictée qui piloterait la note reçoit « — » devant.
 
             ## Apparence
 
@@ -420,6 +422,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - Suggestions : le modèle de l'appareil peut proposer un mode (« Appliquer : … » dans le message, jamais appliqué seul). Le serveur JEV ne reçoit une demande non reconnue que si « Envoyer à JEV les demandes non reconnues » est activé (désactivé par défaut). Le schéma envoyé est affiché.
             - Deux exceptions, sur demande : en mode math, l'IA peut rédiger une formule à partir d'une demande en mots (marquée « à vérifier », désactivable) ; et ⌘K « traduis en anglais », « résume cette note », « résumé en 3 points », « réécris plus court / plus formel / plus simple », « corrige les fautes » rédige la note d'où part la demande. Apple Intelligence sur l'appareil d'abord ; si elle échoue, le serveur JEV ne reçoit la note que sur « Envoyer au serveur JEV » dans l'aperçu (ou directement si « Rédiger d'abord avec » le choisit). Le résultat s'affiche dans un aperçu qui nomme le moteur : rien n'est écrit sans « Remplacer la note » ou « Insérer en dessous », et « Annuler » le défait. Les consignes envoyées sont affichées ; une note sécurisée n'est jamais lue.
             - Un lien de recette devient la liste de ses ingrédients, lue dans la page (sans IA).
+            - « Journal des demandes ⌘K (local) » (désactivé par défaut) : chaque demande ⌘K, ce que la règle en a fait et votre choix ensuite (Appliquer, Annuler) sont notés dans un fichier privé de l'app, jamais dans les notes, jamais synchronisé ni envoyé, jamais une demande faite depuis le coffre. « Exporter… » crée un fichier JSON, « Effacer le journal » le vide. 5 000 demandes au plus ; il se coupe tout seul 21 jours après son activation (horloge de l'appareil) et le dit.
 
             ## Coffre
 

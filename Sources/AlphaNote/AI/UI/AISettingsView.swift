@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Réglages IA. En tête, les moteurs réellement en service (modèle local ou
 /// serveur JEV pour classer, Apple Intelligence ou JEV pour les formules) ;
@@ -103,6 +104,8 @@ struct AISettingsView: View {
             } footer: {
                 HelpNote("Même ordre que les formules : Apple Intelligence sur l'appareil d'abord ; si elle échoue, le serveur JEV (activé et configuré) ne reçoit la note que si vous appuyez sur « Envoyer au serveur JEV » dans l'aperçu. Avec « Rédiger d'abord avec : Serveur JEV », la note lui part directement et Apple Intelligence sert de secours. Sans Apple Intelligence, le serveur configuré rédige. Seul le texte de la note de la demande part, avec la consigne fixe ci-dessus — ni son en-tête de mode, ni ses lignes de rappel, de thème ou d'image ; \(WritingFeature.maxInputCharacters) caractères au plus, au-delà rien ne part. Le résultat s'affiche d'abord dans un aperçu : rien n'est écrit sans « Remplacer la note » ou « Insérer en dessous », et « Annuler » le défait. Une note sécurisée n'est jamais lue.")
             }
+
+            CommandJournalSection()
 
             Section {
                 HelpToggle("Utiliser un serveur JEV", isOn: $aiEnabled,
@@ -392,5 +395,90 @@ struct AISettingsView: View {
         let probe = await JEVServerProbe.formula(config: config)
         formulaMessage = probe.message
         formulaIsError = !probe.ok
+    }
+}
+
+/// Journal local des demandes ⌘K (décision 13) : coupé par défaut, jamais
+/// synchronisé ni envoyé. Exporter (un fichier JSON), effacer, et le nombre
+/// d'entrées. Partagé Mac / iPhone ; Android : SettingsScreen.kt.
+struct CommandJournalSection: View {
+    @State private var enabled = false
+    @State private var count = 0
+    @State private var notice: String?
+    @State private var exporting = false
+    @State private var exportDocument = CommandJournalFile(data: Data())
+    @State private var confirmClear = false
+    @State private var message: String?
+
+    private var journal: CommandJournal { .shared }
+
+    var body: some View {
+        Section {
+            HelpToggle("Journal des demandes ⌘K (local)", isOn: Binding(
+                get: { enabled },
+                set: { on in journal.setEnabled(on); refresh() }
+            ), help: CommandJournal.settingHelp)
+            .accessibilityIdentifier("commandJournalToggle")
+            if let notice {
+                Label(notice, systemImage: "clock.badge.exclamationmark")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            LabeledContent("Demandes notées") {
+                Text("\(count)").monospacedDigit()
+            }
+            HStack {
+                Button("Exporter…") {
+                    exportDocument = CommandJournalFile(data: journal.exportData())
+                    exporting = true
+                }
+                .disabled(count == 0)
+                Button("Effacer le journal", role: .destructive) { confirmClear = true }
+                    .disabled(count == 0 && notice == nil)
+            }
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Mesure des règles")
+        } footer: {
+            HelpNote("Chaque demande ⌘K est notée dans un fichier privé de l'app (\(CommandJournal.fileName)) : la phrase, ce que la règle en a fait (règle, Boîte de réception, suggestion et sa source, question d'heure, rédaction) et votre choix ensuite (Appliquer, Annuler). Jamais dans les notes, jamais synchronisé, jamais envoyé ; jamais une demande faite depuis une note du coffre. \(CommandJournal.maxEntries) demandes au plus, les plus anciennes partent. « Exporter… » crée un fichier JSON à donner pour mesurer les règles sur de vraies phrases.")
+        }
+        .onAppear(perform: refresh)
+        .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
+                      defaultFilename: journal.exportFileName) { result in
+            if case let .failure(error) = result { message = "Export impossible : \(error.localizedDescription)" }
+        }
+        .confirmationDialog("Effacer le journal des demandes ⌘K ?", isPresented: $confirmClear) {
+            Button("Effacer le journal", role: .destructive) {
+                journal.clear()
+                message = "Journal effacé."
+                refresh()
+            }
+        } message: {
+            Text("Les \(count) demandes notées sur cet appareil sont supprimées.")
+        }
+    }
+
+    private func refresh() {
+        enabled = journal.isEnabled
+        notice = journal.notice
+        count = journal.count
+    }
+}
+
+/// Le fichier exporté du journal ⌘K.
+struct CommandJournalFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

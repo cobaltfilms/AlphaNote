@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 /// L'éditeur unique d'AlphaNote. Un seul `NSTextView` pour tous les modes
 /// texte : le mode (`plain`, `math`, `list`, `code`) ne fait que *décorer* le
@@ -12,6 +13,8 @@ struct NoteEditorView: NSViewRepresentable {
     let fontSize: Double
     let checkTrigger: String
     var onEscape: () -> Void = {}
+    /// Images collées ou déposées dans l'éditeur ; nil : refusées (texte seulement).
+    var onImages: (([NoteStore.ImageSource]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -52,6 +55,8 @@ struct NoteEditorView: NSViewRepresentable {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.selectedTextAttributes = [.backgroundColor: Palette.selection]
         textView.onEscape = { context.coordinator.parent.onEscape() }
+        textView.onImages = onImages
+        textView.registerImageDrops()
         textView.onToggleItem = { [weak coordinator = context.coordinator] lineRange in
             coordinator?.toggleListItem(in: lineRange)
         }
@@ -78,6 +83,7 @@ struct NoteEditorView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
+        textView.onImages = onImages
 
         if !coordinator.isProgrammaticChange, textView.string != text {
             coordinator.isProgrammaticChange = true
@@ -428,6 +434,91 @@ final class NoteTextView: NSTextView {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape()
+    }
+
+    // MARK: Images collées ou déposées (lot F)
+
+    /// Une image collée ou déposée : elle va à la note (pièce jointe, avec son
+    /// texte reconnu), jamais dans le texte. nil : refusée (note du coffre).
+    var onImages: (([NoteStore.ImageSource]) -> Void)?
+
+    /// Ce que porte un presse-papiers ou un glisser.
+    enum Transfer: Equatable {
+        /// Fichiers image (Finder) ou une image seule (Aperçu, capture) : pièces jointes.
+        case images([NoteStore.ImageSource])
+        /// Seulement des fichiers qui ne sont pas des images (PDF, vidéo…) :
+        /// déposés, ils sont refusés — ni leur chemin écrit, ni rien d'importé.
+        case otherFiles
+        /// Du texte (même accompagné d'une image, comme d'une page web).
+        case text
+    }
+
+    static func transfer(on board: NSPasteboard) -> Transfer {
+        let files = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if !files.isEmpty {
+            let images = files.filter { url in
+                (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType?.conforms(to: .image)
+                    ?? UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+            }
+            return images.isEmpty ? .otherFiles : .images(images.map { .file($0) })
+        }
+        guard board.string(forType: .string) == nil else { return .text }
+        for type in imageTypes {
+            if let data = board.data(forType: type) { return .images([.data(data)]) }
+        }
+        return .text
+    }
+
+    /// Coller : des images deviennent des pièces jointes ; le reste (texte,
+    /// nom d'un fichier copié) se colle comme avant.
+    override func paste(_ sender: Any?) {
+        if let onImages, case let .images(images) = Self.transfer(on: NSPasteboard.general) {
+            onImages(images)
+            return
+        }
+        super.paste(sender)
+    }
+
+    private static let imageTypes: [NSPasteboard.PasteboardType] = [
+        .png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier), NSPasteboard.PasteboardType(UTType.heic.identifier)
+    ]
+
+    func registerImageDrops() {
+        registerForDraggedTypes(registeredDraggedTypes + [.fileURL] + Self.imageTypes)
+    }
+
+    /// Glisser : images acceptées (si la note en prend), tout autre fichier
+    /// refusé ; seul le texte suit le comportement d'un éditeur de texte.
+    static func dragOperation(for transfer: Transfer, acceptsImages: Bool) -> NSDragOperation? {
+        switch transfer {
+        case .images: return acceptsImages ? .copy : []
+        case .otherFiles: return []
+        case .text: return nil // celle de NSTextView
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        Self.dragOperation(for: Self.transfer(on: sender.draggingPasteboard), acceptsImages: onImages != nil)
+            ?? super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        Self.dragOperation(for: Self.transfer(on: sender.draggingPasteboard), acceptsImages: onImages != nil)
+            ?? super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let transfer = Self.transfer(on: sender.draggingPasteboard)
+        switch transfer {
+        case let .images(images):
+            guard let onImages else { return false }
+            onImages(images)
+            return true
+        case .otherFiles:
+            return false
+        case .text:
+            return super.performDragOperation(sender)
+        }
     }
 
     /// Texte remplacé d'un bloc (version reçue par la synchro, mode changé,

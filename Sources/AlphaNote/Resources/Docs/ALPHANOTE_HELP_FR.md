@@ -573,6 +573,48 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
   fois, à sa date ; il lit une alarme répétée comme une alarme simple à cette
   heure, à armer soi-même, et garde la ligne « répéter » telle quelle.
 
+### 5.12 Images et texte reconnu
+
+- Ajouter une image : sur Mac, coller (`⌘V`) une image ou un fichier image,
+  la glisser dans la note, ou Notes › Ajouter une image… (nouveau : jusqu'ici le
+  Mac ne montrait pas les images) ; sur iPhone, « Ajouter une image » du menu
+  de la note, ou Coller ; sur Android, « Ajouter une image » du menu de la
+  note. Les images s'affichent en vignettes sous l'éditeur ; sur Mac, un clic
+  l'ouvre, le menu contextuel la montre dans le Finder ou la retire.
+- Son texte est reconnu **sur l'appareil** (Vision d'Apple sur Mac et iPhone,
+  ML Kit embarqué dans l'app sur Android), en arrière-plan, puis écrit sous
+  la note comme une transcription vocale, juste au-dessus des images :
+
+  ```
+  Texte de l'image :
+  > Facture 42
+  > Total 120 €
+  ```
+
+  Chaque ligne est précédée de `>` : un texte lu sur une photo ne crée jamais
+  par accident un rappel, un thème, un en-tête de mode ou une pièce jointe. Il
+  devient du texte ordinaire (modifiable, cherchable, synchronisé).
+- Une image sans texte n'ajoute rien. Si l'image est retirée pendant la
+  lecture, le texte est jeté ; le texte tapé entre-temps est gardé.
+- « Retirer le texte » dans le message qui suit retire le texte reconnu
+  (s'il n'a pas été modifié). Si un message de la barre ⌘K est encore
+  affiché, le bouton s'y ajoute, à côté de son « Annuler ».
+- Plusieurs images à la fois : 10 au plus (le message dit combien sont
+  laissées de côté), ajoutées et lues l'une après l'autre, leurs textes dans
+  l'ordre des images ; un fichier de plus de 50 Mo est refusé. Glisser un
+  fichier qui n'est pas une image (PDF, vidéo) dans une note ne fait rien.
+- Langue : détectée par Vision (français, anglais, néerlandais d'abord).
+- Réglage « Reconnaître le texte des images » (activé par défaut) : Réglages ›
+  Général sur Mac, › Notes sur iPhone et Android. Rien n'est envoyé.
+- Pas d'image, donc pas de texte reconnu, dans une note sécurisée (l'image y
+  resterait en clair) ni dans une note minuteur (un texte lu pourrait changer
+  son réglage). Une note devenue l'une ou l'autre pendant la lecture ne reçoit
+  rien.
+- Les transcriptions des notes vocales sont nettoyées de la même façon, sans
+  `>` : une ligne dictée qui se lirait comme un rappel, un thème, un en-tête de
+  mode ou un réglage de minuteur reçoit « — » devant (`— rappel 2026-…`) et
+  reste du texte.
+
 ## 6. Réglages
 
 ### 6.1 Général
@@ -593,6 +635,7 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
   ou sortie du champ) ; un texte invalide revient au taux enregistré. L'écriture
   des nombres (virgule ou point) suit la langue du système, sans réglage. Sur
   iPhone : Réglages › Notes ; sur Android : Réglages › Notes.
+- Images : « Reconnaître le texte des images » (activé par défaut, voir §5.12).
 
 ### 6.2 Apparence
 
@@ -640,6 +683,23 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 - « Moteurs en service » dit qui décide (les règles), qui suggère et qui rédige
   vraiment : sans URL, ou sans « Envoyer à JEV les demandes non reconnues »,
   c'est le modèle local qui suggère.
+- « Journal des demandes ⌘K (local) » (désactivé par défaut), pour mesurer les
+  règles sur de vraies phrases : chaque demande ⌘K est notée dans un fichier
+  privé de l'app (`command-journal.json` ; Mac et iPhone : dossier
+  Application Support d'AlphaNote, exclu des sauvegardes ; Android : stockage
+  privé hors sauvegarde) — la phrase, ce que la règle en a fait (règle, Boîte
+  de réception, suggestion et sa source, question d'heure, rédaction) et votre
+  choix ensuite (Appliquer, Annuler). Jamais dans la base des notes, jamais
+  synchronisé, jamais envoyé ; jamais une demande faite depuis une note du
+  coffre. Le nombre de demandes notées est affiché ; « Exporter… » crée un
+  fichier JSON (à donner pour régler la barre), « Effacer le journal » le
+  vide. 5 000 demandes au plus (les plus anciennes partent). Il se coupe tout
+  seul 21 jours après son activation, et une ligne le dit ; les demandes
+  notées restent jusqu'à l'effacement. Les 21 jours se comptent sur l'horloge
+  de l'appareil : l'avancer le coupe plus tôt, la reculer le prolonge ; une
+  date d'activation perdue le coupe. Un fichier de journal illisible n'est
+  jamais écrasé : il est mis de côté (`command-journal.json.bak`) et effacé
+  avec le journal.
 
 ### 6.5 Coffre
 
@@ -785,7 +845,9 @@ publicité.
 - Restent sur l'appareil : la recherche (sémantique comprise), les règles de
   la barre ⌘K, la Boîte de réception, l'historique d'annulation (en mémoire),
   les suggestions du modèle local, les rayons proposés, la rédaction de
-  formules, les traductions, résumés et réécritures par Apple Intelligence.
+  formules, les traductions, résumés et réécritures par Apple Intelligence,
+  le texte reconnu dans les images (Vision ; ML Kit embarqué sur Android,
+  dont l'envoi de statistiques d'usage à Google est coupé dans l'app) et le journal des demandes ⌘K.
 
 ## 11. Support
 

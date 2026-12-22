@@ -412,6 +412,27 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
    par défaut : **sonnerie, vibration et notification**.
 9. Étagères : **on les range hors du contenu** (changement de format).
 10. Texte reconnu dans une image collée : **d'accord**, ML Kit compris sur Android.
+    — fait le 22 décembre 2026 (lot F) : à l'entrée d'une image (Mac : coller,
+    glisser, Notes › Ajouter une image…, nouveau — le Mac ne montrait aucune image
+    jusque-là, il a maintenant ses vignettes ; iPhone : sélecteur et Coller ;
+    Android : sélecteur), son texte est reconnu sur l'appareil (Vision, précis,
+    fr-FR et en-US ; ML Kit `text-recognition` 16.0.1, modèle latin embarqué) en
+    arrière-plan, puis écrit comme une transcription vocale, en fin de texte
+    au-dessus des pièces jointes : « Texte de l'image : » puis chaque ligne
+    précédée de « > » (nettoyée : aucune ne peut devenir en-tête, rappel, thème,
+    réglage de minuteur ou pièce jointe). Rien sans lettre ni chiffre ; jeté si
+    l'image n'est plus là ; jamais dans le coffre ni dans une note minuteur ;
+    « Retirer le texte » dans le message. Après la revue : imports en file hors
+    du fil principal (10 images, 50 Mo au plus), transcriptions vocales
+    nettoyées de même sans « > » — une ligne qui piloterait la note reçoit
+    « — » devant (docs/vectors/voice-transcripts.json, décision de Paul :
+    « nettoyer seulement ») ; APK de release : arm64-v8a et armeabi-v7a
+    seulement (décision de Paul).
+    Réglage « Reconnaître le texte des images » (oui par défaut). Cas partagés :
+    docs/vectors/image-text.json. Android : les statistiques d'usage d'ML Kit
+    (datatransport, CCT) sont coupées en retirant l'inscription du backend du
+    manifeste ; l'APK de debug passe de 41,5 à 89,3 Mo (bibliothèque OCR native,
+    une par ABI) ; la release ne garde que les deux ABI ARM.
 11. Traduire, résumer, réécrire : **à intégrer**, avec le même ordre de moteurs que
     les formules (Apple d'abord, JEV ensuite si activé ; Android par JEV). Les notes du
     coffre ne vont jamais vers JEV.
@@ -430,6 +451,16 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
     revue : une ligne sans taux est toujours à 21 % ; le réglage est le taux que ⌘K
     écrit dans une nouvelle ligne (« 100 HT en TTC (6 %) »).
 13. Journal local de mesure : **d'accord**.
+    — fait le 22 décembre 2026 (lot F) : réglage « Journal des demandes ⌘K
+    (local) », coupé par défaut ; fichier privé command-journal.json (Mac et
+    iPhone : Application Support/AlphaNote, exclu des sauvegardes ; Android :
+    noBackupFilesDir), jamais dans la base, jamais synchronisé ni envoyé, jamais
+    une demande du coffre. Par entrée : heure UTC, phrase, issue (rule, inbox,
+    asks, writing, cancelled), règle, note écrite ou non, suggestion et sa
+    source, puis les choix « appliquer » / « annuler ». 5 000 entrées au plus,
+    coupé tout seul après 21 jours (une ligne le dit), Exporter… (JSON),
+    Effacer le journal, nombre d'entrées. Forme commune :
+    docs/vectors/command-journal-v1.json.
 14. Rappels et alarmes qui se répètent : **à gérer** — fait le 21 décembre 2026, format A
     et vraie alarme répétée (docs/RAPPELS-REPETES.md, « Décisions de Paul »).
 15. Un lien seul : **la règle d'abord**, sans appeler JEV.

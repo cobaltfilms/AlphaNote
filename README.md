@@ -111,6 +111,8 @@ applied upstream and come back through the mirror.
 
 ## License
 
-Licensed under the [GNU General Public License v3.0](LICENSE), like every app of the
-Alpha suite (since 2026-12-01; versions published before were Apache-2.0).
+Licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`), like
+every app of the Alpha suite (since 2026-12-01; versions published before were Apache-2.0).
+The Android app links Google ML Kit Text Recognition (on-device text recognition in images)
+under an additional permission: see [LICENSE-MLKit-exception.md](LICENSE-MLKit-exception.md).
 Copyright 2026 Cobalt Films.

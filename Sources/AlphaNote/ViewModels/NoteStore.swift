@@ -18,15 +18,23 @@ enum ToastAction: Equatable, Hashable {
     case undoBarAction(UUID)
     /// Applique le mode suggéré, puis retire la demande de la Boîte de réception.
     case applySuggestion(NoteMode, UUID)
+    /// Retire le texte reconnu dans une image (décision 10).
+    case undoImageText(UUID)
 
     var label: String {
         switch self {
         case .undoBarAction: return "Annuler"
+        case .undoImageText: return "Retirer le texte"
         case let .applySuggestion(mode, _): return "Appliquer : \(mode.label)"
         }
     }
 
-    var isUndo: Bool { if case .undoBarAction = self { return true } else { return false } }
+    var isUndo: Bool {
+        switch self {
+        case .undoBarAction, .undoImageText: return true
+        case .applySuggestion: return false
+        }
+    }
 }
 
 @MainActor
@@ -816,7 +824,7 @@ final class NoteStore: ObservableObject {
         // transcription revit (rien à garder sans elle).
         let audioKept = NoteAttachments.fileURL(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
             .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-        let transcript = result.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcript = ExternalText.transcript(result.transcript)
         guard audioKept || !transcript.isEmpty else { return .noteDeleted }
         row.isDeleted = false
         row.deletedAt = nil
@@ -835,6 +843,201 @@ final class NoteStore: ObservableObject {
         fresh.content = NoteAttachments.removingReference(name, from: fresh.content)
         updateNote(fresh)
         NoteAttachments.remove(noteUUID: note.uuid, name: name)
+    }
+
+    // MARK: - Images et texte reconnu (décision 10)
+
+    /// Retire une image (fichier et ligne) ; le texte reconnu, devenu du texte de la note, reste.
+    func removeImage(named name: String, from note: Note) {
+        removeVoiceNote(named: name, from: note)
+    }
+
+    /// Moteur du texte des images : Vision sur l'appareil (les tests en donnent un faux).
+    var imageTextRecognizer: any ImageTextRecognizing = VisionTextRecognizer()
+    /// Réglages lus par la reconnaissance (les tests donnent les leurs).
+    var imageTextDefaults: UserDefaults = .standard
+    /// Le dernier texte d'image écrit, pour « Retirer le texte » (en mémoire seulement).
+    private var lastImageText: (id: UUID, noteUUID: String, block: String)?
+    /// File des imports d'images : un import à la fois, dans l'ordre des
+    /// images, lecture, réduction et reconnaissance hors du fil principal.
+    private var imageImportChain: Task<Void, Never>?
+
+    /// Une image à joindre : ses octets (collage, sélecteur) ou un fichier (glisser, « Ajouter une image… »).
+    enum ImageSource: Sendable, Equatable {
+        case data(Data)
+        case file(URL)
+    }
+
+    /// Ce qu'un import d'images a donné (pour le message).
+    struct ImageImportReport: Equatable {
+        var added: [String] = []
+        var unreadable = 0
+        var tooLarge = 0
+        /// Au-delà de `maxImagesAtOnce`, laissées de côté.
+        var skipped = 0
+        /// Refus de la note (coffre, minuteur, introuvable) : rien n'est joint.
+        var refused: String?
+    }
+
+    nonisolated static let maxImagesAtOnce = 10
+    /// Un fichier plus lourd n'est pas lu (une photo ordinaire pèse 2 à 15 Mo).
+    nonisolated static let maxImageBytes = 50 * 1024 * 1024
+
+    /// Pourquoi cette note ne prend pas d'image, nil si elle en prend.
+    /// Coffre : le fichier y resterait en clair. Minuteur : un texte reconnu
+    /// pourrait changer son réglage (même règle qu'Android).
+    func imageRefusal(noteUUID uuid: String) -> String? {
+        guard let note = (notes + archivedNotes).first(where: { $0.uuid == uuid }) else {
+            return "La note n'est plus là : l'image n'est pas ajoutée."
+        }
+        if isInVault(note) { return "Les images restent en clair : pas dans une note du coffre." }
+        if note.keyword == NoteMode.timer.rawValue { return "Pas d'image dans une note minuteur." }
+        return nil
+    }
+
+    /// Ajoute des images à une note (sélecteur, collage, glisser-déposer,
+    /// « Ajouter une image… ») : chacune est lue et réduite hors du fil
+    /// principal, copiée dans le stockage de l'app, sa ligne rejoint les
+    /// pièces jointes en fin de note (toujours la note qui possède le fichier,
+    /// même si une autre est ouverte entre-temps), puis son texte est reconnu
+    /// (réglage « Reconnaître le texte des images ») et écrit dans l'ordre des
+    /// images. Les imports passent l'un après l'autre. Le message dit ce qui
+    /// n'a pas été ajouté.
+    @discardableResult
+    func importImages(_ sources: [ImageSource], toNoteUUID uuid: String) async -> ImageImportReport {
+        let previous = imageImportChain
+        let run = Task { @MainActor [weak self] () -> ImageImportReport in
+            await previous?.value
+            guard let self else { return ImageImportReport() }
+            return await self.runImageImport(sources, noteUUID: uuid)
+        }
+        imageImportChain = Task { _ = await run.value }
+        let report = await run.value
+        if let message = Self.imageImportMessage(report) {
+            showToast(message, symbol: report.refused != nil ? "lock" : "exclamationmark.triangle",
+                      duration: Self.toastDuration(for: message, failure: true))
+        }
+        return report
+    }
+
+    nonisolated static func imageImportMessage(_ report: ImageImportReport) -> String? {
+        if let refused = report.refused, report.added.isEmpty { return refused }
+        var parts: [String] = []
+        if report.unreadable > 0 { parts.append(report.unreadable == 1 ? "1 image illisible" : "\(report.unreadable) images illisibles") }
+        if report.tooLarge > 0 {
+            parts.append("\(report.tooLarge) trop lourde\(report.tooLarge > 1 ? "s" : "") (plus de \(maxImageBytes / 1_048_576) Mo)")
+        }
+        if report.skipped > 0 { parts.append("\(maxImagesAtOnce) images au plus à la fois : \(report.skipped) laissée\(report.skipped > 1 ? "s" : "") de côté") }
+        if let refused = report.refused { parts.append(refused) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ") + "."
+    }
+
+    private enum LoadedImage: Sendable {
+        case imported(name: String, data: Data)
+        case unreadable
+        case tooLarge
+    }
+
+    /// Lecture, réduction et copie d'une image : hors du fil principal.
+    nonisolated private static func loadImage(_ source: ImageSource, noteUUID: String, root: URL) -> LoadedImage {
+        let data: Data
+        switch source {
+        case let .data(bytes):
+            data = bytes
+        case let .file(url):
+            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxImageBytes { return .tooLarge }
+            guard let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .unreadable }
+            data = bytes
+        }
+        guard data.count <= maxImageBytes else { return .tooLarge }
+        guard let name = NoteAttachments.importImage(data, noteUUID: noteUUID, root: root) else { return .unreadable }
+        return .imported(name: name, data: data)
+    }
+
+    private func runImageImport(_ sources: [ImageSource], noteUUID uuid: String) async -> ImageImportReport {
+        var report = ImageImportReport()
+        report.skipped = max(0, sources.count - Self.maxImagesAtOnce)
+        let root = attachmentsRoot
+        for source in sources.prefix(Self.maxImagesAtOnce) {
+            if let refusal = imageRefusal(noteUUID: uuid) {
+                report.refused = refusal
+                break
+            }
+            let loaded = await Task.detached(priority: .userInitiated) { Self.loadImage(source, noteUUID: uuid, root: root) }.value
+            guard case let .imported(name, data) = loaded else {
+                if case .tooLarge = loaded { report.tooLarge += 1 } else { report.unreadable += 1 }
+                continue
+            }
+            guard attachImage(name, toNoteUUID: uuid) else {
+                NoteAttachments.remove(noteUUID: uuid, name: name, root: root)
+                report.refused = imageRefusal(noteUUID: uuid) ?? "La note a changé : l'image n'est pas ajoutée."
+                break
+            }
+            report.added.append(name)
+            // Une image à la fois : les textes s'écrivent dans l'ordre des images.
+            if ImageText.isEnabled(imageTextDefaults) {
+                let raw = await imageTextRecognizer.recognize(data)
+                insertRecognizedText(raw, image: name, noteUUID: uuid)
+            }
+        }
+        return report
+    }
+
+    /// La ligne de l'image rejoint les pièces jointes de la note, relue au
+    /// moment d'écrire (le texte tapé entre-temps est gardé).
+    private func attachImage(_ name: String, toNoteUUID uuid: String) -> Bool {
+        flushPendingSaves()
+        guard imageRefusal(noteUUID: uuid) == nil,
+              var current = (notes + archivedNotes).first(where: { $0.uuid == uuid }) else { return false }
+        current.content = NoteAttachments.withImages(NoteAttachments.visibleText(current.content),
+                                                     content: current.content + "\n" + NoteAttachments.markdown(name))
+        updateNote(current)
+        return true
+    }
+
+    /// Écrit le texte reconnu sous la note, là où est l'image maintenant. Rien
+    /// si le réglage a été coupé entre-temps, si l'image n'a pas de texte, si
+    /// la note est passée au coffre ou au minuteur, ou si l'image n'y est
+    /// plus. Vrai si écrit. Un message de la barre ⌘K encore affiché garde ses
+    /// boutons : « Retirer le texte » s'y ajoute.
+    @discardableResult
+    func insertRecognizedText(_ raw: String?, image name: String, noteUUID: String) -> Bool {
+        guard ImageText.isEnabled(imageTextDefaults), let raw, let block = ImageText.block(from: raw) else { return false }
+        flushPendingSaves()
+        guard imageRefusal(noteUUID: noteUUID) == nil,
+              var note = (notes + archivedNotes).first(where: { $0.uuid == noteUUID }),
+              let content = ImageText.inserting(block, forImage: name, into: note.content) else { return false }
+        note.content = content
+        updateNote(note)
+        let id = UUID()
+        lastImageText = (id, noteUUID, block)
+        let done = "Texte de l'image ajouté sous la note."
+        if let live = toast, live.actions.contains(where: { if case .undoImageText = $0 { return false } else { return true } }) {
+            let actions = live.actions.filter { if case .undoImageText = $0 { return false } else { return true } }
+            showToast("\(live.text) — Texte de l'image ajouté.", symbol: live.symbol,
+                      duration: Self.undoToastDuration, actions: actions + [.undoImageText(id)])
+        } else {
+            showToast(done, symbol: "text.viewfinder", duration: Self.undoToastDuration, actions: [.undoImageText(id)])
+        }
+        return true
+    }
+
+    /// « Retirer le texte » du toast : retire le texte reconnu, s'il est encore là tel quel.
+    func undoImageText(expected: UUID) {
+        guard let last = lastImageText, last.id == expected else {
+            showToast("Ce texte d'image n'est plus le dernier : rien n'est fait.", symbol: "arrow.uturn.backward")
+            return
+        }
+        lastImageText = nil
+        flushPendingSaves()
+        guard var note = (notes + archivedNotes).first(where: { $0.uuid == last.noteUUID }), !isInVault(note),
+              let content = ImageText.removing(last.block, from: note.content) else {
+            showToast("Le texte de l'image a changé depuis : rien n'est annulé.", symbol: "arrow.uturn.backward")
+            return
+        }
+        note.content = content
+        updateNote(note)
+        showToast("Texte de l'image retiré.", symbol: "arrow.uturn.backward")
     }
 
     // MARK: - Actions sur une note
@@ -1078,6 +1281,8 @@ final class NoteStore: ObservableObject {
         switch action {
         case let .undoBarAction(id):
             undoBarAction(expected: id)
+        case let .undoImageText(id):
+            undoImageText(expected: id)
         case let .applySuggestion(_, id):
             // Une demande en cours : le bouton est ignoré.
             guard !isAIProcessing else { return }
@@ -1137,7 +1342,7 @@ final class NoteStore: ObservableObject {
 
     /// Échap ou « Annuler » dans l'aperçu : la rédaction s'arrête, rien n'est écrit.
     func cancelWriting() {
-        aiStore.cancelWriting()
+        aiStore.cancelWriting(byUser: true)
     }
 
     /// Échap ou ✕ pendant une demande : elle n'écrira rien.
@@ -1186,8 +1391,10 @@ final class NoteStore: ObservableObject {
             seconds = timerSetting(in: setting, alarm: mode == .alarm)
         } else {
             var pair: (Int64, Int64)?
+            // Une ligne citée (« > … », texte reconnu dans une image) n'est que du texte.
             for line in lines where !Reminders.isReminderLine(line)
-                && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+                && !line.trimmingCharacters(in: .whitespaces).hasPrefix(">") {
                 if let detected = TimerSession.Mode(keyword: line) { mode = detected }
                 if let numbers = timerNumbers(#"(\d+):(\d{1,2})"#, in: line) { pair = (numbers[0], numbers[1]) }
             }
@@ -1207,7 +1414,7 @@ final class NoteStore: ObservableObject {
     /// « répéter : chaque jour », « répéter : chaque lundi et jeudi ».
     /// Sur sa propre ligne, une version 0.7.0 qui réécrit la ligne de réglage
     /// (« alarm 07:15 ») ne peut pas l'effacer.
-    static let alarmRepeatPattern = #"^\s*r[ée]p[ée]ter\s*:\s*(.+?)\s*$"#
+    nonisolated static let alarmRepeatPattern = #"^\s*r[ée]p[ée]ter\s*:\s*(.+?)\s*$"#
 
     /// La ligne « répéter : … » (son indice et sa répétition).
     private static func alarmRepeatLine(_ lines: [String]) -> (index: Int, rule: String)? {
@@ -1274,10 +1481,10 @@ final class NoteStore: ObservableObject {
         return (String(line[..<clock.upperBound]), String(line[clock.upperBound...]))
     }
 
-    private static let timerModeWords = ["countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono"]
+    nonisolated static let timerModeWords = ["countdown", "stopwatch", "alarm", "alarme", "pomodoro", "minuteur", "chrono"]
 
     /// Le mot de mode qui ouvre une ligne de réglage (« countdown 4:30 »), ou nil.
-    private static func timerSettingWord(of line: String) -> String? {
+    nonisolated static func timerSettingWord(of line: String) -> String? {
         let first = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: " ").first.map(String.init) ?? ""
         return timerModeWords.contains(first) ? first : nil
     }
