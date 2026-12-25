@@ -1,0 +1,753 @@
+{
+ "comment": "Markdown des notes de texte, lu par NoteMarkdownTests.swift et NoteMarkdownTest.kt. style : b gras, i italique, s barré, c code. Un champ absent vaut 0, vide ou faux.",
+ "blocks": [
+  {
+   "name": "titres",
+   "text": "# Un\n## Deux ##\n###### Six\n#tag\n####### sept",
+   "expected": [
+    {
+     "kind": "heading",
+     "line": 0,
+     "level": 1,
+     "text": "Un"
+    },
+    {
+     "kind": "heading",
+     "line": 1,
+     "level": 2,
+     "text": "Deux"
+    },
+    {
+     "kind": "heading",
+     "line": 2,
+     "level": 6,
+     "text": "Six"
+    },
+    {
+     "kind": "paragraph",
+     "line": 3,
+     "text": "#tag\n####### sept"
+    }
+   ]
+  },
+  {
+   "name": "un retour à la ligne reste un retour",
+   "text": "un\ndeux\n\ntrois",
+   "expected": [
+    {
+     "kind": "paragraph",
+     "line": 0,
+     "text": "un\ndeux"
+    },
+    {
+     "kind": "paragraph",
+     "line": 3,
+     "text": "trois"
+    }
+   ]
+  },
+  {
+   "name": "listes imbriquées",
+   "text": "- a\n  - b\n    - c\n  - d\n- e\n\n- f",
+   "expected": [
+    {
+     "kind": "bullet",
+     "line": 0,
+     "text": "a"
+    },
+    {
+     "kind": "bullet",
+     "line": 1,
+     "level": 1,
+     "text": "b"
+    },
+    {
+     "kind": "bullet",
+     "line": 2,
+     "level": 2,
+     "text": "c"
+    },
+    {
+     "kind": "bullet",
+     "line": 3,
+     "level": 1,
+     "text": "d"
+    },
+    {
+     "kind": "bullet",
+     "line": 4,
+     "text": "e"
+    },
+    {
+     "kind": "bullet",
+     "line": 6,
+     "text": "f"
+    }
+   ]
+  },
+  {
+   "name": "puces et numéros",
+   "text": "* a\n+ b\n• c\n3. d\n4) e\n\tsuite",
+   "expected": [
+    {
+     "kind": "bullet",
+     "line": 0,
+     "text": "a"
+    },
+    {
+     "kind": "bullet",
+     "line": 1,
+     "text": "b"
+    },
+    {
+     "kind": "bullet",
+     "line": 2,
+     "text": "c"
+    },
+    {
+     "kind": "ordered",
+     "line": 3,
+     "text": "d",
+     "marker": "3."
+    },
+    {
+     "kind": "ordered",
+     "line": 4,
+     "text": "e\nsuite",
+     "marker": "4)"
+    }
+   ]
+  },
+  {
+   "name": "cases",
+   "text": "- [ ] pain\n- [x] lait\n* [X] sel\n- [] rien\n- [y] non",
+   "expected": [
+    {
+     "kind": "task",
+     "line": 0,
+     "text": "pain"
+    },
+    {
+     "kind": "task",
+     "line": 1,
+     "text": "lait",
+     "checked": true
+    },
+    {
+     "kind": "task",
+     "line": 2,
+     "text": "sel",
+     "checked": true
+    },
+    {
+     "kind": "bullet",
+     "line": 3,
+     "text": "[] rien"
+    },
+    {
+     "kind": "bullet",
+     "line": 4,
+     "text": "[y] non"
+    }
+   ]
+  },
+  {
+   "name": "un tiret sans espace n'est pas une puce",
+   "text": "-5 degrés\n-\n1.5 litre",
+   "expected": [
+    {
+     "kind": "paragraph",
+     "line": 0,
+     "text": "-5 degrés\n-\n1.5 litre"
+    }
+   ]
+  },
+  {
+   "name": "citations",
+   "text": "> un\n> deux\n>> trois\n\n> quatre",
+   "expected": [
+    {
+     "kind": "quote",
+     "line": 0,
+     "level": 1,
+     "text": "un\ndeux"
+    },
+    {
+     "kind": "quote",
+     "line": 2,
+     "level": 2,
+     "text": "trois"
+    },
+    {
+     "kind": "quote",
+     "line": 4,
+     "level": 1,
+     "text": "quatre"
+    }
+   ]
+  },
+  {
+   "name": "traits",
+   "text": "a\n---\n* * *\n--",
+   "expected": [
+    {
+     "kind": "paragraph",
+     "line": 0,
+     "text": "a"
+    },
+    {
+     "kind": "rule",
+     "line": 1
+    },
+    {
+     "kind": "rule",
+     "line": 2
+    },
+    {
+     "kind": "paragraph",
+     "line": 3,
+     "text": "--"
+    }
+   ]
+  },
+  {
+   "name": "bloc de code",
+   "text": "```swift\nlet a = 1\n  # pas un titre\n\n```\nfin",
+   "expected": [
+    {
+     "kind": "code",
+     "line": 0,
+     "text": "let a = 1\n  # pas un titre\n",
+     "marker": "swift"
+    },
+    {
+     "kind": "paragraph",
+     "line": 5,
+     "text": "fin"
+    }
+   ]
+  },
+  {
+   "name": "bloc de code jamais fermé",
+   "text": "~~~\na\n```",
+   "expected": [
+    {
+     "kind": "code",
+     "line": 0,
+     "text": "a\n```"
+    }
+   ]
+  },
+  {
+   "name": "tableau",
+   "text": "| Plan | Durée |\n|:--|--:|\n| 1 | 12 s |\n| 2 |\n| a \\| b | c | trop |\nfin",
+   "expected": [
+    {
+     "kind": "table",
+     "line": 0,
+     "rows": [
+      [
+       "Plan",
+       "Durée"
+      ],
+      [
+       "1",
+       "12 s"
+      ],
+      [
+       "2",
+       ""
+      ],
+      [
+       "a \\| b",
+       "c"
+      ]
+     ],
+     "alignments": [
+      "leading",
+      "trailing"
+     ]
+    },
+    {
+     "kind": "paragraph",
+     "line": 5,
+     "text": "fin"
+    }
+   ]
+  },
+  {
+   "name": "une barre sans ligne de tirets",
+   "text": "a | b\nc | d",
+   "expected": [
+    {
+     "kind": "paragraph",
+     "line": 0,
+     "text": "a | b\nc | d"
+    }
+   ]
+  },
+  {
+   "name": "fins de ligne Windows",
+   "text": "# Un\r\n- a\r\n",
+   "expected": [
+    {
+     "kind": "heading",
+     "line": 0,
+     "level": 1,
+     "text": "Un"
+    },
+    {
+     "kind": "bullet",
+     "line": 1,
+     "text": "a"
+    }
+   ]
+  },
+  {
+   "name": "retrait : jamais du code",
+   "text": "    texte en retrait",
+   "expected": [
+    {
+     "kind": "paragraph",
+     "line": 0,
+     "text": "texte en retrait"
+    }
+   ]
+  },
+  {
+   "name": "vide",
+   "text": "\n \n",
+   "expected": []
+  }
+ ],
+ "inline": [
+  {
+   "text": "rien",
+   "expected": [
+    {
+     "text": "rien",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "a **b** c",
+   "expected": [
+    {
+     "text": "a ",
+     "style": ""
+    },
+    {
+     "text": "b",
+     "style": "b"
+    },
+    {
+     "text": " c",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "*a* _b_ __c__ ~~d~~",
+   "expected": [
+    {
+     "text": "a",
+     "style": "i"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "b",
+     "style": "i"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "c",
+     "style": "b"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "d",
+     "style": "s"
+    }
+   ]
+  },
+  {
+   "text": "***a*** **a *b***",
+   "expected": [
+    {
+     "text": "a",
+     "style": "bi"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "a ",
+     "style": "b"
+    },
+    {
+     "text": "b",
+     "style": "bi"
+    }
+   ]
+  },
+  {
+   "text": "***a** b*",
+   "expected": [
+    {
+     "text": "a",
+     "style": "bi"
+    },
+    {
+     "text": " b",
+     "style": "i"
+    }
+   ]
+  },
+  {
+   "text": "*a **b** c*",
+   "expected": [
+    {
+     "text": "a ",
+     "style": "i"
+    },
+    {
+     "text": "b",
+     "style": "bi"
+    },
+    {
+     "text": " c",
+     "style": "i"
+    }
+   ]
+  },
+  {
+   "text": "2*3*4 et 2 * 3 * 4",
+   "expected": [
+    {
+     "text": "2*3*4 et 2 * 3 * 4",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "nom_de_fichier __init",
+   "expected": [
+    {
+     "text": "nom_de_fichier __init",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "été_un_ _é_",
+   "expected": [
+    {
+     "text": "été_un_ ",
+     "style": ""
+    },
+    {
+     "text": "é",
+     "style": "i"
+    }
+   ]
+  },
+  {
+   "text": "**jamais fermé",
+   "expected": [
+    {
+     "text": "**jamais fermé",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "~un~ ~~~trois~~~ ****",
+   "expected": [
+    {
+     "text": "~un~ ~~~trois~~~ ****",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "\\*a\\* \\q C:\\temp",
+   "expected": [
+    {
+     "text": "*a* \\q C:\\temp",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "`a*b*` ``c`d`` ` seul",
+   "expected": [
+    {
+     "text": "a*b*",
+     "style": "c"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "c`d",
+     "style": "c"
+    },
+    {
+     "text": " ` seul",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "**a `**` b**",
+   "expected": [
+    {
+     "text": "a ",
+     "style": "b"
+    },
+    {
+     "text": "**",
+     "style": "bc"
+    },
+    {
+     "text": " b",
+     "style": "b"
+    }
+   ]
+  },
+  {
+   "text": "[site](https://exemple.be) et [**gras**](https://exemple.be \"titre\")",
+   "expected": [
+    {
+     "text": "site",
+     "style": "",
+     "link": "https://exemple.be"
+    },
+    {
+     "text": " et ",
+     "style": ""
+    },
+    {
+     "text": "gras",
+     "style": "b",
+     "link": "https://exemple.be"
+    }
+   ]
+  },
+  {
+   "text": "![plan](https://exemple.be/a.jpg) ![](https://exemple.be/b.jpg)",
+   "expected": [
+    {
+     "text": "plan",
+     "style": "",
+     "link": "https://exemple.be/a.jpg"
+    },
+    {
+     "text": " ",
+     "style": ""
+    },
+    {
+     "text": "https://exemple.be/b.jpg",
+     "style": "",
+     "link": "https://exemple.be/b.jpg"
+    }
+   ]
+  },
+  {
+   "text": "[non](javascript:alert(1)) [non](file:///etc/passwd)",
+   "expected": [
+    {
+     "text": "[non](javascript:alert(1)) [non](file:///etc/passwd)",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "[a](mailto:a@exemple.be) [ ] [b] (c)",
+   "expected": [
+    {
+     "text": "a",
+     "style": "",
+     "link": "mailto:a@exemple.be"
+    },
+    {
+     "text": " [ ] [b] (c)",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "voir https://exemple.be/a_b_c. (https://exemple.be/x_(y)) www.exemple.be, <https://exemple.be>",
+   "expected": [
+    {
+     "text": "voir ",
+     "style": ""
+    },
+    {
+     "text": "https://exemple.be/a_b_c",
+     "style": "",
+     "link": "https://exemple.be/a_b_c"
+    },
+    {
+     "text": ". (",
+     "style": ""
+    },
+    {
+     "text": "https://exemple.be/x_(y)",
+     "style": "",
+     "link": "https://exemple.be/x_(y)"
+    },
+    {
+     "text": ") ",
+     "style": ""
+    },
+    {
+     "text": "www.exemple.be",
+     "style": "",
+     "link": "https://www.exemple.be"
+    },
+    {
+     "text": ", ",
+     "style": ""
+    },
+    {
+     "text": "https://exemple.be",
+     "style": "",
+     "link": "https://exemple.be"
+    }
+   ]
+  },
+  {
+   "text": "**https://exemple.be**",
+   "expected": [
+    {
+     "text": "https://exemple.be",
+     "style": "b",
+     "link": "https://exemple.be"
+    }
+   ]
+  },
+  {
+   "text": "<b>texte</b> &amp;",
+   "expected": [
+    {
+     "text": "<b>texte</b> &amp;",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "🎬 **é🎬** fin",
+   "expected": [
+    {
+     "text": "🎬 ",
+     "style": ""
+    },
+    {
+     "text": "é🎬",
+     "style": "b"
+    },
+    {
+     "text": " fin",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "un\\\ndeux",
+   "expected": [
+    {
+     "text": "un\ndeux",
+     "style": ""
+    }
+   ]
+  },
+  {
+   "text": "a \\| b",
+   "expected": [
+    {
+     "text": "a | b",
+     "style": ""
+    }
+   ]
+  }
+ ],
+ "toggle": [
+  {
+   "text": "# A\n- [ ] pain\n  * [x] lait /x",
+   "line": 1,
+   "expected": "# A\n- [x] pain\n  * [x] lait /x"
+  },
+  {
+   "text": "# A\n- [ ] pain\n  * [X] lait\r\nfin",
+   "line": 2,
+   "expected": "# A\n- [ ] pain\n  * [ ] lait\r\nfin"
+  },
+  {
+   "text": "- pain",
+   "line": 0,
+   "expected": null
+  },
+  {
+   "text": "- [ ] pain",
+   "line": 4,
+   "expected": null
+  }
+ ],
+ "setting": [
+  {
+   "raw": "",
+   "uuid": "A",
+   "on": true,
+   "after": "A"
+  },
+  {
+   "raw": "A,B",
+   "uuid": "A",
+   "on": true,
+   "after": "B,A"
+  },
+  {
+   "raw": "A,B",
+   "uuid": "A",
+   "on": false,
+   "after": "B"
+  },
+  {
+   "raw": "A",
+   "uuid": "A",
+   "on": false,
+   "after": ""
+  }
+ ],
+ "titles": [
+  [
+   "# Repérage",
+   "Repérage"
+  ],
+  [
+   "### a",
+   "a"
+  ],
+  [
+   "#tag",
+   "#tag"
+  ],
+  [
+   "Texte # a",
+   "Texte # a"
+  ]
+ ]
+}

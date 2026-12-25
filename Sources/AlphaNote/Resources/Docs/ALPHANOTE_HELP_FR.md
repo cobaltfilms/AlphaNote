@@ -64,6 +64,7 @@ Volets éphémères :
 - `⌥⌘L` : afficher / masquer le volet des notes · `⇧⌘F` : rechercher dans les notes.
 - `⌘K` : demande en langage naturel. Notes › « Annuler la dernière action de la
   barre » la défait (sans raccourci : `⌘Z` reste à l'éditeur).
+- `⌥⌘I` : Markdown brut / interprété (note de texte).
 - `⌥⌘R` : note vocale (enregistrer, puis terminer).
 - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre.
 - `⇧⌘L` (réglable) : convertir la note en liste.
@@ -80,6 +81,22 @@ l'éditeur, le focus ni le curseur. Le mode ne fait que décorer le texte.
 ### 5.1 Texte (par défaut)
 
 Aucun mot-clé. Les adresses web sont cliquables.
+
+**Markdown.** Le switch « Brut | Interprété » (barre du haut sur Mac, sous le
+titre sur téléphone et tablette, ou `⌥⌘I`) montre la note mise en forme :
+titres `#`, **gras** `**…**`, *italique* `*…*`, barré `~~…~~`, `code`, listes et
+sous-listes, cases `- [ ]` et `- [x]`, citations `>`, blocs de code, tableaux,
+traits `---` et liens `[texte](adresse)`.
+
+- « Interprété » se lit : pour écrire, repasse en « Brut ». Seules les cases se
+  cochent dans les deux ; le texte de la note change alors d'un seul caractère.
+- Le choix est gardé pour chaque note, sur cet appareil. Une nouvelle note
+  s'ouvre en brut.
+- Les liens `http`, `https` et `mailto` s'ouvrent ; les autres restent du texte.
+  Une image distante n'est jamais chargée : elle devient un lien. Le HTML reste
+  du texte.
+- Seulement pour les notes de texte : les autres modes ont leur propre affichage.
+- Une première ligne `# Titre` donne « Titre » dans la liste des notes.
 
 ### 5.2 `math`
 

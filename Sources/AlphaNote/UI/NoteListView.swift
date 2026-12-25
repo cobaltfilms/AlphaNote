@@ -20,6 +20,7 @@ struct NoteListView: View {
     @AppStorage(NoteWindowController.sidebarVisibleKey) private var isSidebarVisible = false
     @AppStorage(ColorTheme.storageKey) private var colorTheme = ColorTheme.or.rawValue
     @AppStorage(ShelfTint.storageKey) private var shelfTints = ""
+    @AppStorage(NoteMarkdown.storageKey) private var markdownNotes = ""
     @State private var isCommandVisible = false
     @State private var showArchived = false
     @State private var searchQuery = ""
@@ -247,6 +248,7 @@ struct NoteListView: View {
                 .onReceive(center.publisher(for: .alphaNoteToggleVoiceNote)) { _ in view.toggleVoiceNote() }
                 .onReceive(center.publisher(for: .alphaNoteAddImage)) { _ in view.chooseImages() }
             return first
+                .onReceive(center.publisher(for: .alphaNoteToggleMarkdown)) { _ in view.toggleMarkdown() }
                 .onReceive(center.publisher(for: .alphaNoteNavigateNext)) { _ in view.store.navigateNext() }
                 .onReceive(center.publisher(for: .alphaNoteNavigatePrevious)) { _ in view.store.navigatePrevious() }
                 .onReceive(center.publisher(for: .alphaNoteNextShelf)) { _ in view.stepShelf(by: 1) }
@@ -278,6 +280,17 @@ struct NoteListView: View {
 
     fileprivate func deleteCurrent() {
         if let note = store.currentNote { requestDelete(note) }
+    }
+
+    /// Une note de texte seulement : les autres modes ont leur propre mise en forme.
+    fileprivate func toggleMarkdown() {
+        guard let note = store.currentNote, NoteMarkdown.applies(to: note) else { return }
+        markdownBinding(for: note).wrappedValue.toggle()
+    }
+
+    private func markdownBinding(for note: Note) -> Binding<Bool> {
+        Binding(get: { NoteMarkdown.isInterpreted(note, in: markdownNotes) },
+                set: { markdownNotes = NoteMarkdown.setting($0, for: note.uuid, in: markdownNotes) })
     }
 
     fileprivate func setMode(_ mode: NoteMode?) {
@@ -410,6 +423,11 @@ struct NoteListView: View {
     // MARK: - Barre supérieure
 
     private var topBar: some View {
+        GeometryReader { proxy in topBar(width: proxy.size.width) }
+            .frame(height: 38)
+    }
+
+    private func topBar(width: CGFloat) -> some View {
         HStack(spacing: 10) {
             Button { toggleSidebar() } label: {
                 Image(systemName: "sidebar.leading")
@@ -452,6 +470,12 @@ struct NoteListView: View {
                     ShelfTag(chosen: chosen, proposed: chosen == nil ? store.theme(of: note) : nil) { themingNote = note }
                         .frame(maxWidth: 150, alignment: .trailing)
                         .help("Rayon de la note")
+                }
+                if NoteMarkdown.applies(to: note) {
+                    MarkdownSwitch(isInterpreted: markdownBinding(for: note), compact: width < 620,
+                                   font: .system(size: 9, weight: .bold))
+                        .disabled(NoteMarkdown.isBlank(note))
+                        .opacity(NoteMarkdown.isBlank(note) ? 0.4 : 1)
                 }
                 modeChip(for: note)
                 noteMenu(for: note)
@@ -569,17 +593,30 @@ struct NoteListView: View {
                         .environmentObject(store)
                         .id(note.uuid)
                 case .editor:
+                    // Interprété : l'éditeur reste dessous, avec son historique d'annulation.
+                    let interpreted = NoteMarkdown.isInterpreted(note, in: markdownNotes)
                     NoteEditorView(
                         text: contentBinding(for: note),
                         mode: NoteMode(rawValue: note.keyword) ?? .plain,
                         fontSize: fontSize,
                         checkTrigger: listCheckTrigger,
+                        isActive: !interpreted,
                         onEscape: handleEscape,
                         // Coller ou déposer une image : pièce jointe, texte reconnu (lot F).
                         onImages: store.imageRefusal(noteUUID: note.uuid) != nil ? nil : { addImages($0) }
                     )
                     .id(note.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(interpreted ? 0 : 1)
+                    .accessibilityHidden(interpreted)
+                    if interpreted {
+                        MarkdownNoteView(text: contentBinding(for: note).wrappedValue, fontSize: fontSize) { line in
+                            let content = contentBinding(for: note)
+                            if let toggled = NoteMarkdown.toggledTask(content.wrappedValue, line: line) { content.wrappedValue = toggled }
+                        }
+                        .equatable()
+                        .id(note.uuid)
+                    }
                 }
 
                 TrackpadSwipeMonitorView(
@@ -1581,6 +1618,7 @@ extension Notification.Name {
     static let alphaNoteCreateNote = Notification.Name("alphaNoteCreateNote")
     static let alphaNoteToggleSidebar = Notification.Name("alphaNoteToggleSidebar")
     static let alphaNoteFocusSearch = Notification.Name("alphaNoteFocusSearch")
+    static let alphaNoteToggleMarkdown = Notification.Name("alphaNoteToggleMarkdown")
     static let alphaNoteToggleCommandField = Notification.Name("alphaNoteToggleCommandField")
     static let alphaNoteUndoBarAction = Notification.Name("alphaNoteUndoBarAction")
     static let alphaNoteConvertToList = Notification.Name("alphaNoteConvertToList")

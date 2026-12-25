@@ -779,6 +779,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShelfTint(shelf: String, tint: ShelfTint?) = viewModelScope.launch { appSettingsRepository.setShelfTint(shelf, tint) }
+    fun setMarkdownInterpreted(uuid: String, interpreted: Boolean) = viewModelScope.launch { appSettingsRepository.setMarkdownInterpreted(uuid, interpreted) }
     fun resetShelfTints() = viewModelScope.launch { appSettingsRepository.resetShelfTints() }
     fun setShelfChoice(choice: ShelfChoice) = viewModelScope.launch { appSettingsRepository.setShelf(choice) }
 

@@ -98,6 +98,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.domain.NoteAttachments
+import be.cobaltfilms.alphanote.domain.NoteMarkdown
+import be.cobaltfilms.alphanote.ui.components.MarkdownNoteView
+import be.cobaltfilms.alphanote.ui.components.MarkdownSwitch
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.domain.CurrencyRateService
 import be.cobaltfilms.alphanote.domain.MathDocumentEvaluator
@@ -316,6 +319,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         if (!left) leave()
     }
 
+    // Texte brut ou Markdown interprété : choix gardé pour chaque note, sur cet appareil.
+    val hasMarkdownSwitch = note != null && NoteMarkdown.applies(note, vaultNote)
+    val interpreted = note != null && hasMarkdownSwitch && editorValue.text.isNotBlank() && NoteMarkdown.isInterpreted(note.uuid, settings.markdownNotes)
+
     val awaitedShelf = pendingShelf?.takeIf { it.noteId == note?.id && note?.shelfName == null }?.name
 
     Scaffold(
@@ -416,7 +423,9 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 ) {
                     val chosen = note.shelfName ?: awaitedShelf
                     ShelfTag(chosen, themes[note.uuid].takeIf { chosen == null }, onClick = { showTheme = true })
-                    if (awaitedShelf != null) Text("Elle ira dans $awaitedShelf dès la première frappe.", color = palette.secondary, fontSize = 11.sp)
+                    if (awaitedShelf != null) Text("Elle ira dans $awaitedShelf dès la première frappe.", color = palette.secondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                    else Spacer(Modifier.weight(1f))
+                    if (hasMarkdownSwitch) MarkdownSwitch(interpreted, enabled = editorValue.text.isNotBlank(), onChange = { viewModel.setMarkdownInterpreted(note.uuid, it) })
                 }
             }
 
@@ -445,7 +454,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                     // Les images restent en clair sur l'appareil : pas dans le coffre.
                     val images = if (vaultNote) emptyList() else NoteAttachments.imageNames(note.content)
                     val recordings = if (vaultNote) emptyList() else NoteAttachments.audioNames(note.content)
-                    NoteEditor(
+                    if (interpreted) MarkdownNoteView(
+                        editorValue.text, settings.fontSize,
+                        onToggle = { line -> NoteMarkdown.toggledTask(editorValue.text, line)?.let { processInput(editorValue.copy(text = it)) } }
+                    ) else NoteEditor(
                         value = editorValue, onValueChange = ::processInput,
                         mode = mode, fontSize = settings.fontSize, checkTrigger = settings.listCheckTrigger,
                         focusRequester = focusRequester,

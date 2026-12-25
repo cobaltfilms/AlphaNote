@@ -9,7 +9,12 @@ enum NoteFormatting {
         // En-tête de mode nu (« timer », « math ») : un nom lisible plutôt
         // que le mot-clé.
         if note.title.isEmpty, let name = modeName[title.lowercased()] { return name }
-        return title
+        return note.title.isEmpty ? withoutHeadingMark(title) : title
+    }
+
+    /// Première ligne « # Titre » : le titre sans son dièse Markdown.
+    static func withoutHeadingMark(_ line: String) -> String {
+        line.replacingOccurrences(of: #"^#{1,6}[ \t]+"#, with: "", options: .regularExpression)
     }
 
     private static let modeName = [

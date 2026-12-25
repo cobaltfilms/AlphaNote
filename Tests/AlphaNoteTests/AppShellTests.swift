@@ -109,6 +109,7 @@ final class AppShellTests: XCTestCase {
             ("Rayon précédent", "opt+cmd+" + String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)), .alphaNotePreviousShelf),
             ("Rayon suivant", "opt+cmd+" + String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)), .alphaNoteNextShelf),
             ("Afficher / masquer la liste", "opt+cmd+l", .alphaNoteToggleSidebar),
+            ("Markdown : brut / interprété", "opt+cmd+i", .alphaNoteToggleMarkdown),
             ("Demande en langage naturel…", "cmd+k", .alphaNoteToggleCommandField),
             // Ni ⌘Z (l'éditeur) ni ⌘⇧Z (Rétablir) : pas de raccourci.
             ("Annuler la dernière action de la barre", "", .alphaNoteUndoBarAction),
@@ -406,7 +407,7 @@ final class AppShellTests: XCTestCase {
             }
         }
         collect(notes)
-        XCTAssertEqual(commands.count, 15 + NoteMode.allCases.count)
+        XCTAssertEqual(commands.count, 16 + NoteMode.allCases.count)
         XCTAssertEqual(commands.filter { $0.1.showsNoteWindow }.map(\.0), ["Nouvelle note"])
         for (title, command) in commands {
             XCTAssertTrue(MainMenu.isAvailable(command, noteWindowInFront: true), title)

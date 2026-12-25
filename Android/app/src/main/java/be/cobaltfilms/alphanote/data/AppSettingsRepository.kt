@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import be.cobaltfilms.alphanote.domain.MathSettings
 import be.cobaltfilms.alphanote.domain.NoteGrouping
+import be.cobaltfilms.alphanote.domain.NoteMarkdown
 import be.cobaltfilms.alphanote.domain.ShelfChoice
 import be.cobaltfilms.alphanote.domain.ShelfTint
 import be.cobaltfilms.alphanote.timer.AlarmSound
@@ -37,6 +38,8 @@ data class AppSettings(
     val shelf: ShelfChoice = ShelfChoice.All,
     /** Couleurs de rayon choisies ici, JSON (même réglage que « shelfTints » côté Apple). */
     val shelfTints: String = "",
+    /** Notes de texte montrées interprétées (Markdown) sur cet appareil (même réglage que « markdownNotes » côté Apple). */
+    val markdownNotes: String = "",
     val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT,
     /** Taux de TVA des calculs, en % (21 par défaut ; même réglage que « mathVATRate » côté Apple). */
     val vatRate: Double = MathSettings.DEFAULT_VAT_RATE,
@@ -60,6 +63,7 @@ class AppSettingsRepository(context: Context) {
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
             shelf = ShelfChoice.fromRaw(prefs[NOTE_SHELF]),
             shelfTints = prefs[SHELF_TINTS] ?: "",
+            markdownNotes = prefs[MARKDOWN_NOTES] ?: "",
             appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT,
             vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE),
             recognizeImageText = prefs[RECOGNIZE_IMAGE_TEXT] ?: true
@@ -78,6 +82,9 @@ class AppSettingsRepository(context: Context) {
     /** null : la couleur d'office. */
     suspend fun setShelfTint(shelf: String, tint: ShelfTint?) { dataStore.edit { it[SHELF_TINTS] = ShelfTint.setting(tint, shelf, it[SHELF_TINTS] ?: "") } }
     suspend fun resetShelfTints() { dataStore.edit { it.remove(SHELF_TINTS) } }
+    suspend fun setMarkdownInterpreted(uuid: String, interpreted: Boolean) {
+        dataStore.edit { it[MARKDOWN_NOTES] = NoteMarkdown.setting(interpreted, uuid, it[MARKDOWN_NOTES] ?: "") }
+    }
     suspend fun setRecognizeImageText(enabled: Boolean) { dataStore.edit { it[RECOGNIZE_IMAGE_TEXT] = enabled } }
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
 
@@ -111,6 +118,7 @@ class AppSettingsRepository(context: Context) {
         private val NOTE_GROUPING = stringPreferencesKey("note_grouping")
         private val NOTE_SHELF = stringPreferencesKey("note_shelf")
         private val SHELF_TINTS = stringPreferencesKey("shelf_tints")
+        private val MARKDOWN_NOTES = stringPreferencesKey("markdown_notes")
         private val APPCAST_URL = stringPreferencesKey("appcast_url")
         private val VAT_RATE = doublePreferencesKey("math_vat_rate")
         private val RECOGNIZE_IMAGE_TEXT = booleanPreferencesKey("recognize_image_text")

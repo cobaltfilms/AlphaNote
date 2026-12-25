@@ -131,6 +131,7 @@ enum MainMenu {
         add("Rayon suivant", NoteCommand(.alphaNoteNextShelf), key: functionKey(NSDownArrowFunctionKey))
         menu.addItem(.separator())
         add("Afficher / masquer la liste", NoteCommand(.alphaNoteToggleSidebar), key: "l")
+        add("Markdown : brut / interprété", NoteCommand(.alphaNoteToggleMarkdown), key: "i")
         add("Demande en langage naturel…", NoteCommand(.alphaNoteToggleCommandField), key: "k", modifiers: [.command])
         // Sans raccourci : ⌘Z reste à l'éditeur, ⌘⇧Z à « Rétablir ».
         add("Annuler la dernière action de la barre", NoteCommand(.alphaNoteUndoBarAction), key: "")

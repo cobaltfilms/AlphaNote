@@ -73,6 +73,7 @@ import be.cobaltfilms.alphanote.ai.BarToastAction
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.domain.NoteAttachments
+import be.cobaltfilms.alphanote.domain.NoteMarkdown
 import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.domain.NoteOrganizer
 import be.cobaltfilms.alphanote.domain.NoteThemes
@@ -507,7 +508,7 @@ fun displayTitle(note: Note): String {
     val title = note.effectiveTitle.ifEmpty { return "Note sans titre" }
     // En-tête de mode nu (« timer », « math ») : un nom lisible plutôt que le mot-clé.
     if (note.title.isEmpty()) MODE_NAMES[title.lowercase()]?.let { return it }
-    return title
+    return if (note.title.isBlank()) NoteMarkdown.withoutHeadingMark(title) else title
 }
 
 private val MODE_NAMES = mapOf("math" to "Calcul", "list" to "Liste", "code" to "Code", "timer" to "Minuteur", "vault" to "Note sécurisée")

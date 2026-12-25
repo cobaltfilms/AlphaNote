@@ -38,6 +38,11 @@
 - Currency via Frankfurter / open.er-api (no key), fetched asynchronously, 1-hour cache; the note shows `…` until rates arrive
 - Parse `10 USD to JPY` style input
 
+### Markdown (Paul, 2026-12-26)
+- A plain text note has a switch "Brut | Interprété" (Mac: top bar, ⌥⌘I; phones and tablets: under the title). Raw is the editor; interpreted is read-only except task boxes. The choice is kept per note, on the device (`markdownNotes`), never in the note.
+- One hand-written parser per language, same rules (`NoteMarkdown`, `docs/vectors/markdown-v1.json`): headings, emphasis, code, nested lists, tasks, quotes, rules, tables, links. A line break stays a line break. No HTML, no remote image is ever loaded, only http(s) and mailto links open.
+- The text is never rewritten: ticking a box changes one character.
+
 ### Search & Replace
 - Quick search across all notes
 - Find and replace within a note

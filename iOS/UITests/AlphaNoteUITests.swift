@@ -94,6 +94,23 @@ final class AlphaNoteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Couleur de Cuisine : Abricot"].waitForExistence(timeout: 5))
     }
 
+    /// Markdown : interprété, une case se coche ; de retour en brut, le texte a changé d'un caractère.
+    func testMarkdownSwitchShowsTheNoteAndTicksABox() {
+        let editor = newNote()
+        editor.typeText("# Tournage\n**Plan** 3\n")
+        editor.typeText("- [ ] batteries")
+        let written = editor.value as? String ?? ""
+        app.buttons["markdownInterpreted"].tap()
+        XCTAssertTrue(app.staticTexts["Tournage"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Plan 3"].exists)
+        XCTAssertFalse(app.keyboards.element.exists, "clavier encore là sous le texte interprété")
+        app.buttons["batteries"].tap()
+        snapshot("markdown")
+        app.buttons["markdownRaw"].tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, written.replacingOccurrences(of: "[ ]", with: "[x]"))
+    }
+
     /// Accueil des Réglages : une rubrique par écran.
     func testSettingsOpen() {
         app.buttons["Réglages"].tap()

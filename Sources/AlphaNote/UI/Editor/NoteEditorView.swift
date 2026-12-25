@@ -12,6 +12,9 @@ struct NoteEditorView: NSViewRepresentable {
     let mode: NoteMode
     let fontSize: Double
     let checkTrigger: String
+    /// Faux : caché sous le Markdown interprété. Il garde son historique
+    /// d'annulation, mais ne prend plus le clavier.
+    var isActive = true
     var onEscape: () -> Void = {}
     /// Images collées ou déposées dans l'éditeur ; nil : refusées (texte seulement).
     var onImages: (([NoteStore.ImageSource]) -> Void)? = nil
@@ -30,8 +33,8 @@ struct NoteEditorView: NSViewRepresentable {
         layoutManager.addTextContainer(container)
         let textView = NoteTextView(frame: .zero, textContainer: container)
         textView.delegate = context.coordinator
-        textView.isEditable = true
-        textView.isSelectable = true
+        textView.isEditable = isActive
+        textView.isSelectable = isActive
         textView.isRichText = false
         textView.allowsUndo = true
         textView.usesFindBar = true
@@ -84,6 +87,13 @@ struct NoteEditorView: NSViewRepresentable {
         coordinator.parent = self
         guard let textView = coordinator.textView else { return }
         textView.onImages = onImages
+        if textView.isSelectable != isActive {
+            // Clavier rendu avant de le désactiver : rien ne se tape sans se voir.
+            if !isActive, textView.window?.firstResponder === textView { textView.window?.makeFirstResponder(nil) }
+            textView.isEditable = isActive
+            textView.isSelectable = isActive
+            if isActive { DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) } }
+        }
 
         if !coordinator.isProgrammaticChange, textView.string != text {
             coordinator.isProgrammaticChange = true

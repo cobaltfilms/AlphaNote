@@ -307,6 +307,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - `⌥⌘L` : afficher / masquer le volet des notes
             - `⇧⌘F` : rechercher dans les notes
             - `⌘K` : demande en langage naturel
+            - `⌥⌘I` : Markdown brut / interprété (note de texte)
             - `⌥⌘R` : note vocale (enregistrer, puis terminer)
             - `⌘V` avec une image, ou glisser une image dans la note : l'ajouter (menu Notes › Ajouter une image…)
             - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre
@@ -327,6 +328,8 @@ enum HelpSection: String, CaseIterable, Identifiable {
             ## Texte
 
             Aucune première ligne spéciale. Les adresses web deviennent cliquables.
+
+            - Markdown : le switch « Brut | Interprété » de la barre du haut (`⌥⌘I`) met la note en forme : titres, gras, italique, listes, cases, citations, code, tableaux, liens. Interprété, la note se lit et ses cases se cochent ; pour écrire, repasse en brut. Le choix est gardé pour chaque note, sur cet appareil.
 
             ## `math`
 

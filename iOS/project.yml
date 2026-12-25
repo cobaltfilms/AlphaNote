@@ -79,6 +79,7 @@ targets:
           - UI/NoteViews/NoteTitleField.swift
           - UI/NoteViews/VoiceNoteViews.swift
           - UI/NoteViews/ShelfViews.swift
+          - UI/NoteViews/MarkdownNoteView.swift
           - UI/Theme/AlphaNoteTheme.swift
           - ViewModels/*.swift
           - Resources/Sounds/*.m4a
@@ -203,6 +204,7 @@ targets:
           - OrganizerTests.swift
           - ShelfBarTests.swift
           - ShelfTintTests.swift
+          - NoteMarkdownTests.swift
           - VaultTests.swift
           - NoteStoreRefreshTests.swift
           - ListModeFormatterTests.swift

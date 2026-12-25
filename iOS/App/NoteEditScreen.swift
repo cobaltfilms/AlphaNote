@@ -14,6 +14,8 @@ struct NoteEditScreen: View {
     @AppStorage(AppSettings.listCheckTriggerKey) private var checkTrigger = "/x"
     @AppStorage(AppSettings.confirmDeleteKey) private var confirmDelete = true
 
+    @AppStorage(NoteMarkdown.storageKey) private var markdownNotes = ""
+
     @State private var editorFocused = false
     @State private var renaming: Note?
     @State private var renameDraft = ""
@@ -148,6 +150,11 @@ struct NoteEditScreen: View {
                             .foregroundStyle(Palette.secondaryColor)
                     }
                     Spacer(minLength: 0)
+                    if NoteMarkdown.applies(to: note) {
+                        MarkdownSwitch(isInterpreted: markdownBinding(for: note), font: .caption.weight(.semibold))
+                            .disabled(NoteMarkdown.isBlank(note))
+                            .opacity(NoteMarkdown.isBlank(note) ? 0.4 : 1)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 4)
@@ -181,6 +188,8 @@ struct NoteEditScreen: View {
                     .layoutPriority(1)
                     Divider()
                 }
+                // Interprété : l'éditeur reste dessous, avec son historique d'annulation.
+                let interpreted = NoteMarkdown.isInterpreted(note, in: markdownNotes)
                 NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused,
                              // Coller une image : comme « Ajouter une image » (jamais dans le coffre).
                              onPasteImage: note.isVault || note.keyword == NoteMode.timer.rawValue ? nil : { data in addImage(data, to: note) })
@@ -189,6 +198,19 @@ struct NoteEditScreen: View {
                     // Un éditeur (et son historique d'annulation) par note : annuler ne
                     // peut pas écrire la frappe d'une autre note dans celle-ci.
                     .id(note.uuid)
+                    .opacity(interpreted ? 0 : 1)
+                    .allowsHitTesting(!interpreted)
+                    .accessibilityHidden(interpreted)
+                    .overlay {
+                        if interpreted {
+                            MarkdownNoteView(text: contentBinding.wrappedValue, fontSize: fontSize) { line in
+                                let text = contentBinding.wrappedValue
+                                if let toggled = NoteMarkdown.toggledTask(text, line: line) { contentBinding.wrappedValue = toggled }
+                            }
+                            .equatable()
+                            .id(note.uuid)
+                        }
+                    }
             }
             let images = note.isVault ? [] : NoteAttachments.imageNames(in: note.content)
             if !images.isEmpty {
@@ -224,6 +246,13 @@ struct NoteEditScreen: View {
             store.updateTimerLine(noteID: note.id, mode: mode, seconds: seconds)
         }
         .id(note.uuid)
+    }
+
+    private func markdownBinding(for note: Note) -> Binding<Bool> {
+        Binding(get: { NoteMarkdown.isInterpreted(note, in: markdownNotes) }, set: { interpreted in
+            if interpreted { editorFocused = false; hideKeyboard() }
+            markdownNotes = NoteMarkdown.setting(interpreted, for: note.uuid, in: markdownNotes)
+        })
     }
 
     private var contentBinding: Binding<String> {
@@ -463,7 +492,7 @@ struct NoteEditScreen: View {
         guard let plain = store.plaintext(of: note) else { return }
         let body = NoteAttachments.textWithoutImages(plain)
         let title = NoteFormatting.displayTitle(note)
-        let text = body.hasPrefix(title) ? body : "\(title)\n\n\(body)"
+        let text = body.hasPrefix(title) || NoteFormatting.withoutHeadingMark(body).hasPrefix(title) ? body : "\(title)\n\n\(body)"
         var items: [Any] = [text]
         for name in NoteAttachments.names(in: note.content) {
             if let url = NoteAttachments.fileURL(noteUUID: note.uuid, name: name),
