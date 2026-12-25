@@ -412,7 +412,8 @@ enum HelpSection: String, CaseIterable, Identifiable {
             ## Apparence
 
             - Thème (système, clair, sombre) et taille du texte.
-            - Couleurs : Encre & or, Corail, Sauge, Lavande, Framboise ou Bleu nuit — accent et fonds assortis. L'icône du Dock suit pendant que l'app tourne.
+            - Couleurs : Encre & or, Corail, Sauge, Lavande, Framboise ou Bleu nuit — accent, couleur complémentaire et fonds assortis. L'icône du Dock suit pendant que l'app tourne.
+            - Couleurs des rayons : douze pastels au choix, ici ou par clic droit sur un rayon dans le volet. Réglage de cet appareil.
             - Déclencheur « coché » et raccourci « Convertir en liste ».
 
             ## Synchronisation

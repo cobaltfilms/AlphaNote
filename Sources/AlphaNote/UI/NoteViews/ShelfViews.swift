@@ -6,18 +6,36 @@ struct ShelfLabel: View {
     let name: String
     let isChosen: Bool
     var font: Font = .system(size: 9.5, weight: .medium)
+    @AppStorage(ShelfTint.storageKey) private var tints = ""
 
     var body: some View {
-        Text(isChosen ? name : name + " ?")
+        let tint = ShelfTint.tint(for: name, in: tints)
+        return Text(isChosen ? name : name + " ?")
             .font(font)
             .lineLimit(1)
-            .foregroundStyle(isChosen ? Palette.accentColor : Palette.secondaryColor)
+            .foregroundStyle(Palette.inkColor(tint))
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
-            .background(Capsule(style: .continuous).fill(isChosen ? Palette.accentColor.opacity(0.12) : .clear))
+            .background(Capsule(style: .continuous).fill(isChosen ? Palette.washColor(tint) : .clear))
             .overlay(Capsule(style: .continuous)
-                .strokeBorder(Palette.secondaryColor.opacity(isChosen ? 0 : 0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                .strokeBorder(Palette.inkColor(tint).opacity(isChosen ? 0 : 0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             .accessibilityLabel(isChosen ? "Rayon \(name)" : "Rayon proposé : \(name)")
+    }
+}
+
+/// L'icône d'un rayon : une petite tuile pastel, comme dans les Réglages d'Apple.
+struct ShelfIcon: View {
+    let tint: ShelfTint
+    var symbol = "tag.fill"
+    var size: CGFloat = 17
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.52, weight: .semibold))
+            .foregroundStyle(Palette.onPastelColor.opacity(0.8))
+            .frame(width: size, height: size)
+            .background(Palette.pastelColor(tint), in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -27,24 +45,109 @@ struct ShelfTag: View {
     let proposed: String?
     var font: Font = .system(size: 10.5, weight: .semibold)
     let action: () -> Void
+    @AppStorage(ShelfTint.storageKey) private var tints = ""
 
     var body: some View {
-        Button(action: action) {
+        // Sans rayon du tout : gris, comme « Sans rayon » dans la barre.
+        let tint = (chosen ?? proposed).map { ShelfTint.tint(for: $0, in: tints) } ?? .gris
+        return Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "tag").font(font)
                 Text(chosen ?? proposed.map { $0 + " ?" } ?? "Ranger…").font(font).lineLimit(1)
             }
-            .foregroundStyle(chosen == nil ? Palette.secondaryColor : Palette.accentColor)
+            .foregroundStyle(Palette.inkColor(tint))
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
-            .background(Capsule(style: .continuous).fill(chosen == nil ? .clear : Palette.accentColor.opacity(0.12)))
+            .background(Capsule(style: .continuous).fill(chosen == nil ? .clear : Palette.washColor(tint)))
             .overlay(Capsule(style: .continuous)
-                .strokeBorder(Palette.secondaryColor.opacity(chosen == nil ? 0.55 : 0), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                .strokeBorder(Palette.inkColor(tint).opacity(chosen == nil ? 0.55 : 0), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(chosen.map { "Rayon : \($0)" } ?? proposed.map { "Rayon proposé : \($0)" } ?? "Ranger la note dans un rayon")
         .accessibilityIdentifier("shelfTag")
+    }
+}
+
+/// Le choix de couleur d'un rayon, dans le menu du rayon ou des Réglages.
+struct ShelfTintPicker: View {
+    let shelf: String
+    @AppStorage(ShelfTint.storageKey) private var tints = ""
+
+    var body: some View {
+        Picker("Couleur de « \(shelf) »", selection: Binding(
+            get: { ShelfTint.tint(for: shelf, in: tints) },
+            set: { tints = ShelfTint.setting($0, for: shelf, in: tints) }
+        )) {
+            ForEach(ShelfTint.allCases) { tint in
+                Label { Text(tint.label) } icon: { Self.swatch(tint) }.tag(tint)
+            }
+        }
+        .pickerStyle(.inline)
+        if ShelfTint.tint(for: shelf, in: tints) != ShelfTint.original(for: shelf) {
+            Button("Couleur d'origine") { tints = ShelfTint.setting(nil, for: shelf, in: tints) }
+        }
+    }
+
+    /// Une image et non une forme : un menu ne garde la couleur que d'une image.
+    private static func swatch(_ tint: ShelfTint) -> Image {
+        #if os(macOS)
+        let image = NSImage(size: NSSize(width: 13, height: 13), flipped: false) { rect in
+            Palette.pastel(tint).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
+        }
+        return Image(nsImage: image)
+        #else
+        let size = CGSize(width: 22, height: 22)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            Palette.pastel(tint).setFill()
+            context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1))
+        }
+        return Image(uiImage: image.withRenderingMode(.alwaysOriginal))
+        #endif
+    }
+}
+
+/// Réglages › Apparence : une ligne par rayon, sa couleur à droite.
+struct ShelfTintSettings: View {
+    @AppStorage(ShelfTint.storageKey) private var tints = ""
+    @State private var shelves: [String] = []
+
+    var body: some View {
+        Section {
+            ForEach(shelves, id: \.self) { shelf in
+                let tint = ShelfTint.tint(for: shelf, in: tints)
+                LabeledContent {
+                    Menu { ShelfTintPicker(shelf: shelf) } label: { Text(tint.label) }
+                        .fixedSize()
+                        .accessibilityLabel("Couleur de \(shelf) : \(tint.label)")
+                } label: {
+                    ShelfLabel(name: shelf, isChosen: true, font: .callout.weight(.medium))
+                }
+            }
+            if !ShelfTint.choices(in: tints).isEmpty {
+                Button("Remettre les couleurs d'origine") { tints = "" }
+            }
+        } header: {
+            Text("Couleurs des rayons")
+        } footer: {
+            HelpNote("Réglage de cet appareil. Aussi dans la liste des notes : \(Self.gesture) sur un rayon.")
+        }
+        .onAppear { shelves = ShelfTintSettings.names(Note.fetchAll().compactMap(\.shelf)) }
+    }
+
+    #if os(macOS)
+    private static let gesture = "clic droit"
+    #else
+    private static let gesture = "appui long"
+    #endif
+
+    /// Les rayons utilisés, et ceux que l'app propose d'elle-même.
+    static func names(_ used: [String]) -> [String] {
+        let all = used + ThemeSorter.catalog.map(\.name) + [SensitiveText.shelf]
+        let byKey = Dictionary(all.map { (NoteThemes.key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return byKey.keys.sorted().compactMap { byKey[$0] }
     }
 }
 
@@ -59,6 +162,7 @@ struct ShelfSheet: View {
     let onCancel: () -> Void
 
     @State private var draft = ""
+    @AppStorage(ShelfTint.storageKey) private var tints = ""
 
     private var ordered: [String] {
         guard chosen == nil, let proposed else { return shelves }
@@ -103,6 +207,7 @@ struct ShelfSheet: View {
         let isProposed = chosen == nil && proposed.map(NoteThemes.key) == NoteThemes.key(shelf)
         return Button { onPick(shelf) } label: {
             HStack {
+                ShelfIcon(tint: ShelfTint.tint(for: shelf, in: tints), size: 20)
                 Text(shelf)
                 Spacer()
                 if isChosen { Image(systemName: "checkmark").foregroundStyle(.secondary) }
@@ -147,6 +252,7 @@ struct ShelfNotice: View {
                       systemImage: "sparkles")
                     .monospacedDigit()
             }
+            .tint(Palette.accent2Color)
             .disabled(progress != nil)
             .accessibilityIdentifier("classifyWithJEV")
         } else if choice.isSame(as: .shelf(SensitiveText.shelf)) {

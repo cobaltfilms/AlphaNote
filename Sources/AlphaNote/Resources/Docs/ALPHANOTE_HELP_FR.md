@@ -295,6 +295,10 @@ tu travailles. Au-delà de huit, « Tous les rayons… » montre les autres.
   la ligne sur un rayon (Mac), glisser vers la droite › « Ranger » (iPhone,
   iPad). « Annuler » défait le rangement pendant quelques secondes. Un rayon
   existe tant qu'une note y est : écrire un nouveau nom le crée.
+- **Couleur** : chaque rayon a la sienne, la même d'office sur tous tes
+  appareils. Pour en changer : clic droit (Mac) ou appui long (téléphone,
+  tablette) sur le rayon, ou Réglages › Apparence › Couleurs des rayons. Ce
+  choix vaut pour cet appareil, il ne se synchronise pas.
 - **Étiquette pleine** : rayon choisi. **En pointillé, avec « ? »** : rayon
   seulement *proposé*, calculé sur l'appareil (aucune IA, aucun réseau) : par
   ressemblance avec les notes déjà rangées, puis d'après le vocabulaire de sept
@@ -698,7 +702,8 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 ### 6.2 Apparence
 
 - Thème : Système / Clair / Sombre (appliqué à toutes les fenêtres).
-- Couleurs : six thèmes coordonnés (Encre & or par défaut, Corail, Sauge, Lavande, Framboise, Bleu nuit). Chacun change l'accent (contours, cases, curseur) et la teinte des fonds, de jour comme de nuit. L'icône du Dock prend la couleur du thème pendant que l'app tourne ; celle du Finder reste corail. Sur Android, l'icône de lancement suit aussi.
+- Couleurs : six thèmes coordonnés (Encre & or par défaut, Corail, Sauge, Lavande, Framboise, Bleu nuit). Chacun change l'accent (contours, cases, curseur), sa couleur complémentaire (nouvelle note, épingles, ⌘K, liens, résultats) et la teinte des fonds, de jour comme de nuit. L'icône du Dock prend la couleur du thème pendant que l'app tourne ; celle du Finder reste corail. Sur Android, l'icône de lancement suit aussi.
+- Couleurs des rayons : une ligne par rayon, douze pastels au choix (§5.8).
 - Taille du texte : 10 à 24.
 - Déclencheur « coché » ; raccourci « Convertir en liste ».
 

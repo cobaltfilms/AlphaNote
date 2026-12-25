@@ -53,13 +53,13 @@ fun WritingPreviewDialog(
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text("Rédaction en cours…")
                     }
-                    is WritingPreview.State.Failed -> Text("${state.message} La note n'est pas modifiée.", color = palette.timer)
+                    is WritingPreview.State.Failed -> Text("${state.message} La note n'est pas modifiée.", color = palette.danger)
                     is WritingPreview.State.Ready -> SelectionContainer {
                         Text(state.result.text, modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
                     }
                 }
                 if (ready != null) Text("Texte rédigé par l'IA : à relire.", color = palette.secondary, fontSize = 12.sp)
-                preview.notice?.let { Text(it, color = palette.timer, fontSize = 13.sp) }
+                preview.notice?.let { Text(it, color = palette.danger, fontSize = 13.sp) }
             }
         },
         confirmButton = {

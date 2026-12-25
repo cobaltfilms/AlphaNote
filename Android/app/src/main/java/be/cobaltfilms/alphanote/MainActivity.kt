@@ -37,7 +37,7 @@ class MainActivity : FragmentActivity() {
             val settings by settingsRepository.settings.collectAsState(initial = AppSettingsRepository.lastRead)
             val current = settings
             if (current != null) {
-                AlphaNoteTheme(themeMode = current.theme, colorTheme = current.colorTheme) {
+                AlphaNoteTheme(themeMode = current.theme, colorTheme = current.colorTheme, shelfTints = current.shelfTints) {
                     AlphaNoteNavHost(
                         sharedTextEvent = sharedTextEvent,
                         onSharedTextConsumed = { consumedId -> if (sharedTextEvent?.id == consumedId) sharedTextEvent = null }

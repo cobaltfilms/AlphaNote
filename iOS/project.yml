@@ -202,6 +202,7 @@ targets:
           - ThemesAndVoiceTests.swift
           - OrganizerTests.swift
           - ShelfBarTests.swift
+          - ShelfTintTests.swift
           - VaultTests.swift
           - NoteStoreRefreshTests.swift
           - ListModeFormatterTests.swift

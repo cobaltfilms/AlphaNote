@@ -33,6 +33,8 @@ final class ColorThemeTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(contrast(swatch.text, swatch.content), 7, "\(theme.label) \(name) : texte")
                 XCTAssertGreaterThanOrEqual(contrast(swatch.secondary, swatch.content), 4.5, "\(theme.label) \(name) : texte secondaire")
                 XCTAssertGreaterThanOrEqual(contrast(swatch.accent, swatch.content), 3, "\(theme.label) \(name) : accent")
+                // La complémentaire écrit des liens et des résultats : lisible comme du texte.
+                XCTAssertGreaterThanOrEqual(contrast(swatch.complement, swatch.content), 4.5, "\(theme.label) \(name) : complémentaire")
             }
         }
     }

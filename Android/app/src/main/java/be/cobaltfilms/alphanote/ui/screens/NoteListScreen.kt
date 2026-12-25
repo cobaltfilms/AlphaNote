@@ -186,7 +186,7 @@ fun NoteListScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { scope.launch { onCreateNote(shelf.shelfName.takeIf { inShelf }) } },
-                containerColor = palette.accent, contentColor = palette.window
+                containerColor = palette.accent2Pastel, contentColor = palette.onPastel
             ) { Icon(Icons.Default.Add, contentDescription = shelf.shelfName?.takeIf { inShelf }?.let { "Nouvelle note dans $it" } ?: "Nouvelle note") }
         }
     ) { padding ->
@@ -243,7 +243,7 @@ fun NoteListScreen(
             }
 
             if (!searching) {
-                ShelfBarRow(shelfEntries, shelf, total = activeNotes.size, unsorted = unsorted, onChoose = viewModel::setShelfChoice)
+                ShelfBarRow(shelfEntries, shelf, total = activeNotes.size, unsorted = unsorted, onChoose = viewModel::setShelfChoice, onTint = viewModel::setShelfTint)
                 if (shelf == ShelfChoice.Unsorted && unsorted > 0) {
                     // Seul envoi de notes au serveur : à la demande, après confirmation.
                     TextButton(
@@ -257,9 +257,9 @@ fun NoteListScreen(
                             }
                         }
                     ) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.accent2, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Ranger avec JEV…")
+                        Text("Ranger avec JEV…", color = palette.accent2)
                     }
                 }
                 if (shelf.isSame(ShelfChoice.Shelf(SensitiveText.SHELF))) {
@@ -359,7 +359,7 @@ fun NoteListScreen(
                 Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
                      else "« ${displayTitle(note)} » sera supprimée. Les notes vides se suppriment sans confirmation.")
             },
-            confirmButton = { TextButton(onClick = { viewModel.delete(note); pendingDelete = null }) { Text("Supprimer", color = palette.timer) } },
+            confirmButton = { TextButton(onClick = { viewModel.delete(note); pendingDelete = null }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Annuler") } }
         )
     }
@@ -384,7 +384,7 @@ fun NoteListScreen(
             onDismissRequest = { bulkDelete = emptyList() },
             title = { Text("Supprimer ${batch.size} note(s) ?") },
             text = { Text("Elles disparaissent de tous tes appareils à la prochaine synchro. Archiver les garde de côté sans les supprimer.") },
-            confirmButton = { TextButton(onClick = { viewModel.deleteNotes(batch); bulkDelete = emptyList() }) { Text("Supprimer", color = palette.timer) } },
+            confirmButton = { TextButton(onClick = { viewModel.deleteNotes(batch); bulkDelete = emptyList() }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { bulkDelete = emptyList() }) { Text("Annuler") } }
         )
     }
@@ -433,7 +433,7 @@ private fun GroupHeader(
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Archiver ces $count notes") }, onClick = { menu = false; onArchive() })
-                    DropdownMenuItem(text = { Text("Supprimer ces $count notes…", color = palette.timer) }, onClick = { menu = false; onDelete() })
+                    DropdownMenuItem(text = { Text("Supprimer ces $count notes…", color = palette.danger) }, onClick = { menu = false; onDelete() })
                 }
             }
         }
@@ -495,7 +495,7 @@ private fun NoteRow(
             if (!note.isVault) DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, onClick = { menu = false; onTheme() })
             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; onDuplicate() })
             DropdownMenuItem(text = { Text(if (archived) "Désarchiver" else "Archiver") }, onClick = { menu = false; onArchive() })
-            DropdownMenuItem(text = { Text("Supprimer", color = palette.timer) }, onClick = { menu = false; onDelete() })
+            DropdownMenuItem(text = { Text("Supprimer", color = palette.danger) }, onClick = { menu = false; onDelete() })
         }
     }
 }

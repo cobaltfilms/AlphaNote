@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -65,6 +67,8 @@ fun ShelfDialog(
                                 modifier = Modifier.fillMaxWidth().clickable { onPick(shelf) }.padding(horizontal = 4.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                ShelfIcon(shelf)
+                                Spacer(Modifier.width(10.dp))
                                 Text(shelf, color = palette.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
                                 if (isChosen) Icon(Icons.Default.Check, contentDescription = "Rayon actuel", tint = palette.secondary, modifier = Modifier.size(16.dp))
                                 if (shelf == suggestion) Text("proposé", color = palette.secondary, fontSize = 12.sp)

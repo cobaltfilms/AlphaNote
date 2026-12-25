@@ -82,6 +82,15 @@ import be.cobaltfilms.alphanote.ai.WritingRequest
 import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.sync.SyncRunState
 import be.cobaltfilms.alphanote.sync.NextcloudPasswordField
+import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.SensitiveText
+import be.cobaltfilms.alphanote.domain.ShelfTint
+import be.cobaltfilms.alphanote.domain.ThemeSorter
+import be.cobaltfilms.alphanote.ui.components.ShelfTintDialog
+import be.cobaltfilms.alphanote.ui.components.TintTile
+import be.cobaltfilms.alphanote.ui.theme.LocalShelfTints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
 import be.cobaltfilms.alphanote.sync.LanPairingCode
@@ -183,10 +192,12 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         ColorThemeSwatch(option, selected = settings.colorTheme == option) { viewModel.setColorTheme(option) }
                     }
                 }
-                Text("Accent et teinte des fonds assortie ; l'icône de l'app suit. Au changement, certains lanceurs retirent l'icône de l'écran d'accueil.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                Text("Accent, couleur complémentaire et teinte des fonds assortie ; l'icône de l'app suit. Au changement, certains lanceurs retirent l'icône de l'écran d'accueil.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                 Text("Taille du texte : ${settings.fontSize.toInt()}", style = MaterialTheme.typography.bodyMedium)
                 Slider(value = settings.fontSize, onValueChange = { viewModel.setFontSize(it) }, valueRange = 12f..26f, steps = 13)
             }
+
+            if (page == "apparence") ShelfTintsCard(viewModel)
 
             if (page == "notes") SettingsCard("Notes") {
                 OutlinedTextField(
@@ -243,7 +254,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 if (lanEnabled) {
                     val paired = lanPaired
                     if (lanNeedsRepairing) {
-                        Text(LanSyncCoordinator.REPAIRING_NOTICE, style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                        Text(LanSyncCoordinator.REPAIRING_NOTICE, style = MaterialTheme.typography.bodySmall, color = palette.danger)
                     }
                     if (paired != null) {
                         Text("Appairé avec $paired", style = MaterialTheme.typography.bodyMedium)
@@ -288,7 +299,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = palette.secondary
                     )
                     if (paired != null && !viewModel.lanSync.store.keyIsHardwareProtected) {
-                        Text("Attention : le Keystore d'Android est indisponible sur cet appareil ; la clé d'appairage est gardée dans le stockage privé de l'app, sans protection matérielle.", style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                        Text("Attention : le Keystore d'Android est indisponible sur cet appareil ; la clé d'appairage est gardée dans le stockage privé de l'app, sans protection matérielle.", style = MaterialTheme.typography.bodySmall, color = palette.danger)
                     }
                 }
             }
@@ -358,7 +369,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     if (unlocked) OutlinedButton(modifier = Modifier.weight(1f), onClick = { VaultKeyring.lockNow() }) { Text("Verrouiller") }
-                    if (configured) OutlinedButton(modifier = Modifier.weight(1f), onClick = { confirmForget = true }) { Text("Oublier le mot de passe", color = palette.timer) }
+                    if (configured) OutlinedButton(modifier = Modifier.weight(1f), onClick = { confirmForget = true }) { Text("Oublier le mot de passe", color = palette.danger) }
                 }
                 Text(
                     "Une note dont la première ligne est « vault » (ou « vault: Titre ») est chiffrée sur le téléphone avant d'être enregistrée ou synchronisée ; seul le titre reste lisible. L'IA n'y a jamais accès. Le mot de passe maître est le même sur tous tes appareils et ne peut pas être récupéré.",
@@ -368,7 +379,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     onDismissRequest = { confirmForget = false },
                     title = { Text("Oublier le mot de passe maître ?") },
                     text = { Text("Les notes sécurisées restent chiffrées. Il faudra ressaisir le mot de passe maître pour les lire sur ce téléphone.") },
-                    confirmButton = { TextButton(onClick = { confirmForget = false; VaultKeyring.forget() }) { Text("Oublier", color = palette.timer) } },
+                    confirmButton = { TextButton(onClick = { confirmForget = false; VaultKeyring.forget() }) { Text("Oublier", color = palette.danger) } },
                     dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Annuler") } }
                 )
             }
@@ -449,7 +460,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     // Le Keystore n'a pas donné le secret : dit ici, et relu à l'ouverture de la page.
                     LaunchedEffect(Unit) { viewModel.retryAccessSecretRead() }
                     if (aiSettings.accessSecretRefused) {
-                        Text(AISettingsRepository.ACCESS_SECRET_READ_REFUSED_SETTINGS, style = MaterialTheme.typography.bodySmall, color = palette.timer)
+                        Text(AISettingsRepository.ACCESS_SECRET_READ_REFUSED_SETTINGS, style = MaterialTheme.typography.bodySmall, color = palette.danger)
                     }
                     OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = localDelai, onValueChange = { localDelai = it.filter(Char::isDigit).take(3) }, singleLine = true, label = { Text("Délai (secondes)") })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -490,7 +501,7 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                     }
                     is UpdateManager.Phase.Downloading -> LinearProgressIndicator(progress = phase.progress, modifier = Modifier.fillMaxWidth())
                     is UpdateManager.Phase.ReadyToInstall -> Button(onClick = { viewModel.installUpdate(phase.file) }) { Text("Installer ${phase.info.version}") }
-                    is UpdateManager.Phase.Failed -> Text(phase.message, color = palette.timer, style = MaterialTheme.typography.bodySmall)
+                    is UpdateManager.Phase.Failed -> Text(phase.message, color = palette.danger, style = MaterialTheme.typography.bodySmall)
                 }
                 Text("Vérifié une fois au lancement, puis à la demande : la vérification ne contacte que le canal ci-dessus, qui voit votre adresse IP.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                 // Pas pendant une vérification ou un téléchargement ; une mise à jour prête reste prête, sauf si une plus récente existe.
@@ -563,10 +574,37 @@ private fun syncStatusText(status: SyncRunState, lastSyncAt: Long?, dateFormat: 
     is SyncRunState.Error -> status.message
 }
 
-/** Pastille d'un thème : fond de nuit + accent, anneau si choisi. */
+/** Une ligne par rayon, utilisé ou proposé par l'app ; toucher pour changer sa couleur. */
+@Composable
+private fun ShelfTintsCard(viewModel: NoteViewModel) {
+    val palette = LocalAlphaPalette.current
+    val themes by viewModel.themeByUuid.collectAsState()
+    val choices = LocalShelfTints.current
+    val shelves = remember(themes) { NoteThemes.distinctNames(themes.values + ThemeSorter.catalog.map { it.name } + SensitiveText.SHELF) }
+    var picking by remember { mutableStateOf<String?>(null) }
+    SettingsCard("Couleurs des rayons") {
+        Text("Réglage de cet appareil. Aussi dans la liste des notes : appui long sur un rayon.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+        shelves.forEach { shelf ->
+            val tint = ShelfTint.of(shelf, choices)
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { picking = shelf }.padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(Modifier.size(18.dp).background(palette.pastel(tint), CircleShape))
+                Text(shelf, style = MaterialTheme.typography.bodyMedium, color = palette.text, modifier = Modifier.weight(1f))
+                Text(tint.label, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+            }
+        }
+        if (choices.isNotEmpty()) TextButton(onClick = { viewModel.resetShelfTints() }) { Text("Remettre les couleurs d'origine") }
+    }
+    picking?.let { shelf -> ShelfTintDialog(shelf, onPick = { viewModel.setShelfTint(shelf, it) }, onDismiss = { picking = null }) }
+}
+
+/** Pastille d'un thème : fond de nuit, accent et complémentaire, anneau si choisi. */
 @Composable
 private fun ColorThemeSwatch(theme: ColorTheme, selected: Boolean, onClick: () -> Unit) {
     val palette = LocalAlphaPalette.current
+    fun solid(rgb: Int) = Color(0xFF000000.toInt() or rgb)
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -577,7 +615,11 @@ private fun ColorThemeSwatch(theme: ColorTheme, selected: Boolean, onClick: () -
             .semantics { contentDescription = theme.label },
         contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.size(18.dp).background(Color(0xFF000000.toInt() or theme.night.accent), CircleShape))
+        // Deux moitiés : l'accent et sa complémentaire.
+        Row(Modifier.size(20.dp).clip(CircleShape)) {
+            Box(Modifier.weight(1f).fillMaxHeight().background(solid(theme.night.accent)))
+            Box(Modifier.weight(1f).fillMaxHeight().background(solid(theme.night.complement)))
+        }
     }
 }
 
@@ -592,17 +634,17 @@ private fun lanStatusText(state: LanSyncCoordinator.State, dateFormat: SimpleDat
     is LanSyncCoordinator.State.Failed -> state.message
 }
 
-private data class SettingsPage(val id: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector)
+private data class SettingsPage(val id: String, val title: String, val subtitle: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val tint: ShelfTint)
 
 private val SETTINGS_PAGES = listOf(
-    SettingsPage("apparence", "Apparence", "Thème, couleurs, taille du texte", Icons.Default.Palette),
-    SettingsPage("notes", "Notes", "Listes, notes vides, texte des images", Icons.Default.Description),
-    SettingsPage("minuteur", "Minuteur et rappels", "Sonnerie, écran verrouillé", Icons.Default.Timer),
-    SettingsPage("synchro", "Synchronisation", "Mac sur le Wi-Fi, Nextcloud", Icons.Default.Sync),
-    SettingsPage("coffre", "Coffre", "Notes sécurisées", Icons.Default.Lock),
-    SettingsPage("ia", "Intelligence artificielle", "Modèle local, serveur JEV, journal ⌘K", Icons.Default.AutoAwesome),
-    SettingsPage("maj", "Mises à jour", "Version installée, vérification", Icons.Default.SystemUpdate),
-    SettingsPage("avance", "Avancé", "Export, sauvegarde", Icons.Default.Tune),
+    SettingsPage("apparence", "Apparence", "Thème, couleurs, rayons, taille du texte", Icons.Default.Palette, ShelfTint.INDIGO),
+    SettingsPage("notes", "Notes", "Listes, notes vides, texte des images", Icons.Default.Description, ShelfTint.JAUNE),
+    SettingsPage("minuteur", "Minuteur et rappels", "Sonnerie, écran verrouillé", Icons.Default.Timer, ShelfTint.ABRICOT),
+    SettingsPage("synchro", "Synchronisation", "Mac sur le Wi-Fi, Nextcloud", Icons.Default.Sync, ShelfTint.CIEL),
+    SettingsPage("coffre", "Coffre", "Notes sécurisées", Icons.Default.Lock, ShelfTint.VIOLET),
+    SettingsPage("ia", "Intelligence artificielle", "Modèle local, serveur JEV, journal ⌘K", Icons.Default.AutoAwesome, ShelfTint.ROSE),
+    SettingsPage("maj", "Mises à jour", "Version installée, vérification", Icons.Default.SystemUpdate, ShelfTint.VERT),
+    SettingsPage("avance", "Avancé", "Export, sauvegarde", Icons.Default.Tune, ShelfTint.GRIS),
 )
 
 @Composable
@@ -615,7 +657,7 @@ private fun SettingsHome(onOpen: (String) -> Unit) {
                     modifier = Modifier.fillMaxWidth().clickable { onOpen(item.id) }.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Icon(item.icon, contentDescription = null, tint = palette.accent)
+                    TintTile(item.tint, item.icon, 32.dp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.title, style = MaterialTheme.typography.bodyLarge, color = palette.text)
                         Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = palette.secondary)

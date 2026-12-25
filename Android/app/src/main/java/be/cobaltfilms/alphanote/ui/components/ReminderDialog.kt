@@ -70,9 +70,9 @@ fun ReminderDialog(onDismiss: () -> Unit, onConfirm: (LocalDateTime, Set<Reminde
                     }
                 }
                 when {
-                    parsed == null -> Text("Date ou heure invalide.", color = palette.timer)
-                    !inFuture -> Text("Cette date est déjà passée.", color = palette.timer)
-                    kinds.isEmpty() -> Text("Choisissez au moins une alerte.", color = palette.timer)
+                    parsed == null -> Text("Date ou heure invalide.", color = palette.danger)
+                    !inFuture -> Text("Cette date est déjà passée.", color = palette.danger)
+                    kinds.isEmpty() -> Text("Choisissez au moins une alerte.", color = palette.danger)
                 }
             }
         },
@@ -119,8 +119,8 @@ fun ReminderTimeDialog(initial: LocalDateTime, onDismiss: () -> Unit, onConfirm:
                     label = { Text("Heure (HH:MM)") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
                 when {
-                    parsed == null -> Text("Date ou heure invalide.", color = palette.timer)
-                    !inFuture -> Text("Cette heure est déjà passée.", color = palette.timer)
+                    parsed == null -> Text("Date ou heure invalide.", color = palette.danger)
+                    !inFuture -> Text("Cette heure est déjà passée.", color = palette.danger)
                 }
             }
         },

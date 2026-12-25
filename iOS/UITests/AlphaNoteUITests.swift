@@ -70,6 +70,30 @@ final class AlphaNoteUITests: XCTestCase {
         snapshot("commande")
     }
 
+    /// Couleur d'un rayon : appui long sur sa puce, puis remise à l'origine dans les Réglages.
+    func testShelfColourIsChangedFromItsChipAndReset() {
+        let editor = newNote()
+        editor.typeText("Recette de tarte\nfarine, beurre, four, oeufs")
+        app.buttons["OK"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let chip = app.buttons["Cuisine, 1 note"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.press(forDuration: 1)
+        let violet = app.buttons["Violet"]
+        XCTAssertTrue(violet.waitForExistence(timeout: 5))
+        snapshot("couleurs")
+        violet.tap()
+        app.buttons["Réglages"].tap()
+        app.staticTexts["Apparence"].tap()
+        let row = app.buttons["Couleur de Cuisine : Violet"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        snapshot("couleurs-reglages")
+        let reset = app.buttons["Remettre les couleurs d'origine"]
+        for _ in 0..<4 where !reset.isHittable { app.swipeUp() }
+        reset.tap()
+        XCTAssertTrue(app.buttons["Couleur de Cuisine : Abricot"].waitForExistence(timeout: 5))
+    }
+
     /// Accueil des Réglages : une rubrique par écran.
     func testSettingsOpen() {
         app.buttons["Réglages"].tap()

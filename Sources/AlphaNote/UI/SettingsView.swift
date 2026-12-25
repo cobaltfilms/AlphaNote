@@ -211,7 +211,7 @@ private struct VATRateField: View {
 
 // MARK: - Apparence
 
-/// Pastille d'un thème de couleur : fond de nuit + accent, anneau si choisi.
+/// Pastille d'un thème de couleur : fond de nuit, accent et complémentaire, anneau si choisi.
 private struct ColorThemeSwatch: View {
     let theme: ColorTheme
     let isSelected: Bool
@@ -221,7 +221,10 @@ private struct ColorThemeSwatch: View {
         Button(action: action) {
             ZStack {
                 Circle().fill(Self.color(theme.night.window))
-                Circle().fill(Self.color(theme.night.accent)).padding(5)
+                // Deux moitiés : l'accent et sa complémentaire.
+                Circle().fill(LinearGradient(stops: [
+                    .init(color: Self.color(theme.night.accent), location: 0.5), .init(color: Self.color(theme.night.complement), location: 0.5),
+                ], startPoint: .leading, endPoint: .trailing)).padding(4)
             }
             .frame(width: 22, height: 22)
             .overlay(Circle().stroke(isSelected ? Color.primary : Color.secondary.opacity(0.3), lineWidth: isSelected ? 2 : 1).padding(-2))
@@ -272,7 +275,7 @@ struct AppearanceSettingsView: View {
                             .frame(width: 80, alignment: .leading)
                     }
                 } label: {
-                    FieldLabel("Couleurs", help: "Accent (contours, cases, curseur) et teinte des fonds assortie. L'icône du Dock suit.")
+                    FieldLabel("Couleurs", help: "Accent (contours, cases, curseur), couleur complémentaire (nouvelle note, épingles, liens, résultats) et teinte des fonds assortie. L'icône du Dock suit.")
                 }
 
                 LabeledContent {
@@ -287,6 +290,8 @@ struct AppearanceSettingsView: View {
             } header: {
                 Text("Éditeur")
             }
+
+            ShelfTintSettings()
 
             Section {
                 HelpTextField("Déclencheur « coché »", text: $listCheckTrigger,

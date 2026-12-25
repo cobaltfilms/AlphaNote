@@ -42,7 +42,10 @@ struct SettingsView: View {
             // d'accueil reste courte et lisible.
             Form {
                 Section {
-                    page("Apparence", systemImage: "paintbrush", color: .indigo) { appearanceSection }
+                    page("Apparence", systemImage: "paintbrush", color: .indigo) {
+                        appearanceSection
+                        ShelfTintSettings()
+                    }
                     page("Notes", systemImage: "note.text", color: .orange) { notesSection; imageTextSection; calculationSection }
                     page("Minuteur et rappels", systemImage: "timer", color: .red) { timerSection; reminderSection }
                 }
@@ -106,6 +109,7 @@ struct SettingsView: View {
                 ForEach(ColorTheme.allCases) { item in
                     HStack {
                         Circle().fill(Color(hex: item.night.accent)).frame(width: 12, height: 12)
+                        Circle().fill(Color(hex: item.night.complement)).frame(width: 12, height: 12)
                         Text(item.label)
                     }
                     .tag(item.rawValue)

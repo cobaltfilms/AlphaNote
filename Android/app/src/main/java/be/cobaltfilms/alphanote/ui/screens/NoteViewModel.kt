@@ -57,6 +57,7 @@ import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.domain.NoteThemes
 import be.cobaltfilms.alphanote.domain.ShelfBar
 import be.cobaltfilms.alphanote.domain.ShelfChoice
+import be.cobaltfilms.alphanote.domain.ShelfTint
 import be.cobaltfilms.alphanote.domain.NoteShelves
 import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.domain.RecipeIngredientExtractor
@@ -777,6 +778,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setShelfTint(shelf: String, tint: ShelfTint?) = viewModelScope.launch { appSettingsRepository.setShelfTint(shelf, tint) }
+    fun resetShelfTints() = viewModelScope.launch { appSettingsRepository.resetShelfTints() }
     fun setShelfChoice(choice: ShelfChoice) = viewModelScope.launch { appSettingsRepository.setShelf(choice) }
 
     // ---- Rangement par JEV ----

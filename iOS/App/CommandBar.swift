@@ -44,7 +44,7 @@ struct CommandBar: View {
 
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
-                    .foregroundStyle(Palette.accentColor)
+                    .foregroundStyle(Palette.accent2Color)
                 TextField("Demande : « 3 × 12 € », lien de recette…", text: $query)
                     .focused($fieldFocused)
                     .accessibilityIdentifier("commandField")

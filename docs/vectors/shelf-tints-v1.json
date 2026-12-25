@@ -1,0 +1,194 @@
+{
+  "comment": "Couleurs des rayons : valeurs et choix, lus par ShelfTintTests.swift et ShelfTintTest.kt.",
+  "tints": [
+    {
+      "id": "rouge",
+      "fill": "F4A6A0",
+      "ink": "963430",
+      "night": "F5ABA5"
+    },
+    {
+      "id": "abricot",
+      "fill": "F7C08A",
+      "ink": "894A10",
+      "night": "F5BE8C"
+    },
+    {
+      "id": "jaune",
+      "fill": "F3D980",
+      "ink": "76590A",
+      "night": "EFD588"
+    },
+    {
+      "id": "vert",
+      "fill": "A9D8A0",
+      "ink": "2C672B",
+      "night": "A8D8A2"
+    },
+    {
+      "id": "menthe",
+      "fill": "9EDCCB",
+      "ink": "17685A",
+      "night": "9ADAC9"
+    },
+    {
+      "id": "ciel",
+      "fill": "9FD6EC",
+      "ink": "17627F",
+      "night": "9BD3EA"
+    },
+    {
+      "id": "bleu",
+      "fill": "A6C4F5",
+      "ink": "2C57A8",
+      "night": "A5C3F5"
+    },
+    {
+      "id": "indigo",
+      "fill": "B5B6F2",
+      "ink": "4A49A8",
+      "night": "BABAF5"
+    },
+    {
+      "id": "violet",
+      "fill": "D2B2EE",
+      "ink": "74429B",
+      "night": "D0B2EE"
+    },
+    {
+      "id": "rose",
+      "fill": "F3B0CB",
+      "ink": "983161",
+      "night": "F2B0CB"
+    },
+    {
+      "id": "brun",
+      "fill": "D6BFA6",
+      "ink": "6F5238",
+      "night": "D4BEA6"
+    },
+    {
+      "id": "gris",
+      "fill": "C3C8CF",
+      "ink": "555C66",
+      "night": "BFC4CB"
+    }
+  ],
+  "original": [
+    {
+      "shelf": "Cuisine",
+      "tint": "abricot"
+    },
+    {
+      "shelf": "Image & son",
+      "tint": "violet"
+    },
+    {
+      "shelf": "Argent & papiers",
+      "tint": "vert"
+    },
+    {
+      "shelf": "Voyage",
+      "tint": "ciel"
+    },
+    {
+      "shelf": "Loisirs",
+      "tint": "rose"
+    },
+    {
+      "shelf": "Vie perso",
+      "tint": "jaune"
+    },
+    {
+      "shelf": "Informatique",
+      "tint": "bleu"
+    },
+    {
+      "shelf": "À sécuriser",
+      "tint": "rouge"
+    },
+    {
+      "shelf": "cuisine",
+      "tint": "abricot"
+    },
+    {
+      "shelf": "A SECURISER",
+      "tint": "rouge"
+    },
+    {
+      "shelf": "Tournage Lyon",
+      "tint": "menthe"
+    },
+    {
+      "shelf": "Écoles",
+      "tint": "rose"
+    },
+    {
+      "shelf": "ecoles",
+      "tint": "rose"
+    },
+    {
+      "shelf": "Jardin",
+      "tint": "ciel"
+    },
+    {
+      "shelf": "Travail",
+      "tint": "bleu"
+    },
+    {
+      "shelf": "Santé",
+      "tint": "rose"
+    },
+    {
+      "shelf": "Musique 2026",
+      "tint": "abricot"
+    },
+    {
+      "shelf": "Дом",
+      "tint": "ciel"
+    }
+  ],
+  "chosen": {
+    "raw": "{\"cuisine\":\"indigo\",\"jardin\":\"inconnue\"}",
+    "cases": [
+      {
+        "shelf": "Cuisine",
+        "tint": "indigo"
+      },
+      {
+        "shelf": "Jardin",
+        "tint": "ciel"
+      },
+      {
+        "shelf": "Voyage",
+        "tint": "ciel"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "shelf": "Écoles",
+      "tint": "gris",
+      "before": "",
+      "after": "{\"ecoles\":\"gris\"}"
+    },
+    {
+      "shelf": "Cuisine",
+      "tint": "abricot",
+      "before": "{\"cuisine\":\"rose\"}",
+      "after": ""
+    },
+    {
+      "shelf": "Cuisine",
+      "tint": null,
+      "before": "{\"cuisine\":\"rose\",\"ecoles\":\"gris\"}",
+      "after": "{\"ecoles\":\"gris\"}"
+    },
+    {
+      "shelf": "Voyage",
+      "tint": "rouge",
+      "before": "pas du JSON",
+      "after": "{\"voyage\":\"rouge\"}"
+    }
+  ]
+}

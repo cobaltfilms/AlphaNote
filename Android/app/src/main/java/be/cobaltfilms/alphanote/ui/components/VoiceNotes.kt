@@ -76,7 +76,7 @@ fun VoiceRecordingBanner(recorder: VoiceNoteRecorder, onStop: () -> Unit, onCanc
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = palette.timer, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = palette.danger, modifier = Modifier.size(18.dp))
             Text(
                 VoiceNotePlayer.clock(startedAt?.let { (now - it).coerceAtLeast(0) / 1000.0 } ?: 0.0),
                 color = palette.text, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -84,8 +84,8 @@ fun VoiceRecordingBanner(recorder: VoiceNoteRecorder, onStop: () -> Unit, onCanc
             Text("Note vocale en cours", color = palette.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             TextButton(onClick = onCancel) { Text("Annuler", color = palette.secondary, fontSize = 13.sp) }
             TextButton(onClick = onStop) {
-                Icon(Icons.Default.Stop, contentDescription = null, tint = palette.timer, modifier = Modifier.size(16.dp))
-                Text("Arrêter", color = palette.timer, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+                Icon(Icons.Default.Stop, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                Text("Arrêter", color = palette.danger, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
             }
         }
         val issue = recorder.transcriptionIssue
@@ -179,7 +179,7 @@ fun VoiceNoteStrip(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Supprimer cet enregistrement ?") },
             text = { Text("Le texte transcrit reste dans la note.") },
-            confirmButton = { TextButton(onClick = { pendingDelete = null; onDelete(name) }) { Text("Supprimer", color = palette.timer) } },
+            confirmButton = { TextButton(onClick = { pendingDelete = null; onDelete(name) }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Annuler") } }
         )
     }

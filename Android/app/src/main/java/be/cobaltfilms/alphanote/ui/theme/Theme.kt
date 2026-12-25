@@ -10,11 +10,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import be.cobaltfilms.alphanote.data.ThemeMode
+import be.cobaltfilms.alphanote.domain.ShelfTint
 
 private val AlphaNoteShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
@@ -27,6 +29,7 @@ private val AlphaNoteShapes = Shapes(
 fun AlphaNoteTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     colorTheme: ColorTheme = ColorTheme.OR,
+    shelfTints: String = "",
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -46,7 +49,7 @@ fun AlphaNoteTheme(
             surface = palette.content, onSurface = palette.text,
             surfaceVariant = palette.sidebar, onSurfaceVariant = palette.secondary,
             outline = palette.line, outlineVariant = palette.line,
-            error = palette.timer
+            error = palette.danger
         )
     } else {
         lightColorScheme(
@@ -58,7 +61,7 @@ fun AlphaNoteTheme(
             surface = palette.content, onSurface = palette.text,
             surfaceVariant = palette.sidebar, onSurfaceVariant = palette.secondary,
             outline = palette.line, outlineVariant = palette.line,
-            error = palette.timer
+            error = palette.danger
         )
     }
 
@@ -76,7 +79,8 @@ fun AlphaNoteTheme(
         }
     }
 
-    CompositionLocalProvider(LocalAlphaPalette provides palette) {
+    val tints = remember(shelfTints) { ShelfTint.choices(shelfTints) }
+    CompositionLocalProvider(LocalAlphaPalette provides palette, LocalShelfTints provides tints) {
         MaterialTheme(colorScheme = colorScheme, typography = AlphaNoteTypography, shapes = AlphaNoteShapes, content = content)
     }
 }

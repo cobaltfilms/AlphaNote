@@ -25,6 +25,8 @@ class ColorThemeTest {
                 assertTrue("${theme.label} $name : texte", contrast(s.text, s.content) >= 7)
                 assertTrue("${theme.label} $name : secondaire", contrast(s.secondary, s.content) >= 4.5)
                 assertTrue("${theme.label} $name : accent", contrast(s.accent, s.content) >= 3)
+                // La complémentaire écrit des liens et des résultats : lisible comme du texte.
+                assertTrue("${theme.label} $name : complémentaire", contrast(s.complement, s.content) >= 4.5)
             }
         }
     }
@@ -48,7 +50,7 @@ class ColorThemeTest {
                 val section = swift.substringAfter("var $field: Swatch {")
                 val line = section.lines().first { it.trim().startsWith("case .${theme.raw}:") }
                 val values = Regex("0x([0-9A-F]{6})").findAll(line).map { it.groupValues[1].toInt(16) }.toList()
-                val expected = listOf(s.window, s.sidebar, s.content, s.field, s.selection, s.line, s.text, s.secondary, s.accent)
+                val expected = listOf(s.window, s.sidebar, s.content, s.field, s.selection, s.line, s.text, s.secondary, s.accent, s.complement)
                 assertEquals("${theme.raw} $field", expected, values)
             }
         }

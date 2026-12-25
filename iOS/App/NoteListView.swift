@@ -25,6 +25,7 @@ struct NoteListView: View {
     /// Rayon montré, gardé d'une ouverture à l'autre.
     @AppStorage(ShelfChoice.storageKey) private var shelfRaw = ShelfChoice.all.raw
     @State private var showsAllShelves = false
+    @AppStorage(ShelfTint.storageKey) private var shelfTints = ""
     @Environment(\.scenePhase) private var scenePhase
     @State private var collapsedThemes: Set<String> = []
 
@@ -158,9 +159,9 @@ struct NoteListView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(Palette.contentColor)
+                        .foregroundStyle(Palette.onPastelColor)
                         .frame(width: 58, height: 58)
-                        .background(Palette.accentColor, in: Circle())
+                        .background(Palette.accent2Pastel, in: Circle())
                         .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
                 }
                 .accessibilityLabel(isSearching ? "Nouvelle note" : shelf.shelfName.map { "Nouvelle note dans \($0)" } ?? "Nouvelle note")
@@ -276,22 +277,25 @@ struct NoteListView: View {
 
     private func chip(_ place: ShelfChoice, title: String, count: Int) -> some View {
         let selected = shelf.isSame(as: place)
+        // « Toutes » porte l'accent du thème, chaque rayon sa couleur, « Sans rayon » le gris.
+        let tint: ShelfTint? = place == .all ? nil : place.shelfName.map { ShelfTint.tint(for: $0, in: shelfTints) } ?? .gris
         return Button { shelfRaw = place.raw } label: {
             HStack(spacing: 5) {
                 Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1)
                 Text("\(count)").font(.caption).monospacedDigit().opacity(0.75)
             }
             .font(.subheadline)
-            .foregroundStyle(selected ? Palette.contentColor : Palette.textColor)
+            .foregroundStyle(tint.map { selected ? Palette.onPastelColor : Palette.inkColor($0) } ?? (selected ? Palette.contentColor : Palette.accentColor))
             .padding(.horizontal, 12)
             .frame(minHeight: 34)
-            .background(selected ? Palette.accentColor : Palette.contentColor, in: Capsule())
-            .overlay(Capsule().strokeBorder(Palette.lineColor, lineWidth: selected ? 0 : 1))
+            .background(tint.map { selected ? Palette.pastelColor($0) : Palette.washColor($0) } ?? (selected ? Palette.accentColor : Palette.contentColor), in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.lineColor, lineWidth: selected || tint != nil ? 0 : 1))
             // 44 pt à toucher, 34 pt à voir.
             .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { if let name = place.shelfName { ShelfTintPicker(shelf: name) } }
         .id(chipID(place))
         .accessibilityLabel("\(title), \(count) note\(count > 1 ? "s" : "")")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -305,6 +309,7 @@ struct NoteListView: View {
                     showsAllShelves = false
                 } label: {
                     HStack {
+                        ShelfIcon(tint: ShelfTint.tint(for: entry.name, in: shelfTints), size: 26)
                         Text(entry.name).foregroundStyle(Palette.textColor)
                         Spacer()
                         if shelf.isSame(as: .shelf(entry.name)) { Image(systemName: "checkmark").foregroundStyle(Palette.accentColor) }
@@ -389,7 +394,7 @@ struct NoteListView: View {
                 Button { store.unarchiveNote(note) } label: { Label("Désarchiver", systemImage: "tray.and.arrow.up") }
             } else {
                 Button { archive(note) } label: { Label("Archiver", systemImage: "archivebox") }
-                    .tint(Palette.accent2Color)
+                    .tint(Palette.swipeColor)
             }
         }
         .swipeActions(edge: .leading) {
@@ -401,7 +406,7 @@ struct NoteListView: View {
             }
             if !note.isVault {
                 Button { theming = note } label: { Label("Ranger", systemImage: "tag") }
-                    .tint(Palette.accent2Color)
+                    .tint(Palette.swipeColor)
             }
         }
     }

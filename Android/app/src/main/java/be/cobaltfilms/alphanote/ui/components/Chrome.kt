@@ -182,7 +182,7 @@ fun CommandField(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = palette.accent2, modifier = Modifier.size(16.dp))
         BasicTextField(
             value = draft,
             onValueChange = {
@@ -216,7 +216,7 @@ fun CommandField(
                 Icon(
                     if (dictation.isListening) Icons.Default.GraphicEq else Icons.Default.Mic,
                     contentDescription = if (dictation.isListening) "Arrêter l'écoute" else "Dicter",
-                    tint = if (dictation.isListening) palette.timer else palette.accent,
+                    tint = if (dictation.isListening) palette.danger else palette.accent,
                     modifier = Modifier.size(22.dp)
                 )
             }

@@ -1,9 +1,12 @@
 package be.cobaltfilms.alphanote.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,18 +47,22 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import be.cobaltfilms.alphanote.ai.BarToast
 import be.cobaltfilms.alphanote.ai.BarToastAction
 import be.cobaltfilms.alphanote.domain.ShelfBar
 import be.cobaltfilms.alphanote.domain.ShelfChoice
+import be.cobaltfilms.alphanote.domain.ShelfTint
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
+import be.cobaltfilms.alphanote.ui.theme.LocalShelfTints
 
 private val pill = RoundedCornerShape(50)
 
@@ -71,11 +79,12 @@ private fun Modifier.dashedPill(color: Color): Modifier = drawBehind {
 @Composable
 fun ShelfLabel(name: String, isChosen: Boolean, modifier: Modifier = Modifier) {
     val palette = LocalAlphaPalette.current
+    val tint = ShelfTint.of(name, LocalShelfTints.current)
     Text(
         if (isChosen) name else "$name ?", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp, fontWeight = FontWeight.Medium,
-        color = if (isChosen) palette.accent else palette.secondary,
+        color = palette.ink(tint),
         modifier = modifier
-            .then(if (isChosen) Modifier.background(palette.accent.copy(alpha = 0.12f), pill) else Modifier.dashedPill(palette.secondary.copy(alpha = 0.6f)))
+            .then(if (isChosen) Modifier.background(palette.wash(tint), pill) else Modifier.dashedPill(palette.ink(tint).copy(alpha = 0.6f)))
             .padding(horizontal = 7.dp, vertical = 1.dp)
             .semantics { contentDescription = if (isChosen) "Rayon $name" else "Rayon proposé : $name" }
     )
@@ -85,10 +94,12 @@ fun ShelfLabel(name: String, isChosen: Boolean, modifier: Modifier = Modifier) {
 @Composable
 fun ShelfTag(chosen: String?, proposed: String?, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val palette = LocalAlphaPalette.current
-    val color = if (chosen == null) palette.secondary else palette.accent
+    // Sans rayon du tout : gris, comme « Sans rayon » dans la barre.
+    val tint = (chosen ?: proposed)?.let { ShelfTint.of(it, LocalShelfTints.current) } ?: ShelfTint.GRIS
+    val color = palette.ink(tint)
     Row(
         modifier = modifier.clip(pill).clickable(onClickLabel = "Ranger dans un rayon", onClick = onClick)
-            .then(if (chosen != null) Modifier.background(palette.accent.copy(alpha = 0.12f), pill) else Modifier.dashedPill(palette.secondary.copy(alpha = 0.6f)))
+            .then(if (chosen != null) Modifier.background(palette.wash(tint), pill) else Modifier.dashedPill(color.copy(alpha = 0.6f)))
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -100,7 +111,7 @@ fun ShelfTag(chosen: String?, proposed: String?, onClick: () -> Unit, modifier: 
 
 /** Toutes, les rayons, Sans rayon : toujours sous la recherche. La puce choisie reste à l'écran. */
 @Composable
-fun ShelfBarRow(entries: List<ShelfBar.Entry>, choice: ShelfChoice, total: Int, unsorted: Int, onChoose: (ShelfChoice) -> Unit) {
+fun ShelfBarRow(entries: List<ShelfBar.Entry>, choice: ShelfChoice, total: Int, unsorted: Int, onChoose: (ShelfChoice) -> Unit, onTint: (String, ShelfTint?) -> Unit) {
     val palette = LocalAlphaPalette.current
     var showAll by remember { mutableStateOf(false) }
     val visible = ShelfBar.visible(entries, choice)
@@ -121,9 +132,9 @@ fun ShelfBarRow(entries: List<ShelfBar.Entry>, choice: ShelfChoice, total: Int, 
     }
     LazyRow(state = state, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         val last = places.last()
-        items(places.dropLast(1), key = { it.first.raw }) { (place, title, count) -> ShelfChip(title, count, place.isSame(choice)) { onChoose(place) } }
+        items(places.dropLast(1), key = { it.first.raw }) { (place, title, count) -> ShelfChip(place, title, count, place.isSame(choice), onTint) { onChoose(place) } }
         if (hasMore) item(key = "more") { TextButton(onClick = { showAll = true }) { Text("Tous les rayons…", color = palette.accent, fontSize = 13.sp) } }
-        item(key = last.first.raw) { ShelfChip(last.second, last.third, last.first.isSame(choice)) { onChoose(last.first) } }
+        item(key = last.first.raw) { ShelfChip(last.first, last.second, last.third, last.first.isSame(choice), onTint) { onChoose(last.first) } }
     }
     if (showAll) AlertDialog(
         onDismissRequest = { showAll = false },
@@ -135,6 +146,7 @@ fun ShelfBarRow(entries: List<ShelfBar.Entry>, choice: ShelfChoice, total: Int, 
                         modifier = Modifier.fillMaxWidth().clickable { showAll = false; onChoose(ShelfChoice.Shelf(entry.name)) }.padding(horizontal = 4.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        ShelfIcon(entry.name)
                         Text(entry.name, color = palette.text, fontSize = 15.sp, modifier = Modifier.weight(1f))
                         if (ShelfChoice.Shelf(entry.name).isSame(choice)) Icon(Icons.Default.Check, contentDescription = "Choisi", tint = palette.accent, modifier = Modifier.size(16.dp))
                         Text("${entry.count}", color = palette.secondary, fontSize = 13.sp)
@@ -146,24 +158,86 @@ fun ShelfBarRow(entries: List<ShelfBar.Entry>, choice: ShelfChoice, total: Int, 
     )
 }
 
+/** L'icône d'un rayon : une petite tuile pastel, comme côté Apple. */
 @Composable
-private fun ShelfChip(title: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+fun ShelfIcon(name: String) = TintTile(ShelfTint.of(name, LocalShelfTints.current), Icons.Default.Label, 24.dp)
+
+@Composable
+fun TintTile(tint: ShelfTint, icon: ImageVector, size: Dp) {
     val palette = LocalAlphaPalette.current
-    val color = if (selected) palette.window else palette.text
+    Box(Modifier.size(size).background(palette.pastel(tint), RoundedCornerShape(size * 0.28f)), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = palette.onPastel.copy(alpha = 0.8f), modifier = Modifier.size(size * 0.6f))
+    }
+}
+
+/** Appui long sur un rayon : sa couleur. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShelfChip(place: ShelfChoice, title: String, count: Int, selected: Boolean, onTint: (String, ShelfTint?) -> Unit, onClick: () -> Unit) {
+    val palette = LocalAlphaPalette.current
+    val name = place.shelfName
+    // « Toutes » porte l'accent du thème, chaque rayon sa couleur, « Sans rayon » le gris.
+    val tint = if (place == ShelfChoice.All) null else name?.let { ShelfTint.of(it, LocalShelfTints.current) } ?: ShelfTint.GRIS
+    val color = when {
+        tint != null -> if (selected) palette.onPastel else palette.ink(tint)
+        else -> if (selected) palette.window else palette.accent
+    }
+    val ground = when {
+        tint != null -> if (selected) palette.pastel(tint) else palette.wash(tint)
+        else -> if (selected) palette.accent else palette.content
+    }
+    var picking by remember { mutableStateOf(false) }
     Row(
         // 48 dp à toucher, 34 dp à voir.
-        modifier = Modifier.clickable(onClick = onClick, indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() })
+        modifier = Modifier.combinedClickable(
+            onClick = onClick, onLongClick = name?.let { { picking = true } }, onLongClickLabel = name?.let { "Changer la couleur" },
+            indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        )
             .semantics(mergeDescendants = true) { this.selected = selected }
             .padding(horizontal = 4.dp, vertical = 7.dp)
             .heightIn(min = 34.dp)
-            .background(if (selected) palette.accent else palette.content, pill)
-            .then(if (selected) Modifier else Modifier.border(1.dp, palette.line, pill))
+            .background(ground, pill)
+            .then(if (selected || tint != null) Modifier else Modifier.border(1.dp, palette.line, pill))
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text(title, color = color, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+        Text(title, color = color, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
         Text("$count", color = color.copy(alpha = 0.75f), fontSize = 11.sp)
     }
+    if (picking && name != null) ShelfTintDialog(name, onPick = { onTint(name, it) }, onDismiss = { picking = false })
+}
+
+/** Les douze couleurs, à toucher ; la barre change derrière. */
+@Composable
+fun ShelfTintDialog(shelf: String, onPick: (ShelfTint?) -> Unit, onDismiss: () -> Unit) {
+    val palette = LocalAlphaPalette.current
+    val current = ShelfTint.of(shelf, LocalShelfTints.current)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Couleur de « $shelf »") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ShelfTint.entries.chunked(4).forEach { line ->
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        line.forEach { tint ->
+                            Column(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { onPick(tint) }
+                                    .semantics(mergeDescendants = true) { selected = tint == current }.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(Modifier.size(34.dp).background(palette.pastel(tint), CircleShape), contentAlignment = Alignment.Center) {
+                                    if (tint == current) Icon(Icons.Default.Check, contentDescription = null, tint = palette.onPastel, modifier = Modifier.size(18.dp))
+                                }
+                                Text(tint.label, color = palette.text, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        dismissButton = { if (current != ShelfTint.original(shelf)) TextButton(onClick = { onPick(null) }) { Text("Couleur d'origine") } }
+    )
 }
 
 /** Message avec boutons (« Annuler », « Appliquer : … ») : dessinés par [BarSnackbarHost]. */

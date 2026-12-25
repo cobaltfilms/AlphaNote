@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.map
 import be.cobaltfilms.alphanote.domain.MathSettings
 import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.domain.ShelfChoice
+import be.cobaltfilms.alphanote.domain.ShelfTint
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 
@@ -34,6 +35,8 @@ data class AppSettings(
     val grouping: NoteGrouping = NoteGrouping.RECENT,
     /** Rayon montré par la liste (même réglage que « noteShelf » côté Apple). */
     val shelf: ShelfChoice = ShelfChoice.All,
+    /** Couleurs de rayon choisies ici, JSON (même réglage que « shelfTints » côté Apple). */
+    val shelfTints: String = "",
     val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT,
     /** Taux de TVA des calculs, en % (21 par défaut ; même réglage que « mathVATRate » côté Apple). */
     val vatRate: Double = MathSettings.DEFAULT_VAT_RATE,
@@ -56,6 +59,7 @@ class AppSettingsRepository(context: Context) {
             confirmDelete = prefs[CONFIRM_DELETE] ?: true,
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
             shelf = ShelfChoice.fromRaw(prefs[NOTE_SHELF]),
+            shelfTints = prefs[SHELF_TINTS] ?: "",
             appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT,
             vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE),
             recognizeImageText = prefs[RECOGNIZE_IMAGE_TEXT] ?: true
@@ -71,6 +75,9 @@ class AppSettingsRepository(context: Context) {
     suspend fun setConfirmDelete(enabled: Boolean) { dataStore.edit { it[CONFIRM_DELETE] = enabled } }
     suspend fun setGrouping(grouping: NoteGrouping) { dataStore.edit { it[NOTE_GROUPING] = grouping.raw } }
     suspend fun setShelf(choice: ShelfChoice) { dataStore.edit { it[NOTE_SHELF] = choice.raw } }
+    /** null : la couleur d'office. */
+    suspend fun setShelfTint(shelf: String, tint: ShelfTint?) { dataStore.edit { it[SHELF_TINTS] = ShelfTint.setting(tint, shelf, it[SHELF_TINTS] ?: "") } }
+    suspend fun resetShelfTints() { dataStore.edit { it.remove(SHELF_TINTS) } }
     suspend fun setRecognizeImageText(enabled: Boolean) { dataStore.edit { it[RECOGNIZE_IMAGE_TEXT] = enabled } }
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
 
@@ -103,6 +110,7 @@ class AppSettingsRepository(context: Context) {
         private val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         private val NOTE_GROUPING = stringPreferencesKey("note_grouping")
         private val NOTE_SHELF = stringPreferencesKey("note_shelf")
+        private val SHELF_TINTS = stringPreferencesKey("shelf_tints")
         private val APPCAST_URL = stringPreferencesKey("appcast_url")
         private val VAT_RATE = doublePreferencesKey("math_vat_rate")
         private val RECOGNIZE_IMAGE_TEXT = booleanPreferencesKey("recognize_image_text")

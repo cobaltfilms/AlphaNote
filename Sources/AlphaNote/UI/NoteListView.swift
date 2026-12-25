@@ -19,6 +19,7 @@ struct NoteListView: View {
 
     @AppStorage(NoteWindowController.sidebarVisibleKey) private var isSidebarVisible = false
     @AppStorage(ColorTheme.storageKey) private var colorTheme = ColorTheme.or.rawValue
+    @AppStorage(ShelfTint.storageKey) private var shelfTints = ""
     @State private var isCommandVisible = false
     @State private var showArchived = false
     @State private var searchQuery = ""
@@ -423,7 +424,7 @@ struct NoteListView: View {
                     if note.isPinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Palette.accentColor)
+                            .foregroundStyle(Palette.accent2Color)
                     }
                     NoteTitleField(note: note, font: .system(size: 12, weight: .medium)) { edited, title in
                         store.renameNote(edited, to: title)
@@ -461,7 +462,7 @@ struct NoteListView: View {
                     .font(.system(size: 13, weight: .medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Palette.secondaryColor)
+            .foregroundStyle(Palette.accent2Color)
             .help(newNoteShelf.map { "Nouvelle note dans \($0) (⌥⌘N)" } ?? "Nouvelle note (⌥⌘N)")
         }
         .padding(.leading, isSidebarVisible ? 14 : 76) // feux tricolores
@@ -645,7 +646,7 @@ struct NoteListView: View {
         return HStack(spacing: 8) {
             Image(systemName: "sparkles")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Palette.accentColor)
+                .foregroundStyle(Palette.accent2Color)
 
             TextField("Demande : « minuteur 25 min », « courses : pain, lait », « 12 km to mi »…", text: $commandDraft)
                 .textFieldStyle(.plain)
@@ -690,7 +691,7 @@ struct NoteListView: View {
             } label: {
                 Image(systemName: speechRecognizer.isListening ? "waveform.circle.fill" : "mic.fill")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(speechRecognizer.isListening ? Color(nsColor: Palette.timer) : Palette.secondaryColor)
+                    .foregroundStyle(speechRecognizer.isListening ? Palette.dangerColor : Palette.secondaryColor)
                     .symbolEffect(.pulse, isActive: speechRecognizer.isListening)
             }
             .buttonStyle(.plain)
@@ -1035,7 +1036,7 @@ struct NoteListView: View {
             shelfRow(.all, title: "Toutes les notes", symbol: "tray.2", count: store.notes.count)
             ForEach(shown) { entry in
                 shelfRow(.shelf(entry.name), title: entry.name,
-                         symbol: entry.id == NoteThemes.key(SensitiveText.shelf) ? "lock.open.trianglebadge.exclamationmark" : "tag", count: entry.count)
+                         symbol: entry.id == NoteThemes.key(SensitiveText.shelf) ? "lock.open.fill" : "tag.fill", count: entry.count)
             }
             if entries.count > ShelfBar.maxVisible {
                 Button { withAnimation(.easeInOut(duration: 0.15)) { showsAllShelves.toggle() } } label: {
@@ -1049,7 +1050,7 @@ struct NoteListView: View {
                 }
                 .buttonStyle(.plain)
             }
-            shelfRow(.unsorted, title: ShelfBar.unsortedTitle, symbol: "questionmark.square.dashed", count: unsortedCount)
+            shelfRow(.unsorted, title: ShelfBar.unsortedTitle, symbol: "questionmark", count: unsortedCount)
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 6)
@@ -1065,12 +1066,18 @@ struct NoteListView: View {
     private func shelfRow(_ place: ShelfChoice, title: String, symbol: String, count: Int) -> some View {
         let selected = shelf.isSame(as: place)
         let targeted = dropTarget.map { $0.isSame(as: place) } ?? false
+        // « Toutes » porte l'accent du thème, chaque rayon sa couleur, « Sans rayon » le gris.
+        let tint: ShelfTint? = place == .all ? nil : place.shelfName.map { ShelfTint.tint(for: $0, in: shelfTints) } ?? .gris
         return Button { shelfRaw = place.raw } label: {
             HStack(spacing: 7) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .frame(width: 15)
-                    .foregroundStyle(selected ? Palette.accentColor : Palette.secondaryColor)
+                if let tint {
+                    ShelfIcon(tint: tint, symbol: symbol)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 17, height: 17)
+                        .foregroundStyle(Palette.accentColor)
+                }
                 Text(title)
                     .font(.system(size: 12, weight: selected ? .semibold : .regular))
                     .foregroundStyle(Palette.textColor)
@@ -1082,13 +1089,14 @@ struct NoteListView: View {
                     .foregroundStyle(Palette.secondaryColor)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? Palette.selectionColor : .clear))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Palette.accentColor, lineWidth: targeted ? 1.5 : 0))
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? tint.map(Palette.washColor) ?? Palette.selectionColor : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(tint.map(Palette.inkColor) ?? Palette.accentColor, lineWidth: targeted ? 1.5 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu { if let name = place.shelfName { ShelfTintPicker(shelf: name) } }
         .onDrop(of: place == .all ? [] : [Self.noteDragType], isTargeted: Binding(
             get: { targeted },
             set: { inside in
@@ -1205,7 +1213,7 @@ struct NoteListView: View {
     private func sectionHeader(_ title: String, systemImage: String?) -> some View {
         HStack(spacing: 5) {
             if let systemImage {
-                Image(systemName: systemImage).font(.system(size: 9, weight: .bold))
+                Image(systemName: systemImage).font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.accent2Color)
             }
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .bold))

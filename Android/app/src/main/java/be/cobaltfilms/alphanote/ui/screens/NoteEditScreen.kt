@@ -368,7 +368,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 IconButton(onClick = leave) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour", tint = palette.secondary) }
-                if (note?.isPinned == true) Icon(Icons.Default.PushPin, contentDescription = null, tint = palette.accent, modifier = Modifier.size(11.dp))
+                if (note?.isPinned == true) Icon(Icons.Default.PushPin, contentDescription = null, tint = palette.accent2, modifier = Modifier.size(11.dp))
                 // Titre modifiable sur place ; vide = titre automatique (première ligne).
                 if (note != null) NoteTitleField(note, onRename = { viewModel.rename(note, it) }, draftHolder = titleDraft, modifier = Modifier.weight(1f))
                 else Spacer(Modifier.weight(1f))
@@ -400,7 +400,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; viewModel.duplicate(note) })
                             if (!locked) DropdownMenuItem(text = { Text("Copier le contenu") }, onClick = { menu = false; clipboard.setText(AnnotatedString(editorValue.text)); viewModel.showToast("Contenu copié") })
                             DropdownMenuItem(text = { Text(if (note.archived) "Désarchiver" else "Archiver") }, onClick = { menu = false; if (note.archived) viewModel.unarchive(note) else { viewModel.archive(note); leave() } })
-                            DropdownMenuItem(text = { Text("Supprimer", color = palette.timer) }, onClick = { menu = false; if (viewModel.deletesWithoutConfirmation(note) || !settings.confirmDelete) { viewModel.delete(note); leave() } else confirmDelete = true })
+                            DropdownMenuItem(text = { Text("Supprimer", color = palette.danger) }, onClick = { menu = false; if (viewModel.deletesWithoutConfirmation(note) || !settings.confirmDelete) { viewModel.delete(note); leave() } else confirmDelete = true })
                         }
                     }
                 }
@@ -495,7 +495,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
                      else "« ${displayTitle(note)} » sera supprimée.")
             },
-            confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.delete(note); leave() }) { Text("Supprimer", color = palette.timer) } },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.delete(note); leave() }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } }
         )
     }

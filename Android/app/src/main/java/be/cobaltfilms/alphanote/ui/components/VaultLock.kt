@@ -178,7 +178,7 @@ fun VaultLockScreen(title: String, sealedContents: () -> List<String>, onNotice:
             ) { Text("Définir le mot de passe") }
         }
         if (opening && !unlocked) Text("Ouverture du coffre…", color = palette.secondary, fontSize = 14.sp, textAlign = TextAlign.Center)
-        message?.let { Text(it, color = palette.timer, fontSize = 14.sp, textAlign = TextAlign.Center) }
+        message?.let { Text(it, color = palette.danger, fontSize = 14.sp, textAlign = TextAlign.Center) }
     }
 }
 
