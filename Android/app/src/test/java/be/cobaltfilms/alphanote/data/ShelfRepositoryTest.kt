@@ -68,6 +68,36 @@ class ShelfRepositoryTest {
         assertEquals("Cuisine", repository.getNoteById(note.id)!!.shelfName)
     }
 
+    /** Créée dans un rayon : vide, elle n'y va pas (le nettoyage la garderait) ; à la première frappe, oui. */
+    @Test fun aNoteCreatedOnAShelfJoinsItOnlyOnceItHasText() = runTest {
+        val empty = stored("")
+        assertNull(repository.filePending(empty.id, "Cuisine"))
+        assertNull(repository.getNoteById(empty.id)!!.shelfName)
+        repository.saveTypedText(empty.copy(content = "T"))
+        assertEquals("Cuisine", repository.filePending(empty.id, "Cuisine")!!.shelfName)
+        // Déjà rangée ailleurs, ou au coffre : pas touchée.
+        assertNull(repository.filePending(empty.id, "Voyage"))
+        assertEquals("Cuisine", repository.getNoteById(empty.id)!!.shelfName)
+        val vault = stored("vault\nsecret")
+        assertNull(repository.filePending(vault.id, "Cuisine"))
+        assertNull(repository.getNoteById(vault.id)!!.shelfName)
+    }
+
+    @Test fun undoGivesTheOldShelfBackUnlessTheNoteMovedSince() = runTest {
+        val note = stored("Tarte")
+        val other = stored("Vol")
+        repository.setShelf(note, "Cuisine")
+        repository.setShelf(other, "Voyage")
+        // « Vol » a été rangée ailleurs depuis : elle y reste.
+        repository.setShelf(repository.getNoteById(other.id)!!, "Loisirs")
+        val restored = repository.undoFiling(listOf(
+            NoteRepository.Filing(note.uuid, null, "Cuisine"), NoteRepository.Filing(other.uuid, null, "Voyage")
+        ))
+        assertEquals(listOf(note.uuid), restored.map { it.uuid })
+        assertNull(repository.getNoteById(note.id)!!.shelfName)
+        assertEquals("Loisirs", repository.getNoteById(other.id)!!.shelfName)
+    }
+
     @Test fun aNoteMovedIntoTheVaultLosesItsShelf() = runTest {
         val typed = stored("Codes\n1234")
         repository.setShelf(typed, "Argent & papiers", now = 5_000)
@@ -85,7 +115,7 @@ class ShelfRepositoryTest {
         assertNull(repository.setShelf(repository.getNoteById(updated.id)!!, "Banque"))
         assertNull(CloudNoteDto.fromNote(repository.getNoteById(updated.id)!!.copy(shelf = "Banque")).shelf?.name)
         // Ni n'est candidate à JEV.
-        assertTrue(ThemeClassificationFeature.candidates(listOf(repository.getNoteById(updated.id)!!)).isEmpty())
+        assertTrue(ThemeClassificationFeature.candidates(listOf(repository.getNoteById(updated.id)!!), emptyMap()).isEmpty())
     }
 
     @Test fun syncWritesTheMergedShelf() = runTest {

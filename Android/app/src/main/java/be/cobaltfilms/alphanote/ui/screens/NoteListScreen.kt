@@ -18,8 +18,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -30,7 +33,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
@@ -46,7 +48,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,18 +69,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import be.cobaltfilms.alphanote.ai.BarToastAction
 import be.cobaltfilms.alphanote.ai.NoteMode
+import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteGrouping
 import be.cobaltfilms.alphanote.domain.NoteOrganizer
 import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.SensitiveText
+import be.cobaltfilms.alphanote.domain.ShelfBar
+import be.cobaltfilms.alphanote.domain.ShelfChoice
 import be.cobaltfilms.alphanote.model.Note
-import be.cobaltfilms.alphanote.ui.components.ThemeDialog
+import be.cobaltfilms.alphanote.ui.components.BarSnackbar
+import be.cobaltfilms.alphanote.ui.components.BarSnackbarHost
+import be.cobaltfilms.alphanote.ui.components.ShelfBarRow
+import be.cobaltfilms.alphanote.ui.components.ShelfDialog
+import be.cobaltfilms.alphanote.ui.components.ShelfLabel
 import be.cobaltfilms.alphanote.ui.components.ModeDot
 import be.cobaltfilms.alphanote.ui.components.NoteDates
 import be.cobaltfilms.alphanote.ui.editor.EditorDecorations
 import be.cobaltfilms.alphanote.ui.theme.LocalAlphaPalette
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Liste des notes — même structure que le volet macOS : recherche (texte +
@@ -87,7 +100,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NoteListScreen(
     viewModel: NoteViewModel,
-    onCreateNote: suspend (String) -> Unit,
+    onCreateNote: suspend (shelf: String?) -> Unit,
     onNoteClick: (Long) -> Unit,
     onSettingsClick: () -> Unit
 ) {
@@ -118,20 +131,26 @@ fun NoteListScreen(
             snackbarHostState.showSnackbar(it, duration = if (it.length > 60) SnackbarDuration.Long else SnackbarDuration.Short)
         }
     }
+    // Rangement : « Annuler » pendant 10 s.
+    LaunchedEffect(Unit) {
+        viewModel.barToast.collectLatest { toast ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            withTimeoutOrNull(BarToastAction.DURATION_MS) { snackbarHostState.showSnackbar(BarSnackbar(toast)) }
+        }
+    }
     LaunchedEffect(query) { viewModel.semanticSearch(query) }
     // Le réglage « Supprimer les notes vides » est lu par le ViewModel tel qu'enregistré.
     LaunchedEffect(Unit) { viewModel.deleteEmptyNotes() }
 
-    val filtered = remember(activeNotes, query) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) activeNotes else {
-            val lower = trimmed.lowercase()
-            activeNotes.filter {
-                // Note sécurisée : seul son titre est cherchable.
-                (if (it.isVault) it.effectiveTitle else it.content).lowercase().contains(lower) || it.title.lowercase().contains(lower)
-            }
-        }
-    }
+    val searching = query.trim().isNotEmpty()
+    val shelf = settings.shelf
+    val shelfOrder by viewModel.shelfOrder.collectAsState()
+    val shelfEntries = remember(activeNotes, themes, shelfOrder, shelf) { ShelfBar.entries(activeNotes, themes, shelfOrder, shelf) }
+    val unsorted = remember(activeNotes, themes) { ShelfBar.unsortedCount(activeNotes, themes) }
+    // Hors recherche : le rayon choisi. En recherche : toutes les notes.
+    val isShown: (Note) -> Boolean = { if (searching) ShelfBar.matches(it, query, themes) else ShelfBar.contains(it, shelf, themes) }
+    val filtered = remember(activeNotes, query, themes, shelf) { activeNotes.filter(isShown) }
+    val archives = remember(archivedNotes, query, themes, shelf) { archivedNotes.filter(isShown) }
     // Notes qui partagent un mot avec la recherche (pluriel, accents ignorés)
     // sans contenir le texte tapé : à part, sous « Notes proches ».
     val nearby = remember(filtered, query, semanticResults) {
@@ -141,30 +160,34 @@ fun NoteListScreen(
         }
     }
     val pinned = filtered.filter { it.isPinned }
-    val others = filtered.filter { !it.isPinned }
+    // Dans un rayon : les notes qu'on y a rangées, puis celles qu'il propose.
+    val inShelf = !searching && shelf is ShelfChoice.Shelf
+    val (others, proposed) = filtered.filter { !it.isPinned }.partition { !inShelf || it.shelfName != null }
     // Rangée en sections hors recherche (une recherche traverse toutes les sections).
     val grouping = settings.grouping
-    val isGrouped = grouping != NoteGrouping.RECENT && query.trim().isEmpty()
-    val groupedSections = remember(others, themes, grouping, isGrouped) {
+    val isGrouped = grouping != NoteGrouping.RECENT && !searching
+    val groupedSections = remember(others, grouping, isGrouped) {
         if (!isGrouped) emptyList() else {
             val byUuid = others.associateBy { it.uuid }
-            NoteOrganizer.sections(others, grouping, themes).map { section -> section.title to section.noteUuids.mapNotNull(byUuid::get) }
+            NoteOrganizer.sections(others, grouping).map { section -> section.title to section.noteUuids.mapNotNull(byUuid::get) }
         }
     }
+    // Dans un rayon, son nom sur chaque ligne n'apprendrait rien.
+    val rowShelf: (Note) -> String? = { if (searching || shelf == ShelfChoice.All) ShelfBar.shelf(it, themes) else null }
     val noteRow: @Composable (Note) -> Unit = { note ->
-        NoteRow(note, archived = false, onOpen = { onNoteClick(note.id) },
+        NoteRow(note, archived = false, shelf = rowShelf(note), onOpen = { onNoteClick(note.id) },
             onPin = { viewModel.togglePin(note) }, onRename = { renaming = note }, onTheme = { theming = note }, onDuplicate = { viewModel.duplicate(note) },
             onArchive = { viewModel.archive(note) }, onDelete = { if (settings.confirmDelete && !viewModel.deletesWithoutConfirmation(note)) pendingDelete = note else viewModel.delete(note) })
     }
 
     Scaffold(
         containerColor = palette.sidebar,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { BarSnackbarHost(snackbarHostState, viewModel::performBarToastAction) },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { scope.launch { onCreateNote("") } },
+                onClick = { scope.launch { onCreateNote(shelf.shelfName.takeIf { inShelf }) } },
                 containerColor = palette.accent, contentColor = palette.window
-            ) { Icon(Icons.Default.Add, contentDescription = "Nouvelle note") }
+            ) { Icon(Icons.Default.Add, contentDescription = shelf.shelfName?.takeIf { inShelf }?.let { "Nouvelle note dans $it" } ?: "Nouvelle note") }
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -176,14 +199,14 @@ fun NoteListScreen(
                 Box {
                     val active = grouping != NoteGrouping.RECENT
                     TextButton(onClick = { groupingMenu = true }) {
-                        Icon(groupingIcon(grouping), contentDescription = "Ranger la liste : ${grouping.title}",
+                        Icon(groupingIcon(grouping), contentDescription = "Trier la liste : ${grouping.title}",
                             tint = if (active) palette.accent else palette.secondary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(grouping.title, color = if (active) palette.accent else palette.secondary, maxLines = 1,
                             style = TextStyle(fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal))
                     }
                     DropdownMenu(expanded = groupingMenu, onDismissRequest = { groupingMenu = false }) {
-                        Text("RANGER LA LISTE", color = palette.secondary, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        Text("TRIER LA LISTE", color = palette.secondary, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
                         NoteGrouping.entries.forEach { mode ->
                             DropdownMenuItem(
@@ -193,19 +216,6 @@ fun NoteListScreen(
                                 onClick = { groupingMenu = false; viewModel.setGrouping(mode) }
                             )
                         }
-                        Divider(color = palette.line)
-                        // Seul envoi de notes au serveur : à la demande, après confirmation.
-                        DropdownMenuItem(
-                            text = { Text("Ranger avec JEV…") },
-                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            enabled = classification == null,
-                            onClick = {
-                                groupingMenu = false
-                                // Sans serveur, le dire tout de suite plutôt qu'après « Envoyer et ranger ».
-                                if (viewModel.canClassifyWithJev) confirmJev = true
-                                else viewModel.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.")
-                            }
-                        )
                     }
                 }
                 IconButton(onClick = onSettingsClick) { Icon(Icons.Default.Settings, contentDescription = "Réglages", tint = palette.secondary) }
@@ -232,13 +242,41 @@ fun NoteListScreen(
                 }
             }
 
+            if (!searching) {
+                ShelfBarRow(shelfEntries, shelf, total = activeNotes.size, unsorted = unsorted, onChoose = viewModel::setShelfChoice)
+                if (shelf == ShelfChoice.Unsorted && unsorted > 0) {
+                    // Seul envoi de notes au serveur : à la demande, après confirmation.
+                    TextButton(
+                        enabled = classification == null, modifier = Modifier.padding(horizontal = 8.dp),
+                        onClick = {
+                            // Sans serveur ou sans note à envoyer, le dire tout de suite plutôt qu'après « Envoyer et ranger ».
+                            when {
+                                !viewModel.canClassifyWithJev -> viewModel.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.")
+                                viewModel.jevCandidateCount == 0 -> viewModel.showToast(ThemeClassificationFeature.NOTHING_TO_SEND)
+                                else -> confirmJev = true
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ranger avec JEV…")
+                    }
+                }
+                if (shelf.isSame(ShelfChoice.Shelf(SensitiveText.SHELF))) {
+                    Text("Mot de passe, code ou numéro écrit en clair. Le mode Coffre chiffre la note. Reconnues sur l'appareil, ces notes ne partent jamais au serveur JEV.",
+                        color = palette.secondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+            }
+
             classification?.let { progress ->
                 Text("JEV range les notes : ${progress.done}/${progress.total}", color = palette.accent,
                     style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
             }
 
-            LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 96.dp)) {
+            // Un autre rayon se lit depuis le haut ; le même garde sa place au retour d'une note.
+            val listState = key(shelf.raw) { rememberLazyListState() }
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 96.dp)) {
                 if (pinned.isNotEmpty()) {
                     item { SectionHeader("Épinglées", pinned = true) }
                     items(pinned, key = { "p${it.id}" }) { note -> noteRow(note) }
@@ -251,7 +289,7 @@ fun NoteListScreen(
                         item(key = "g$sectionKey") {
                             GroupHeader(
                                 title, notes.size, collapsed,
-                                muted = title == NoteThemes.NONE || title == NoteOrganizer.KEEP_TITLE,
+                                muted = title == NoteOrganizer.KEEP_TITLE,
                                 // Tri à faire : agir sur toute la section d'un coup.
                                 bulkActions = grouping == NoteGrouping.TRIAGE && title != NoteOrganizer.KEEP_TITLE,
                                 onArchive = { viewModel.archiveNotes(notes); viewModel.showToast("${notes.size} note(s) archivée(s)") },
@@ -265,29 +303,39 @@ fun NoteListScreen(
                     if (pinned.isNotEmpty()) item { SectionHeader("Notes", pinned = false) }
                     items(others, key = { "n${it.id}" }) { note -> noteRow(note) }
                 }
+                if (proposed.isNotEmpty()) {
+                    item { SectionHeader("Proposées", pinned = false) }
+                    items(proposed, key = { "s${it.id}" }) { note -> noteRow(note) }
+                }
                 if (nearby.isNotEmpty()) {
                     item { SectionHeader("Notes proches", pinned = false) }
                     items(nearby, key = { "p${it.id}" }) { note -> noteRow(note) }
                 }
                 if (filtered.isEmpty() && nearby.isEmpty()) {
                     item {
-                        Text(if (query.isEmpty()) "Aucune note. Appuie sur + pour écrire." else "Aucun résultat",
+                        Text(
+                            when {
+                                searching -> "Aucun résultat dans toutes les notes"
+                                shelf == ShelfChoice.Unsorted -> "Tout est rangé."
+                                inShelf -> "Aucune note ici"
+                                else -> "Aucune note. Appuie sur + pour écrire."
+                            },
                             color = palette.secondary, fontSize = 14.sp, modifier = Modifier.padding(16.dp))
                     }
                 }
-                if (archivedNotes.isNotEmpty()) {
+                if (archives.isNotEmpty()) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth().combinedClickableNoRipple { showArchived = !showArchived }.padding(horizontal = 12.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(if (showArchived) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = palette.secondary, modifier = Modifier.size(16.dp))
-                            Text("Archives · ${archivedNotes.size}", color = palette.secondary, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+                            Text("Archives · ${archives.size}", color = palette.secondary, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
                         }
                     }
                     if (showArchived) {
-                        items(archivedNotes, key = { "a${it.id}" }) { note ->
-                            NoteRow(note, archived = true, onOpen = { onNoteClick(note.id) },
+                        items(archives, key = { "a${it.id}" }) { note ->
+                            NoteRow(note, archived = true, shelf = rowShelf(note), onOpen = { onNoteClick(note.id) },
                                 onPin = { viewModel.togglePin(note) }, onRename = { renaming = note }, onTheme = { theming = note }, onDuplicate = { viewModel.duplicate(note) },
                                 onArchive = { viewModel.unarchive(note) }, onDelete = { pendingDelete = note })
                         }
@@ -295,7 +343,7 @@ fun NoteListScreen(
                 }
                 item {
                     Divider(color = palette.line, modifier = Modifier.padding(top = 12.dp))
-                    Text(classification?.let { "JEV range les notes : ${it.done}/${it.total}" } ?: "${activeNotes.size} note${if (activeNotes.size > 1) "s" else ""}",
+                    Text(classification?.let { "JEV range les notes : ${it.done}/${it.total}" } ?: "${filtered.size} note${if (filtered.size > 1) "s" else ""}",
                         color = if (classification == null) palette.secondary else palette.accent, fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp).navigationBarsPadding())
                 }
@@ -320,7 +368,11 @@ fun NoteListScreen(
         AlertDialog(
             onDismissRequest = { confirmJev = false },
             title = { Text("Ranger avec JEV ?") },
-            text = { Text("Le titre et le début de ${viewModel.jevCandidateCount} note(s) sans thème seront envoyés à ${viewModel.jevServerName ?: "ton serveur JEV"}, qui choisit un rayon pour chacune. Le rayon devient l'étagère de la note, hors de son texte. Les notes sécurisées et celles qui sont déjà rangées ne partent pas. Sur un appareil resté en 0.7.0, n'utilise pas « Ranger avec JEV » : il réécrirait des lignes « thème : … » qui remplaceraient tes étagères.") },
+            text = {
+                Text(ThemeClassificationFeature.confirmation(viewModel.jevCandidateCount, viewModel.jevServerName ?: "ton serveur JEV") +
+                    "\n\nSur un appareil resté en 0.7.0, n'utilise pas « Ranger avec JEV » : il réécrirait des lignes « thème : … » qui remplaceraient tes rayons.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()))
+            },
             confirmButton = { TextButton(onClick = { confirmJev = false; viewModel.classifyWithJev() }) { Text("Envoyer et ranger") } },
             dismissButton = { TextButton(onClick = { confirmJev = false }) { Text("Annuler") } }
         )
@@ -340,12 +392,10 @@ fun NoteListScreen(
     renaming?.let { note -> RenameDialog(note, onDismiss = { renaming = null }, onRename = { viewModel.rename(note, it); renaming = null }) }
 
     theming?.let { note ->
-        ThemeDialog(
-            // Le thème choisi est l'étagère de la note, plus une ligne de son texte.
-            current = note.shelfName ?: themes[note.uuid],
-            isExplicit = note.shelfName != null,
-            themes = remember(themes) { NoteThemes.distinctNames(themes.values) },
-            onPick = { viewModel.setTheme(note, it); theming = null },
+        ShelfDialog(
+            chosen = note.shelfName, proposed = themes[note.uuid].takeIf { note.shelfName == null },
+            shelves = remember(themes) { NoteThemes.distinctNames(themes.values) },
+            onPick = { viewModel.fileNote(note, it); theming = null },
             onDismiss = { theming = null }
         )
     }
@@ -353,7 +403,6 @@ fun NoteListScreen(
 
 private fun groupingIcon(grouping: NoteGrouping): ImageVector = when (grouping) {
     NoteGrouping.RECENT -> Icons.Default.Schedule
-    NoteGrouping.THEME -> Icons.Default.Label
     NoteGrouping.SHAPE -> Icons.Default.GridView
     NoteGrouping.MONTH -> Icons.Default.CalendarMonth
     NoteGrouping.TRIAGE -> Icons.Default.Inbox
@@ -415,7 +464,7 @@ private fun SectionHeader(title: String, pinned: Boolean) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NoteRow(
-    note: Note, archived: Boolean, onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit, onTheme: () -> Unit,
+    note: Note, archived: Boolean, shelf: String?, onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit, onTheme: () -> Unit,
     onDuplicate: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit
 ) {
     val palette = LocalAlphaPalette.current
@@ -437,12 +486,13 @@ private fun NoteRow(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(preview(note), color = palette.secondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (shelf != null) ShelfLabel(shelf, isChosen = note.shelfName != null, modifier = Modifier.padding(top = 4.dp))
             }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (note.isPinned) "Désépingler" else "Épingler") }, onClick = { menu = false; onPin() })
             DropdownMenuItem(text = { Text("Renommer…") }, onClick = { menu = false; onRename() })
-            if (!note.isVault) DropdownMenuItem(text = { Text("Thème…") }, onClick = { menu = false; onTheme() })
+            if (!note.isVault) DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, onClick = { menu = false; onTheme() })
             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; onDuplicate() })
             DropdownMenuItem(text = { Text(if (archived) "Désarchiver" else "Archiver") }, onClick = { menu = false; onArchive() })
             DropdownMenuItem(text = { Text("Supprimer", color = palette.timer) }, onClick = { menu = false; onDelete() })

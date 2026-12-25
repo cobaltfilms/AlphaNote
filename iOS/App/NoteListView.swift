@@ -22,14 +22,35 @@ struct NoteListView: View {
     @State private var jevPrompt: JEVPrompt?
     @State private var bulkDelete: [Note] = []
     @State private var theming: Note?
+    /// Rayon montré, gardé d'une ouverture à l'autre.
+    @AppStorage(ShelfChoice.storageKey) private var shelfRaw = ShelfChoice.all.raw
+    @State private var showsAllShelves = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var collapsedThemes: Set<String> = []
 
     var body: some View {
         NavigationStack {
             List {
-                if search.isEmpty {
-                    let pinned = store.notes.filter(\.isPinned)
-                    let others = store.notes.filter { !$0.isPinned }
+                if !isSearching {
+                    let shown = store.notes.filter(isShown)
+                    let pinned = shown.filter(\.isPinned)
+                    let unpinned = shown.filter { !$0.isPinned }
+                    // Dans un rayon : les notes qu'on y a rangées, puis celles qu'il propose.
+                    let others = shelf.shelfName == nil ? unpinned : unpinned.filter { $0.shelf != nil }
+                    let proposed = shelf.shelfName == nil ? [] : unpinned.filter { $0.shelf == nil }
+                    if showsNotice {
+                        Section {
+                            ShelfNotice(choice: shelf, unsorted: unsortedCount, progress: store.classification, askJEV: askToClassifyWithJEV)
+                                .font(.footnote)
+                                .listRowBackground(Palette.contentColor)
+                        }
+                    }
+                    if shown.isEmpty {
+                        Text(shelf == .unsorted ? "Tout est rangé." : "Aucune note ici")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
+                    }
                     if !pinned.isEmpty {
                         Section("Épinglées") { rows(pinned) }
                     }
@@ -41,7 +62,7 @@ struct NoteListView: View {
                                 } label: {
                                     Text("\(section.title) · \(section.notes.count)")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(section.title == NoteThemes.none || section.title == NoteOrganizer.keepTitle
+                                        .foregroundStyle(section.title == NoteOrganizer.keepTitle
                                                          ? Palette.secondaryColor : Palette.accentColor)
                                         // Tri à faire : agir sur toute la section d'un coup.
                                         .contextMenu {
@@ -59,13 +80,17 @@ struct NoteListView: View {
                                 }
                             }
                         }
-                    } else {
+                    } else if !others.isEmpty {
                         Section(pinned.isEmpty ? "" : "Notes") { rows(others) }
                     }
-                    if !store.archivedNotes.isEmpty {
+                    if !proposed.isEmpty {
+                        Section("Proposées") { rows(proposed) }
+                    }
+                    let archives = store.archivedNotes.filter(isShown)
+                    if !archives.isEmpty {
                         Section {
-                            DisclosureGroup("Archives · \(store.archivedNotes.count)", isExpanded: $showArchives) {
-                                rows(store.archivedNotes.sorted { $0.updatedAt > $1.updatedAt })
+                            DisclosureGroup("Archives · \(archives.count)", isExpanded: $showArchives) {
+                                rows(archives.sorted { $0.updatedAt > $1.updatedAt })
                             }
                         }
                     }
@@ -80,7 +105,18 @@ struct NoteListView: View {
                     searchResults
                 }
             }
+            // Un autre rayon se lit depuis le haut.
+            .id(shelfRaw)
             .scrollContentBackground(.hidden)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                // Hors de la liste : les rayons restent visibles quand elle défile.
+                if !isSearching {
+                    shelfBar
+                        .padding(.vertical, 6)
+                        // Pas au-delà de la rangée : le fond recouvrirait le grand titre.
+                        .background(Palette.windowColor, ignoresSafeAreaEdges: [])
+                }
+            }
             .background(Palette.windowColor.ignoresSafeArea())
             .navigationTitle("AlphaNote")
             .searchable(text: $search, prompt: "Rechercher")
@@ -99,18 +135,15 @@ struct NoteListView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Picker("Ranger la liste", selection: $groupingRaw) {
+                        Picker("Trier la liste", selection: $groupingRaw) {
                             ForEach(NoteGrouping.allCases, id: \.rawValue) { mode in
                                 Label(mode.title, systemImage: mode.symbol).tag(mode.rawValue)
                             }
                         }
-                        Divider()
-                        Button { askToClassifyWithJEV() } label: { Label("Ranger avec JEV…", systemImage: "sparkles") }
-                            .disabled(store.classification != nil)
                     } label: {
                         Image(systemName: grouping == .recent ? "line.3.horizontal.decrease" : grouping.symbol)
                     }
-                    .accessibilityLabel("Ranger la liste : \(grouping.title)")
+                    .accessibilityLabel("Trier la liste : \(grouping.title)")
                     .accessibilityIdentifier("groupingMenu")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -120,7 +153,7 @@ struct NoteListView: View {
             .overlay(alignment: .bottomTrailing) {
                 // Bouton flottant, comme le FAB d'Android.
                 Button {
-                    store.addNote()
+                    store.addNote(onShelf: isSearching ? nil : shelf.shelfName)
                     showEditor = true
                 } label: {
                     Image(systemName: "plus")
@@ -130,7 +163,8 @@ struct NoteListView: View {
                         .background(Palette.accentColor, in: Circle())
                         .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
                 }
-                .accessibilityLabel("Nouvelle note")
+                .accessibilityLabel(isSearching ? "Nouvelle note" : shelf.shelfName.map { "Nouvelle note dans \($0)" } ?? "Nouvelle note")
+                .accessibilityIdentifier("newNote")
                 .padding(.trailing, 20)
                 .padding(.bottom, 12)
             }
@@ -146,21 +180,16 @@ struct NoteListView: View {
                 Button("Annuler", role: .cancel) { renaming = nil }
             }
             .sheet(item: $theming) { note in
-                ThemeSheet(
-                    current: store.theme(of: note),
-                    isExplicit: note.shelf != nil,
-                    themes: store.themeNames,
-                    onPick: { theme in store.setTheme(theme, for: note); theming = nil },
-                    onCancel: { theming = nil }
-                )
-                .presentationDetents([.medium, .large])
+                ShelfSheet(note: note, store: store) { theming = nil }
+                    .presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $showsAllShelves) { allShelves }
             .alert("Ranger avec JEV ?", isPresented: Binding(get: { jevPrompt != nil }, set: { if !$0 { jevPrompt = nil } }),
                    presenting: jevPrompt) { _ in
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
             } message: { prompt in
-                Text("Le titre et le début de \(prompt.count) note(s) sans thème seront envoyés à \(prompt.server), qui choisit un rayon pour chacune. Le rayon devient l'étagère de la note, son texte ne change pas. Les notes sécurisées et celles qui sont déjà sur une étagère ne partent pas.")
+                Text(ThemeClassificationFeature.confirmation(count: prompt.count, server: prompt.server))
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -186,6 +215,10 @@ struct NoteListView: View {
             // Comme Android : les notes vides disparaissent à l'ouverture de la liste.
             if autoCleanup { store.deleteEmptyNotes() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            // App quittée : à la prochaine ouverture, du plus rempli au moins rempli.
+            if phase == .background { store.resetShelfOrder() }
+        }
         .onChange(of: showEditor) { _, isShown in
             // Retour à la liste : les notes vides disparaissent (réglage).
             if !isShown, autoCleanup { store.deleteEmptyNotes() }
@@ -193,17 +226,106 @@ struct NoteListView: View {
     }
 
     private var countLabel: String {
-        let count = store.notes.count
+        let count = store.notes.filter(isShown).count
         return count == 1 ? "1 note" : "\(count) notes"
     }
 
-    // MARK: - Thèmes
+    // MARK: - Rayons
+
+    private var isSearching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var shelf: ShelfChoice { ShelfChoice(raw: shelfRaw) }
+    private var unsortedCount: Int { ShelfBar.unsortedCount(store.notes, themes: store.themeByUUID) }
+    private var showsNotice: Bool {
+        shelf == .unsorted ? unsortedCount > 0 || store.classification != nil : shelf.isSame(as: .shelf(SensitiveText.shelf))
+    }
+
+    private func isShown(_ note: Note) -> Bool { ShelfBar.contains(note, in: shelf, themes: store.themeByUUID) }
+
+    /// Toutes, les rayons, Sans rayon : toujours sous la recherche. La puce choisie reste à l'écran.
+    private var shelfBar: some View {
+        let entries = store.shelfEntries(choice: shelf)
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip(.all, title: "Toutes", count: store.notes.count)
+                    ForEach(ShelfBar.visible(entries, choice: shelf)) { entry in
+                        chip(.shelf(entry.name), title: entry.name, count: entry.count)
+                    }
+                    if entries.count > ShelfBar.maxVisible {
+                        Button("Tous les rayons…") { showsAllShelves = true }
+                            .font(.subheadline)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Palette.accentColor)
+                            .padding(.horizontal, 6)
+                    }
+                    chip(.unsorted, title: ShelfBar.unsortedTitle, count: unsortedCount)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+            .onChange(of: shelfRaw) { _, _ in withAnimation { proxy.scrollTo(chipID(shelf), anchor: .center) } }
+            // Les rayons proposés arrivent après la première image : la puce choisie bouge avec eux.
+            .task(id: entries.count) {
+                try? await Task.sleep(for: .milliseconds(50))
+                proxy.scrollTo(chipID(shelf), anchor: .center)
+            }
+        }
+    }
+
+    private func chipID(_ place: ShelfChoice) -> String { place.shelfName.map { "shelf:" + NoteThemes.key($0) } ?? place.raw }
+
+    private func chip(_ place: ShelfChoice, title: String, count: Int) -> some View {
+        let selected = shelf.isSame(as: place)
+        return Button { shelfRaw = place.raw } label: {
+            HStack(spacing: 5) {
+                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1)
+                Text("\(count)").font(.caption).monospacedDigit().opacity(0.75)
+            }
+            .font(.subheadline)
+            .foregroundStyle(selected ? Palette.contentColor : Palette.textColor)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .background(selected ? Palette.accentColor : Palette.contentColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.lineColor, lineWidth: selected ? 0 : 1))
+            // 44 pt à toucher, 34 pt à voir.
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(chipID(place))
+        .accessibilityLabel("\(title), \(count) note\(count > 1 ? "s" : "")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var allShelves: some View {
+        NavigationStack {
+            List(store.shelfEntries(choice: shelf)) { entry in
+                Button {
+                    shelfRaw = ShelfChoice.shelf(entry.name).raw
+                    showsAllShelves = false
+                } label: {
+                    HStack {
+                        Text(entry.name).foregroundStyle(Palette.textColor)
+                        Spacer()
+                        if shelf.isSame(as: .shelf(entry.name)) { Image(systemName: "checkmark").foregroundStyle(Palette.accentColor) }
+                        Text("\(entry.count)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+            }
+            .navigationTitle("Tous les rayons")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Fermer") { showsAllShelves = false } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    // MARK: - Tri
 
     private var grouping: NoteGrouping { NoteGrouping(rawValue: groupingRaw) ?? .recent }
 
     private func groupedSections(of notes: [Note]) -> [(title: String, notes: [Note])] {
         let byUUID = Dictionary(notes.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
-        return NoteOrganizer.sections(notes, grouping: grouping, themes: store.themeByUUID).map { section in
+        return NoteOrganizer.sections(notes, grouping: grouping).map { section in
             (section.title, section.noteUUIDs.compactMap { byUUID[$0] })
         }
     }
@@ -251,6 +373,10 @@ struct NoteListView: View {
                         .font(.subheadline)
                         .foregroundStyle(Palette.secondaryColor)
                         .lineLimit(2)
+                    // Dans un rayon, son nom sur chaque ligne n'apprendrait rien.
+                    if isSearching || shelf == .all, let name = store.theme(of: note) {
+                        ShelfLabel(name: name, isChosen: note.shelf != nil, font: .caption2.weight(.medium))
+                    }
                 }
             }
             .padding(.vertical, 2)
@@ -273,6 +399,10 @@ struct NoteListView: View {
                 }
                 .tint(Palette.accentColor)
             }
+            if !note.isVault {
+                Button { theming = note } label: { Label("Ranger", systemImage: "tag") }
+                    .tint(Palette.accent2Color)
+            }
         }
     }
 
@@ -289,7 +419,7 @@ struct NoteListView: View {
                 renaming = note
             } label: { Label("Renommer", systemImage: "pencil") }
             if !note.isVault {
-                Button { theming = note } label: { Label("Thème…", systemImage: "tag") }
+                Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
             }
             Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
             Button { archive(note) } label: { Label("Archiver", systemImage: "archivebox") }
@@ -306,11 +436,7 @@ struct NoteListView: View {
         let query = search.trimmingCharacters(in: .whitespaces)
         let all = store.notes + store.archivedNotes
         // Note sécurisée : seul son titre est cherchable.
-        let exact = all.filter {
-            ($0.isVault ? $0.effectiveTitle : $0.content).localizedCaseInsensitiveContains(query)
-                || $0.title.localizedCaseInsensitiveContains(query)
-                || ($0.shelf?.localizedCaseInsensitiveContains(query) ?? false)
-        }
+        let exact = all.filter { ShelfBar.matches($0, query: query, themes: store.themeByUUID) }
         let exactIDs = Set(exact.map(\.uuid))
         let liveByUUID = Dictionary(all.map { ($0.uuid, $0) }, uniquingKeysWith: { first, _ in first })
         // Notes qui partagent un mot avec la recherche (accents et pluriel ignorés).
@@ -335,6 +461,10 @@ struct NoteListView: View {
     private func askToClassifyWithJEV() {
         guard store.canClassifyWithJEV else {
             store.showToast("Active l'IA et indique le serveur JEV dans Réglages › IA.", symbol: "exclamationmark.triangle")
+            return
+        }
+        guard store.jevCandidateCount > 0 else {
+            store.showToast(ThemeClassificationFeature.nothingToSend, symbol: "tag")
             return
         }
         jevPrompt = JEVPrompt(count: store.jevCandidateCount, server: store.jevServerName ?? "ton serveur JEV")

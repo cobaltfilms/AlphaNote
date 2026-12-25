@@ -35,7 +35,7 @@ La fenêtre ne contient que :
 
 Volet des notes (`⌥⌘L`) : colonne de gauche qui **pousse** l'éditeur (il ne le
 recouvre pas) et reste ouverte d'une session à l'autre. Recherche (texte +
-sémantique locale), notes épinglées, notes, archives ; chaque ligne montre le
+sémantique locale), rayons (§5.8), notes épinglées, notes, archives ; chaque ligne montre le
 titre, la date et un aperçu. ↑ / ↓ dans la recherche changent de note, Entrée
 ouvre le premier résultat, Échap referme le volet. Clic droit pour les actions.
 
@@ -59,7 +59,8 @@ Volets éphémères :
 
 - Raccourci global (défaut `⌥A`) : afficher / masquer.
 - `Échap` : fermer la demande ⌘K, sinon cacher la fenêtre.
-- `⌥⌘N` : nouvelle note · `⌥⌘←` / `⌥⌘→` : note précédente / suivante.
+- `⌥⌘N` : nouvelle note · `⌥⌘←` / `⌥⌘→` : note précédente / suivante ·
+  `⌥⌘↑` / `⌥⌘↓` : rayon précédent / suivant.
 - `⌥⌘L` : afficher / masquer le volet des notes · `⇧⌘F` : rechercher dans les notes.
 - `⌘K` : demande en langage naturel. Notes › « Annuler la dernière action de la
   barre » la défait (sans raccourci : `⌘Z` reste à l'éditeur).
@@ -276,73 +277,100 @@ transcrit en même temps.
   synchro Wi-Fi directe ne transporte que le texte.
 - Pas de note vocale dans une note sécurisée (l'audio ne serait pas chiffré).
 
-### 5.8 Ranger la liste : rayons, forme, mois, tri
+### 5.8 Rayons et tri de la liste
 
-Le bouton de rangement du volet des notes (à droite de la recherche) choisit
-comment la liste est découpée. Les sections se replient.
+**Un rayon est un endroit où vont les notes**, toujours visible au-dessus de la
+liste : une colonne en haut du volet sur Mac, une rangée à faire défiler sous
+la recherche sur téléphone et tablette. « Toutes », puis les rayons du plus
+rempli au moins rempli, puis « Sans rayon ». L'ordre ne bouge pas pendant que
+tu travailles. Au-delà de huit, « Tous les rayons… » montre les autres.
+
+- **Choisir un rayon** ne montre que ses notes (et ses archives) ; le choix est
+  retenu. Sur Mac, `⌥⌘↑` / `⌥⌘↓` : rayon précédent / suivant. La recherche,
+  elle, traverse toutes les notes et lit aussi le nom du rayon.
+- **Nouvelle note dans un rayon** : elle y va dès la première frappe. Sur Mac,
+  seulement si le volet est ouvert.
+- **Ranger une note** : touche son étiquette, sous le titre ou à côté du mode.
+  Dans la liste : clic droit ou appui long › « Ranger dans un rayon… », glisser
+  la ligne sur un rayon (Mac), glisser vers la droite › « Ranger » (iPhone,
+  iPad). « Annuler » défait le rangement pendant quelques secondes. Un rayon
+  existe tant qu'une note y est : écrire un nouveau nom le crée.
+- **Étiquette pleine** : rayon choisi. **En pointillé, avec « ? »** : rayon
+  seulement *proposé*, calculé sur l'appareil (aucune IA, aucun réseau) : par
+  ressemblance avec les notes déjà rangées, puis d'après le vocabulaire de sept
+  rayons (Cuisine, Image & son, Argent & papiers, Voyage, Loisirs, Vie perso,
+  Informatique), puis d'après la forme (lignes de terminal ou de code →
+  Informatique). Dans un rayon, ces notes sont à part, sous « Proposées ».
+- **À sécuriser** : proposé à une note qui semble contenir un mot de passe, un
+  code, une clé, un numéro de carte, de compte ou de pièce d'identité en clair.
+  Reconnue sur l'appareil, par des règles qui peuvent se tromper ou en manquer.
+  Le mode Coffre chiffre la note.
+- Une note du coffre n'a jamais de rayon : elle n'est que dans « Toutes », et
+  passer au coffre lui fait perdre le sien.
+
+Le rayon est à part du texte : ranger ne change ni le texte ni la date de la
+note, et se synchronise sans conflit avec une modification du texte faite
+ailleurs (le dernier rangement l'emporte). Une note qui n'a plus qu'un rayon
+(texte vide) n'est pas une note vide : le nettoyage ne la supprime pas.
+
+Raccourci : écris `thème : Cuisine` sur une ligne ; quand tu quittes la note
+(autre note, fenêtre cachée, retour à la liste), la ligne quitte le texte et
+devient le rayon. Une ligne de ce genre déjà là quand tu ouvres la note reste du
+texte. Le raccourci ne vaut que dans une note de texte ordinaire : dans une
+note code, calcul, liste ou minuteur, une ligne `thème : …` ou `theme: dark`
+reste toujours du texte. Il ne vaut aussi que pour un nom court écrit proprement
+(40 caractères au plus, sans double espace) : une phrase comme `Thème : la
+liberté chez Camus, dissertation à rendre lundi…` reste telle quelle.
+
+**Le bouton de tri** (à droite de la recherche) découpe ce qui est montré. Les
+sections se replient.
 
 - **Par date** : l'ordre habituel.
-- **Par rayon** : l'**étagère** de chaque note. Menu de la note › « Thème… »
-  la range (ou la retire) : l'étagère est à part du texte, qui ne change pas ;
-  elle se synchronise seule, sans conflit avec une modification du texte faite
-  ailleurs (la date du dernier rangement l'emporte). Raccourci : écris
-  `thème : Cuisine` sur une ligne ; quand tu quittes la note (autre note,
-  fenêtre cachée, retour à la liste), la ligne quitte le texte et devient
-  l'étagère. Une ligne de ce genre déjà là quand tu ouvres la note reste du
-  texte. Le raccourci ne vaut que dans une note de texte ordinaire : dans une
-  note code, calcul, liste ou minuteur, une ligne `thème : …` ou `theme: dark`
-  reste toujours du texte (range-la par le menu). Il ne vaut aussi que pour un
-  nom court écrit proprement (40 caractères au plus, sans double espace) : une
-  phrase comme `Thème : la liberté chez Camus, dissertation à rendre lundi…`
-  reste dans le texte telle quelle. Une note du coffre n'a jamais d'étagère :
-  passée au coffre, elle perd la sienne. Une note qui n'a plus qu'une étagère
-  (texte vide) n'est pas une note vide : le nettoyage ne la supprime pas.
-  Une note sans étagère reçoit un rayon **proposé**, calculé sur l'appareil
-  (aucune IA, aucun réseau) : par ressemblance avec les notes déjà rangées,
-  puis d'après le vocabulaire de cinq rayons (Informatique, Image & son,
-  Argent & papiers, Vie perso, Cuisine), puis d'après sa forme (lignes de
-  terminal ou de code → Informatique). Le reste va dans « Sans thème ».
 - **Par forme** : ce qu'est la note, pas son sujet — commandes et code,
   listes, liens, une seule ligne, textes longs, textes courts, calculs,
   minuteurs. Calcul local.
 - **Par mois de création**.
 - **Tri à faire** : ce qui est probablement à archiver ou à supprimer —
   doublons probables (même titre et même texte en entier, première ligne,
-  rappels compris (l'étagère ne compte pas), à la casse, aux accents et aux espaces près ; la
+  rappels compris (le rayon ne compte pas), à la casse, aux accents et aux espaces près ; la
   plus ancienne est gardée, dans « Le reste »), minuteurs,
   liens seuls (presque rien d'autre que le lien), notes d'une seule ligne.
   Le menu « … » d'une section archive ou supprime (après confirmation) toute la section. Une note épinglée,
   sécurisée, portant une pièce jointe ou un rappel à venir n'y figure jamais.
 
-**Ranger avec JEV** (même menu) : à ta demande seulement, le titre et le début
-de chaque note sans étagère sont envoyés à ton serveur JEV, qui choisit un rayon
-parmi les cinq ; le rayon devient l'étagère de la note, son texte ne change
-pas. Une fenêtre dit combien de notes partent et vers quel serveur avant tout
-envoi. Les notes sécurisées et celles qui sont déjà sur une étagère ne partent
-jamais ; une note trop vague reste sans thème. C'est le seul cas où du contenu
-de notes quitte l'appareil pour l'IA.
+**Ranger avec JEV…** (dans « Sans rayon ») : à ta demande seulement, le titre et
+le début de ces notes sont envoyés à ton serveur JEV, qui choisit pour chacune
+un rayon parmi huit : les sept ci-dessus et « À sécuriser ». Un rayon qui
+n'existe pas encore est créé ; le texte des notes ne change pas. Une fenêtre dit
+combien de notes partent et vers quel serveur avant tout envoi. Ne partent
+jamais : les notes sécurisées, celles qui ont déjà un rayon, choisi ou proposé,
+et celles qui semblent contenir un mot de passe ou un numéro sensible. Une note
+trop vague reste sans rayon : tu peux relancer quand tu veux, par exemple après
+l'avoir complétée. « Annuler » défait tout le rangement. Avec la traduction, le
+résumé et la réécriture d'une note par le serveur (§5.9), c'est le seul cas où
+du contenu de notes quitte l'appareil pour l'IA.
 
-**Mise à jour (étagères hors du texte).** À la première ouverture de cette
+**Mise à jour (rayons hors du texte, 0.8.0).** À la première ouverture de cette
 version, chaque note de texte active ou archivée (hors coffre) perd sa dernière
-ligne `thème : …`, qui devient son étagère ; le premier appareil mis à jour
+ligne `thème : …`, qui devient son rayon ; le premier appareil mis à jour
 envoie ces notes une fois, les suivants n'envoient rien. La règle est celle du
 raccourci : les notes code, calcul, liste et minuteur, et les phrases longues,
 gardent leur texte intact. Attention : une note de texte ordinaire dont la
-seule ligne de ce genre est `theme: dark` reçoit l'étagère « dark » (c'est le
+seule ligne de ce genre est `theme: dark` reçoit le rayon « dark » (c'est le
 thème que la 0.7.0 lui montrait déjà). La même reprise se refait à chaque
 lancement pour les notes jamais rangées (une ligne écrite entre-temps par une
 0.7.0) : sur chaque appareil, elle donne le même résultat. Mets à jour tous tes appareils ensemble :
 un appareil resté en 0.7.0 ne voit plus les thèmes (il montre le thème proposé)
 et ne peut pas en retirer un. **N'utilise jamais « Ranger avec JEV » sur une
 0.7.0** : elle réécrirait des lignes `thème : …` dans les notes, qui
-remplaceraient les étagères choisies depuis. Une ligne écrite par une 0.7.0
-est reprise comme étagère si elle est plus récente que le dernier rangement.
+remplaceraient les rayons choisis depuis. Une ligne écrite par une 0.7.0
+est reprise comme rayon si elle est plus récente que le dernier rangement.
 
 Import Apple Notes (Réglages › Synchronisation) : le dossier d'origine devient
-l'étagère, les dates d'origine sont gardées, les « Suppressions récentes » sont
+le rayon, les dates d'origine sont gardées, les « Suppressions récentes » sont
 ignorées. Relancer l'import complète les notes déjà importées, sans doublon.
 Import de fichiers et de Nextcloud Notes : une **dernière** ligne `thème : X`
-(celle qu'écrit l'export Markdown) devient l'étagère, aux mêmes conditions que
+(celle qu'écrit l'export Markdown) devient le rayon, aux mêmes conditions que
 le raccourci ; ailleurs dans le texte, une telle ligne reste du texte.
 
 ### 5.9 Demande en langage naturel (⌘K)
@@ -755,7 +783,7 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 ### 6.7 Avancé
 
 - Dossier de la base : affichage, déplacement (copie + relance), Finder.
-- Export JSON (toutes les notes actives, au format de la synchronisation) et Markdown (un fichier par note, dans un nouveau dossier « AlphaNote export <date> » : un fichier existant n'est jamais remplacé). L'étagère d'une note de texte y est écrite en dernière ligne, `thème : X` (avant les pièces jointes) : le fichier se réimporte tel quel. Une note code, calcul, liste ou minuteur n'a pas cette ligne (l'import la laisserait dans son texte) : son étagère n'est que dans le JSON. Le JSON la porte dans `shelf` et `shelfUpdatedAt`.
+- Export JSON (toutes les notes actives, au format de la synchronisation) et Markdown (un fichier par note, dans un nouveau dossier « AlphaNote export <date> » : un fichier existant n'est jamais remplacé). Le rayon d'une note de texte y est écrit en dernière ligne, `thème : X` (avant les pièces jointes) : le fichier se réimporte tel quel. Une note code, calcul, liste ou minuteur n'a pas cette ligne (l'import la laisserait dans son texte) : son rayon n'est que dans le JSON. Le JSON le porte dans `shelf` et `shelfUpdatedAt`.
 
 ## 7. Synchronisation Nextcloud
 
@@ -772,10 +800,10 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
 - Sur iPhone, iOS suspend l'app peu après sa sortie : une modification en attente part alors tout de suite, dans le temps qu'iOS accorde (une trentaine de secondes) ; sinon elle part au retour dans l'app.
 - Les notes distantes dont l'ETag n'a pas changé ne sont pas re-téléchargées.
 - Conflit : `updatedAt` le plus récent gagne, puis `lastModifiedByDeviceId`.
-- L'étagère (`shelf`, `shelfUpdatedAt` dans le JSON) se fusionne à part : le
+- Le rayon (`shelf`, `shelfUpdatedAt` dans le JSON) se fusionne à part : le
   rangement le plus récent gagne ; ranger une note ne change ni son texte, ni
   `updatedAt`, ni l'appareil. Un fichier écrit par une 0.7.0 n'a pas ces clés :
-  l'étagère d'ici est gardée, et la note repart une fois pour la remettre dans
+  le rayon d'ici est gardé, et la note repart une fois pour la remettre dans
   le fichier (en Wi-Fi, rien ne repart vers un Mac en 0.7.0).
 - Suppressions propagées ; tombstones purgés après 30 jours.
 - Une note sécurisée ne part que chiffrée : si son texte ne l'est pas encore
@@ -869,7 +897,8 @@ publicité.
   fixe. Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
-  étagère. Les notes sécurisées ne partent jamais.
+  rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de
+  passe ou un numéro sensible (reconnue sur l'appareil).
 - **Lien de recette** (mode list) : la page est téléchargée depuis son site,
   qui voit alors votre adresse IP.
 - **Taux de change** (mode math, devises) : le code de la devise, vers
@@ -879,7 +908,7 @@ publicité.
   depuis github.com si vous l'acceptez. GitHub voit votre adresse IP.
 - Restent sur l'appareil : la recherche (sémantique comprise), les règles de
   la barre ⌘K, la Boîte de réception, l'historique d'annulation (en mémoire),
-  les suggestions du modèle local, les rayons proposés, la rédaction de
+  les suggestions du modèle local, les rayons proposés, la recherche de données sensibles, la rédaction de
   formules, les traductions, résumés et réécritures par Apple Intelligence,
   le texte reconnu dans les images (Vision ; ML Kit embarqué sur Android,
   dont l'envoi de statistiques d'usage à Google est coupé dans l'app) et le journal des demandes ⌘K.

@@ -4,14 +4,16 @@ import Foundation
 /// dans un rayon selon un schéma strict, il ne rédige rien.
 ///
 /// Uniquement à la demande (« Ranger avec JEV ») : c'est le seul endroit où le
-/// **contenu** de notes part vers le serveur (titre et début du texte). Une note
-/// sécurisée ne part jamais, une note déjà sur une étagère non plus. Une
-/// réponse manquante ou « fourre_tout » laisse la note sans thème : pas de
-/// classement forcé.
+/// **contenu** de notes part vers le serveur (titre et début du texte). Seules
+/// partent les notes de « Sans rayon » : ni choisi, ni proposé. Jamais une note
+/// du coffre, ni une note qui semble contenir une donnée sensible
+/// (`SensitiveText`, reconnue ici). Une réponse manquante ou « fourre_tout »
+/// laisse la note sans rayon : pas de classement forcé, et elle repartira si on
+/// relance. Un rayon n'existe que par ses notes : ranger la première le crée.
 struct ThemeClassificationFeature {
     struct Shelf: Sendable {
         let choice: String
-        /// Étagère donnée à la note (`Note.shelf`). Nil : la note n'est pas rangée.
+        /// Rayon donné à la note (`Note.shelf`). Nil : la note n'est pas rangée.
         let theme: String?
         let description: String
     }
@@ -22,13 +24,20 @@ struct ThemeClassificationFeature {
         Shelf(choice: "informatique", theme: "Informatique",
               description: "commandes de terminal, serveurs, réseau, NAS, Linux, Docker, code, journaux d'erreurs, matériel d'ordinateur, numéros de série et licences de logiciels"),
         Shelf(choice: "image_et_son", theme: "Image & son",
-              description: "cinéma, tournage, montage, étalonnage, DaVinci Resolve, DCP, mastering, caméras, écrans, son, films"),
+              description: "travail de l'image et du son : tournage, montage, étalonnage, DaVinci Resolve, DCP, mastering, caméras, mixage"),
         Shelf(choice: "argent_et_papiers", theme: "Argent & papiers",
               description: "factures, banque, TVA, impôts, contrats, clients, démarches administratives, candidatures, attestations"),
+        Shelf(choice: "voyage", theme: "Voyage",
+              description: "préparer ou raconter un voyage : vols, trains, hôtels, itinéraires, valise, visites, vacances"),
+        Shelf(choice: "loisirs", theme: "Loisirs",
+              description: "temps libre : livres, films et séries à voir, musique, jeux, sport, randonnées, concerts, expositions, sorties, idées de cadeaux"),
         Shelf(choice: "vie_perso", theme: "Vie perso",
-              description: "famille, enfants, santé, maison, voyages, trajets, sorties, cadeaux, réflexions personnelles, lectures"),
+              description: "famille, enfants, école, santé, rendez-vous médicaux, maison, travaux et réparations, réflexions personnelles"),
         Shelf(choice: "cuisine", theme: "Cuisine",
               description: "recettes, ingrédients, courses alimentaires"),
+        // Pour ce que la règle locale n'a pas vu : les autres ne partent pas.
+        Shelf(choice: "a_securiser", theme: SensitiveText.shelf,
+              description: "la note contient elle-même un secret ou une donnée sensible : mot de passe, code d'accès, clé, numéro de carte, de compte ou de pièce d'identité"),
         Shelf(choice: "fourre_tout", theme: nil,
               description: "note trop courte ou trop vague pour être rangée (un mot, un lien seul, un minuteur, des chiffres sans contexte)"),
     ]
@@ -49,12 +58,14 @@ struct ThemeClassificationFeature {
     static let excerptLength = 700
     static let batchSize = 8
 
-    /// Notes à proposer au serveur : ni sécurisées, ni déjà sur une étagère,
-    /// ni vides.
-    static func candidates(_ notes: [Note]) -> [Note] {
+    /// Notes à proposer au serveur : celles de « Sans rayon » (`themes` : rayon
+    /// choisi ou proposé, par uuid), hors coffre, pas vides, et sans donnée
+    /// sensible, même si `themes` est en retard sur le texte.
+    static func candidates(_ notes: [Note], themes: [String: String]) -> [Note] {
         notes.filter { note in
-            !note.isVault && !note.isDeleted && note.shelf == nil
+            !note.isDeleted && ShelfBar.contains(note, in: .unsorted, themes: themes)
                 && !NoteOrganizer.meaningfulLines(note).isEmpty
+                && !SensitiveText.isSensitive(title: note.title, content: note.content)
         }
     }
 
@@ -66,8 +77,31 @@ struct ThemeClassificationFeature {
         return title.isEmpty ? body : title + "\n" + body
     }
 
+    // MARK: - Messages
+
+    /// Ce que dit « Ranger avec JEV ? » avant d'envoyer quoi que ce soit.
+    static func confirmation(count: Int, server: String) -> String {
+        let names = shelves.compactMap(\.theme).joined(separator: ", ")
+        return "Le titre et le début de \(count) note\(count > 1 ? "s" : "") sans rayon (archives comprises) partiront vers \(server), "
+            + "qui choisit pour chacune un rayon parmi : \(names). Un rayon qui n'existe pas encore est créé ; le texte des notes ne change pas.\n\n"
+            + "Ne partent jamais : les notes sécurisées, celles qui ont déjà un rayon, choisi ou proposé, et celles qui semblent contenir "
+            + "un mot de passe ou un numéro sensible."
+    }
+
+    static let nothingToSend = "Rien à envoyer : les notes sans rayon sont vides ou contiennent une donnée sensible, ou tout est déjà rangé."
+
+    /// Bilan : « 3 notes rangées (Voyage 2, Loisirs 1), 2 laissées sans rayon. »
+    static func summary(shelves names: [String], unsorted: Int, failed: Int) -> String {
+        let counts = Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
+        let detail = shelves.compactMap(\.theme).compactMap { name in counts[name].map { "\(name) \($0)" } }.joined(separator: ", ")
+        var parts = [names.isEmpty ? "Aucune note rangée" : "\(names.count) note\(names.count > 1 ? "s rangées" : " rangée") (\(detail))"]
+        if unsorted > 0 { parts.append("\(unsorted) laissée\(unsorted > 1 ? "s" : "") sans rayon") }
+        if failed > 0 { parts.append("\(failed) sans réponse") }
+        return parts.joined(separator: ", ") + "."
+    }
+
     struct Outcome: Sendable, Equatable {
-        /// uuid → thème décidé par le serveur.
+        /// uuid → rayon décidé par le serveur.
         var themes: [String: String] = [:]
         /// Notes que le serveur a laissées au fourre-tout.
         var unsorted = 0

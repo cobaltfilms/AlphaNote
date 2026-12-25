@@ -33,6 +33,8 @@ gh_publish_file() {
     gh api -X PUT "repos/$GH_REPO/contents/$path" \
         -f message="$path : $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$file")" \
         -f content="$(base64 < "$file" | tr -d '\n')" \
+        -f "author[name]=Cobalt Films" -f "author[email]=alphasubtitle@proton.me" \
+        -f "committer[name]=Cobalt Films" -f "committer[email]=alphasubtitle@proton.me" \
         ${sha:+-f sha="$sha"} >/dev/null
     echo "  https://raw.githubusercontent.com/$GH_REPO/main/$path"
 }

@@ -1,0 +1,830 @@
+{
+ "description": "Barre des rayons (ShelfBar, Swift et Kotlin) : ordre, nombres, rayons montrés, note du coffre dans « Toutes » seulement.",
+ "cases": [
+  {
+   "name": "du plus rempli au moins rempli, archives non comptées, sans le coffre",
+   "notes": [
+    {
+     "uuid": "a",
+     "theme": "Cuisine"
+    },
+    {
+     "uuid": "b",
+     "theme": "cuisine"
+    },
+    {
+     "uuid": "c",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "d",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "e",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "f"
+    },
+    {
+     "uuid": "g",
+     "vault": true
+    },
+    {
+     "uuid": "h",
+     "theme": "Loisirs"
+    },
+    {
+     "uuid": "i",
+     "theme": "Jardin",
+     "archived": true
+    },
+    {
+     "uuid": "j",
+     "theme": "Cuisine",
+     "archived": true
+    }
+   ],
+   "previous": [],
+   "choice": "all",
+   "entries": [
+    [
+     "Voyage",
+     3
+    ],
+    [
+     "Cuisine",
+     2
+    ],
+    [
+     "Loisirs",
+     1
+    ]
+   ],
+   "unsorted": 1,
+   "visible": [
+    "Voyage",
+    "Cuisine",
+    "Loisirs"
+   ]
+  },
+  {
+   "name": "l'ordre donné reste, un nouveau rayon va à la fin",
+   "notes": [
+    {
+     "uuid": "a",
+     "theme": "Cuisine"
+    },
+    {
+     "uuid": "b",
+     "theme": "cuisine"
+    },
+    {
+     "uuid": "c",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "d",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "e",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "f"
+    },
+    {
+     "uuid": "g",
+     "vault": true
+    },
+    {
+     "uuid": "h",
+     "theme": "Loisirs"
+    },
+    {
+     "uuid": "i",
+     "theme": "Jardin",
+     "archived": true
+    },
+    {
+     "uuid": "j",
+     "theme": "Cuisine",
+     "archived": true
+    }
+   ],
+   "previous": [
+    "Loisirs",
+    "Cuisine",
+    "Disparu"
+   ],
+   "choice": "all",
+   "entries": [
+    [
+     "Loisirs",
+     1
+    ],
+    [
+     "Cuisine",
+     2
+    ],
+    [
+     "Voyage",
+     3
+    ]
+   ],
+   "unsorted": 1,
+   "visible": [
+    "Loisirs",
+    "Cuisine",
+    "Voyage"
+   ]
+  },
+  {
+   "name": "le rayon choisi reste, même vide",
+   "notes": [
+    {
+     "uuid": "a",
+     "theme": "Cuisine"
+    },
+    {
+     "uuid": "b",
+     "theme": "cuisine"
+    },
+    {
+     "uuid": "c",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "d",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "e",
+     "theme": "Voyage"
+    },
+    {
+     "uuid": "f"
+    },
+    {
+     "uuid": "g",
+     "vault": true
+    },
+    {
+     "uuid": "h",
+     "theme": "Loisirs"
+    },
+    {
+     "uuid": "i",
+     "theme": "Jardin",
+     "archived": true
+    },
+    {
+     "uuid": "j",
+     "theme": "Cuisine",
+     "archived": true
+    }
+   ],
+   "previous": [],
+   "choice": "shelf:Jardin",
+   "entries": [
+    [
+     "Voyage",
+     3
+    ],
+    [
+     "Cuisine",
+     2
+    ],
+    [
+     "Loisirs",
+     1
+    ],
+    [
+     "Jardin",
+     0
+    ]
+   ],
+   "unsorted": 1,
+   "visible": [
+    "Voyage",
+    "Cuisine",
+    "Loisirs",
+    "Jardin"
+   ]
+  },
+  {
+   "name": "huit rayons au plus, le choisi compris",
+   "notes": [
+    {
+     "uuid": "n00",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n01",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n02",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n03",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n04",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n05",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n06",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n07",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n08",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n09",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n10",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n11",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n12",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n13",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n14",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n15",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n16",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n17",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n18",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n20",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n21",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n22",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n23",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n24",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n25",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n26",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n27",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n30",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n31",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n32",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n33",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n34",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n35",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n36",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n40",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n41",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n42",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n43",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n44",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n45",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n50",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n51",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n52",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n53",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n54",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n60",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n61",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n62",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n63",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n70",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n71",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n72",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n80",
+     "theme": "R8"
+    },
+    {
+     "uuid": "n81",
+     "theme": "R8"
+    },
+    {
+     "uuid": "n90",
+     "theme": "R9"
+    }
+   ],
+   "previous": [],
+   "choice": "shelf:R9",
+   "entries": [
+    [
+     "R0",
+     10
+    ],
+    [
+     "R1",
+     9
+    ],
+    [
+     "R2",
+     8
+    ],
+    [
+     "R3",
+     7
+    ],
+    [
+     "R4",
+     6
+    ],
+    [
+     "R5",
+     5
+    ],
+    [
+     "R6",
+     4
+    ],
+    [
+     "R7",
+     3
+    ],
+    [
+     "R8",
+     2
+    ],
+    [
+     "R9",
+     1
+    ]
+   ],
+   "unsorted": 0,
+   "visible": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "R9"
+   ]
+  },
+  {
+   "name": "huit rayons au plus",
+   "notes": [
+    {
+     "uuid": "n00",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n01",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n02",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n03",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n04",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n05",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n06",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n07",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n08",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n09",
+     "theme": "R0"
+    },
+    {
+     "uuid": "n10",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n11",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n12",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n13",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n14",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n15",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n16",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n17",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n18",
+     "theme": "R1"
+    },
+    {
+     "uuid": "n20",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n21",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n22",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n23",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n24",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n25",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n26",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n27",
+     "theme": "R2"
+    },
+    {
+     "uuid": "n30",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n31",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n32",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n33",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n34",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n35",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n36",
+     "theme": "R3"
+    },
+    {
+     "uuid": "n40",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n41",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n42",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n43",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n44",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n45",
+     "theme": "R4"
+    },
+    {
+     "uuid": "n50",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n51",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n52",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n53",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n54",
+     "theme": "R5"
+    },
+    {
+     "uuid": "n60",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n61",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n62",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n63",
+     "theme": "R6"
+    },
+    {
+     "uuid": "n70",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n71",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n72",
+     "theme": "R7"
+    },
+    {
+     "uuid": "n80",
+     "theme": "R8"
+    },
+    {
+     "uuid": "n81",
+     "theme": "R8"
+    },
+    {
+     "uuid": "n90",
+     "theme": "R9"
+    }
+   ],
+   "previous": [],
+   "choice": "none",
+   "entries": [
+    [
+     "R0",
+     10
+    ],
+    [
+     "R1",
+     9
+    ],
+    [
+     "R2",
+     8
+    ],
+    [
+     "R3",
+     7
+    ],
+    [
+     "R4",
+     6
+    ],
+    [
+     "R5",
+     5
+    ],
+    [
+     "R6",
+     4
+    ],
+    [
+     "R7",
+     3
+    ],
+    [
+     "R8",
+     2
+    ],
+    [
+     "R9",
+     1
+    ]
+   ],
+   "unsorted": 0,
+   "visible": [
+    "R0",
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5",
+    "R6",
+    "R7"
+   ]
+  }
+ ],
+ "steps": [
+  {
+   "names": [
+    "Voyage",
+    "Cuisine"
+   ],
+   "from": "all",
+   "delta": 1,
+   "to": "shelf:Voyage"
+  },
+  {
+   "names": [
+    "Voyage",
+    "Cuisine"
+   ],
+   "from": "shelf:cuisine",
+   "delta": 1,
+   "to": "none"
+  },
+  {
+   "names": [
+    "Voyage",
+    "Cuisine"
+   ],
+   "from": "none",
+   "delta": 1,
+   "to": "all"
+  },
+  {
+   "names": [
+    "Voyage",
+    "Cuisine"
+   ],
+   "from": "all",
+   "delta": -1,
+   "to": "none"
+  },
+  {
+   "names": [],
+   "from": "all",
+   "delta": 1,
+   "to": "none"
+  },
+  {
+   "names": [
+    "Voyage"
+   ],
+   "from": "shelf:Disparu",
+   "delta": 1,
+   "to": "shelf:Voyage"
+  }
+ ]
+}

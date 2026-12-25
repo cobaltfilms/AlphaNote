@@ -54,6 +54,9 @@ import be.cobaltfilms.alphanote.domain.NumberStyle
 import be.cobaltfilms.alphanote.domain.EmptyNotes
 import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteGrouping
+import be.cobaltfilms.alphanote.domain.NoteThemes
+import be.cobaltfilms.alphanote.domain.ShelfBar
+import be.cobaltfilms.alphanote.domain.ShelfChoice
 import be.cobaltfilms.alphanote.domain.NoteShelves
 import be.cobaltfilms.alphanote.domain.ThemeSorter
 import be.cobaltfilms.alphanote.domain.RecipeIngredientExtractor
@@ -180,10 +183,20 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     private val _semanticResults = MutableStateFlow<List<Note>>(emptyList())
     val semanticResults: StateFlow<List<Note>> = _semanticResults.asStateFlow()
 
-    /** uuid → thème (écrit dans la note, ou proposé par [ThemeSorter]).
+    /** uuid → rayon (choisi, ou proposé par [ThemeSorter]).
      *  Recalculé hors du fil principal après chaque changement. */
     private val _themeByUuid = MutableStateFlow<Map<String, String>>(emptyMap())
     val themeByUuid: StateFlow<Map<String, String>> = _themeByUuid.asStateFlow()
+
+    /** Ordre des rayons affichés : fixé à l'ouverture, il ne bouge pas sous le doigt. */
+    private val _shelfOrder = MutableStateFlow<List<String>>(emptyList())
+    val shelfOrder: StateFlow<List<String>> = _shelfOrder.asStateFlow()
+
+    data class PendingShelf(val noteId: Long, val name: String)
+
+    /** Note vide créée dans un rayon : elle y va dès la première frappe ([NoteRepository.filePending]). */
+    private val _pendingShelf = MutableStateFlow<PendingShelf?>(null)
+    val pendingShelf: StateFlow<PendingShelf?> = _pendingShelf.asStateFlow()
 
     data class ClassificationProgress(val done: Int, val total: Int)
 
@@ -348,6 +361,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 barSession.forgetVaultNotes(it)
                 // Son aperçu de rédaction aussi : le texte ne reste pas en mémoire.
                 it.filter { note -> note.isVault }.forEach { note -> writingBar.forgetNote(note.id) }
+                filePendingNote(it)
             }
         }
         viewModelScope.launch { repository.archivedNotes.collectLatest { _archivedNotes.value = it } }
@@ -356,9 +370,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 // Recalcul différé : une rafale de sauvegardes ne relance pas le classement à chaque fois.
                 if (_themeByUuid.value.isNotEmpty()) delay(THEME_REFRESH_DELAY_MS)
                 // Une note sécurisée n'est jamais classée : son texte est chiffré.
-                val items = notes.filter { !it.isVault }.map { ThemeSorter.Item(it.uuid, it.title, it.content, it.keyword, it.shelfName) }
-                val themes = withContext(Dispatchers.Default) { ThemeSorter.assign(items) }
+                val themes = themesOf(notes)
                 if (themes != _themeByUuid.value) _themeByUuid.value = themes
+                appendNewShelves()
             }
         }
         // Le micro s'est arrêté tout seul : on garde ce qui a été enregistré.
@@ -392,9 +406,12 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Notes ----
 
-    suspend fun createNoteAndGetId(content: String = "", keyword: String = ""): Long {
+    /** [shelf] : rayon où ira la note, si elle naît vide, à sa première frappe. */
+    suspend fun createNoteAndGetId(content: String = "", keyword: String = "", shelf: String? = null): Long {
         flush()
-        if (Note(content = content).detectKeyword() != VaultEnvelope.KEYWORD) return repository.createNote(content, keyword).id
+        if (Note(content = content).detectKeyword() != VaultEnvelope.KEYWORD) return repository.createNote(content, keyword).also { note ->
+            _pendingShelf.value = NoteShelves.normalizedName(shelf)?.takeIf { EmptyNotes.isDisposable(note) }?.let { PendingShelf(note.id, it) }
+        }.id
         // Texte partagé commençant par « vault » : la ligne est créée vide puis
         // chiffrée, jamais écrite en clair (comme addNote sur macOS/iOS).
         // Coffre fermé : il attend en mémoire, derrière l'écran du coffre.
@@ -662,32 +679,111 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         edit(NoteAttachments.removingReference(name, current.content))
     }
 
-    // ---- Thèmes ----
+    // ---- Rayons ----
+
+    /** Rayons de [notes], choisis ou proposés. Une note sécurisée n'est jamais classée : son texte est chiffré. */
+    private suspend fun themesOf(notes: List<Note>): Map<String, String> {
+        val items = notes.filter { !it.isVault }.map { ThemeSorter.Item(it.uuid, it.title, it.content, it.keyword, it.shelfName) }
+        return withContext(Dispatchers.Default) { ThemeSorter.assign(items) }
+    }
+
+    private fun appendNewShelves() {
+        val known = _shelfOrder.value.map(NoteThemes::key).toSet()
+        val added = ShelfBar.entries(_activeNotes.value, _themeByUuid.value, _shelfOrder.value, ShelfChoice.All)
+            .map { it.name }.filter { NoteThemes.key(it) !in known }
+        if (added.isNotEmpty()) _shelfOrder.value += added
+    }
+
+    /** App quittée : à la prochaine ouverture, du plus rempli au moins rempli. */
+    private fun resetShelfOrder() {
+        _shelfOrder.value = if (_themeByUuid.value.isEmpty()) emptyList()
+        else ShelfBar.entries(_activeNotes.value, _themeByUuid.value, emptyList(), ShelfChoice.All).map { it.name }
+    }
+
+    /** La note créée dans un rayon n'est plus vide (texte, titre, image, note vocale) : elle y va. */
+    private fun filePendingNote(notes: List<Note>) {
+        val pending = _pendingShelf.value ?: return
+        val note = notes.firstOrNull { it.id == pending.noteId } ?: return
+        if (EmptyNotes.isDisposable(note)) return
+        _pendingShelf.value = null
+        if (note.isVault) return
+        viewModelScope.launch {
+            val saved = repository.filePending(note.id, pending.name) ?: return@launch
+            showFiled(listOf(saved))
+            noteChanged()
+        }
+    }
+
+    /** Tout de suite à l'écran, sans attendre le classement. */
+    private fun showFiled(saved: List<Note>) {
+        val themes = _themeByUuid.value.toMutableMap()
+        for (note in saved) {
+            updateShownFlags(note.id) { it.copy(shelf = note.shelf, shelfUpdatedAt = note.shelfUpdatedAt) }
+            note.shelfName?.let { themes[note.uuid] = it } ?: themes.remove(note.uuid)
+        }
+        _themeByUuid.value = themes
+        appendNewShelves()
+    }
+
+    /** Dernier rangement fait ici, pour « Annuler ». En mémoire seulement. */
+    private var lastFiling: Pair<Long, List<NoteRepository.Filing>>? = null
+    private var filingIds = 0L
+
+    private fun announceFiling(message: String, filings: List<NoteRepository.Filing>) {
+        val id = ++filingIds
+        lastFiling = id to filings
+        emitBarToast(BarToast(message, listOf(BarToastAction.UndoFiling(id))))
+    }
 
     /**
-     * Range la note sur l'étagère [theme] (`null` : la retire, le thème redevient
-     * proposé). Seules l'étagère et sa date changent ([NoteRepository.setShelf]) :
-     * ni le texte, ni la date de la note. Une ligne « thème : … » tapée et pas
-     * encore absorbée l'est d'abord, puis l'étagère choisie l'emporte.
+     * Range la note dans le rayon [shelf] (`null` : l'en retire, il redevient
+     * proposé), avec « Annuler ». Seuls le rayon et sa date changent
+     * ([NoteRepository.setShelf]) : ni le texte, ni la date de la note. Une
+     * ligne « thème : … » tapée et pas encore absorbée l'est d'abord, puis le
+     * rayon choisi l'emporte. Un nom déjà pris (« cuisine ») garde son
+     * écriture (« Cuisine »).
      */
-    fun setTheme(note: Note, theme: String?) {
-        if (note.isVault) return
+    fun fileNote(note: Note, shelf: String?) {
+        if (note.isVault) { showToast("Une note du coffre n'a jamais de rayon."); return }
+        if (_pendingShelf.value?.noteId == note.id) {
+            _pendingShelf.value = null
+            // Encore vide, pas encore rangée : elle n'ira nulle part.
+            if (shelf == null) return
+        }
+        val name = NoteShelves.normalizedName(shelf)?.let { wanted ->
+            _themeByUuid.value.values.sorted().firstOrNull { NoteThemes.key(it) == NoteThemes.key(wanted) } ?: wanted
+        }
         viewModelScope.launch {
             flush()
             absorbTypedTheme(note.id)
             val fresh = repository.getNoteById(note.id) ?: return@launch
             if (fresh.isVault) return@launch
-            val saved = repository.setShelf(fresh, theme) ?: return@launch
-            updateShownFlags(note.id) { it.copy(shelf = saved.shelf, shelfUpdatedAt = saved.shelfUpdatedAt) }
+            val saved = repository.setShelf(fresh, name) ?: return@launch
+            showFiled(listOf(saved))
+            noteChanged()
+            announceFiling(name?.let { "Rangée dans $it" } ?: "Retirée du rayon", listOf(NoteRepository.Filing(fresh.uuid, fresh.shelfName, name)))
+        }
+    }
+
+    private fun undoFiling(id: Long) {
+        val filings = lastFiling?.takeIf { it.first == id }?.second ?: return
+        lastFiling = null
+        viewModelScope.launch {
+            flush()
+            val restored = repository.undoFiling(filings)
+            if (restored.isEmpty()) return@launch
+            showFiled(restored)
             noteChanged()
         }
     }
+
+    fun setShelfChoice(choice: ShelfChoice) = viewModelScope.launch { appSettingsRepository.setShelf(choice) }
 
     // ---- Rangement par JEV ----
 
     /** Notes qu'un rangement par JEV enverrait au serveur. */
     val jevCandidateCount: Int
-        get() = ThemeClassificationFeature.candidates(_activeNotes.value + _archivedNotes.value).size
+        get() = ThemeClassificationFeature.candidates(_activeNotes.value + _archivedNotes.value, _themeByUuid.value).size
 
     /** Adresse du serveur de décision, pour le dire avant d'envoyer quoi que ce soit. */
     val jevServerName: String? get() = _aiSettings.value.config?.url
@@ -708,9 +804,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Envoie au serveur JEV les notes sans thème écrit (jamais les notes
-     * sécurisées) et range chacune sur le rayon décidé (son étagère, hors du texte).
-     * Déclenché par l'utilisateur seulement.
+     * Envoie au serveur JEV les notes de « Sans rayon » (jamais celles du
+     * coffre, ni celles qui semblent contenir une donnée sensible) et range
+     * chacune dans le rayon décidé (hors du texte). Déclenché par
+     * l'utilisateur seulement, autant de fois qu'il veut.
      */
     fun classifyWithJev(transport: JEVTransport = OkHttpJEVTransport) {
         if (_classification.value != null) return
@@ -727,9 +824,11 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 flush()
                 // Relu si le Keystore avait refusé le secret ; sinon, le refus est dit à la fin.
                 val requestConfig = aiForRequest().config ?: return@launch
-                val candidates = ThemeClassificationFeature.candidates(repository.getAllNotDeleted())
+                // Rayons recalculés sur le texte de maintenant, pas ceux du dernier affichage.
+                val all = repository.getAllNotDeleted()
+                val candidates = ThemeClassificationFeature.candidates(all, themesOf(all))
                 if (candidates.isEmpty()) {
-                    showToast("Toutes les notes ont déjà un thème.")
+                    showToast(ThemeClassificationFeature.NOTHING_TO_SEND)
                     return@launch
                 }
                 _classification.value = ClassificationProgress(0, candidates.size)
@@ -741,23 +840,21 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             flush()
-            var written = 0
+            val filed = mutableListOf<Note>()
             for ((uuid, theme) in outcome.themes) {
                 // Relue : la note a pu être rangée à la main ou supprimée entre-temps.
                 val fresh = repository.getNoteByUuid(uuid) ?: continue
                 if (fresh.isDeleted || fresh.isVault || fresh.shelfName != null) continue
-                // L'étagère seule : jamais une ligne dans le texte, ni la date de la note.
-                val saved = repository.setShelf(fresh, theme) ?: continue
-                updateShownFlags(saved.id) { it.copy(shelf = saved.shelf, shelfUpdatedAt = saved.shelfUpdatedAt) }
-                written++
+                // Le rayon seul : jamais une ligne dans le texte, ni la date de la note.
+                repository.setShelf(fresh, theme)?.let(filed::add)
             }
+            val summary = ThemeClassificationFeature.summary(filed.mapNotNull { it.shelfName }, outcome.unsorted, outcome.failed)
+            val message = outcome.error?.let { "$summary $it" } ?: summary
+            if (filed.isEmpty()) { showToast(message); return@launch }
+            showFiled(filed)
             // Une seule notification de synchro pour tout le rangement.
-            if (written > 0) noteChanged()
-            val parts = mutableListOf("$written note(s) rangée(s) par JEV")
-            if (outcome.unsorted > 0) parts.add("${outcome.unsorted} laissée(s) sans thème")
-            if (outcome.failed > 0) parts.add("${outcome.failed} sans réponse")
-            val summary = parts.joinToString(", ") + "."
-            showToast(outcome.error?.let { "$summary $it" } ?: summary)
+            noteChanged()
+            announceFiling(message, filed.map { NoteRepository.Filing(it.uuid, null, it.shelfName) })
         }
     }
 
@@ -1228,6 +1325,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             flush()
             if (recreating) return@launch
+            resetShelfOrder()
             // Ce qui attendait la synchro Nextcloud (30 s) part maintenant :
             // rien ne garantit qu'Android laissera l'app tourner jusque-là.
             syncEngine.onBackground()
@@ -1419,9 +1517,10 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     /** Un bouton du message d'une action de la barre : sans effet si l'action n'est plus la dernière. */
     fun performBarToastAction(action: BarToastAction) {
         if (action is BarToastAction.UndoImageText) { undoImageText(action.actionId); return }
+        if (action is BarToastAction.UndoFiling) { undoFiling(action.actionId); return }
         if (!barSession.isLast(action.actionId)) { showToast(BarAction.STALE); return }
         when (action) {
-            is BarToastAction.UndoImageText -> Unit
+            is BarToastAction.UndoImageText, is BarToastAction.UndoFiling -> Unit
             is BarToastAction.Undo -> undoBarAction(action.actionId)
             is BarToastAction.ApplySuggestion -> applySuggestion(action.actionId)
         }

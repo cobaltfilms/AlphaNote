@@ -20,8 +20,6 @@ import kotlin.math.sqrt
  * ([ThemeSorter]) : jamais écrit dans la note, jamais envoyé sur le réseau.
  */
 object NoteThemes {
-    /** Section des notes qu'aucune règle ne range. */
-    const val NONE = "Sans thème"
     const val MAX_LENGTH = 40
 
     private val line = Regex("""^\s*th[eè]me\s*:\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
@@ -122,28 +120,6 @@ object NoteThemes {
 
     data class ClassifiableText(val title: String, val body: String)
 
-    // ---- Sections de la liste ----
-
-    data class Section(val theme: String, val noteUuids: List<String>)
-
-    /**
-     * Notes regroupées par thème, dans l'ordre reçu à l'intérieur d'un thème.
-     * Thèmes par ordre alphabétique, « Sans thème » en dernier.
-     */
-    fun sections(noteUuids: List<String>, themes: Map<String, String>): List<Section> {
-        val names = LinkedHashMap<String, String>()
-        val members = HashMap<String, MutableList<String>>()
-        for (uuid in noteUuids) {
-            val name = themes[uuid] ?: NONE
-            val themeKey = key(name)
-            if (themeKey !in names) names[themeKey] = name
-            members.getOrPut(themeKey) { mutableListOf() }.add(uuid)
-        }
-        val noneKey = key(NONE)
-        val sorted = names.keys.filter { it != noneKey }.sorted() + (if (noneKey in names) listOf(noneKey) else emptyList())
-        return sorted.map { Section(names[it] ?: NONE, members[it].orEmpty()) }
-    }
-
     /** Thèmes présents (une seule orthographe par clé), par ordre alphabétique. */
     fun distinctNames(themes: Collection<String>): List<String> {
         val seen = HashMap<String, String>()
@@ -195,6 +171,8 @@ object NoteThemes {
  * réseau, même résultat sur chaque appareil (port de `ThemeSorter` côté Apple).
  *
  * Pour une note sans étagère, dans l'ordre :
+ * 0. **par prudence** : une donnée sensible en clair ([SensitiveText]) la
+ *    propose à « À sécuriser », avant toute autre règle ;
  * 1. **par l'exemple** : elle ressemble (mots pondérés TF-IDF, cosinus) aux
  *    notes qui portent déjà un thème écrit — ranger quelques notes à la main
  *    apprend le thème aux autres ;
@@ -202,7 +180,7 @@ object NoteThemes {
  *    mots (français et anglais) ;
  * 3. **par la forme** : une note en mode `code`, ou faite surtout de lignes de
  *    terminal ou de code, va dans « Informatique » ;
- * 4. sinon elle reste « Sans thème » : pas de classement forcé.
+ * 4. sinon elle reste sans rayon : pas de classement forcé.
  */
 object ThemeSorter {
     /** [shelf] : l'étagère de la note ([be.cobaltfilms.alphanote.model.Note.shelfName]), le thème choisi ; null : à proposer. */
@@ -254,6 +232,9 @@ object ThemeSorter {
             val explicit = entry.explicit
             if (explicit != null) {
                 result[entry.item.uuid] = explicit
+                // « À sécuriser » n'apprend rien aux autres : ses notes n'ont
+                // pas un sujet commun, seulement un secret.
+                if (NoteThemes.key(explicit) == NoteThemes.key(SensitiveText.SHELF)) continue
                 examples.getOrPut(NoteThemes.key(explicit)) { Example(explicit) }.vectors.add(vector(entry.title, entry.body))
             } else {
                 pending.add(entry)
@@ -271,6 +252,10 @@ object ThemeSorter {
         }
 
         for (entry in pending) {
+            if (SensitiveText.isSensitive(entry.item.title, entry.item.content)) {
+                result[entry.item.uuid] = SensitiveText.SHELF
+                continue
+            }
             if (entry.title.isEmpty() && entry.body.isEmpty()) continue
             val own = vector(entry.title, entry.body)
             var bestName: String? = null
@@ -408,13 +393,18 @@ object ThemeSorter {
             "echeance mensualite devis contrat client prestataire fournisseur administration commune formulaire " +
             "attestation certificat permis immatriculation notaire avocat identite declaration guichet " +
             "prefecture mairie justificatif"),
+        CatalogTheme("Voyage",
+            "voyage vol avion train hotel reservation billet valise passeport itineraire aeroport airbnb " +
+            "vacances camping plage gare ferry croisiere sejour escale bagage auberge gite embarquement " +
+            "travel trip flight luggage airport"),
+        CatalogTheme("Loisirs",
+            "livre lecture serie podcast album musique roman cinema concert exposition spectacle theatre musee " +
+            "festival sortie randonnee sport velo natation piscine tennis football yoga guitare piano puzzle " +
+            "jeu cadeau book reading hiking game"),
         CatalogTheme("Vie perso",
             "medecin docteur ordonnance medicament pharmacie dentiste hopital symptome vaccin mutuelle kine " +
-            "voyage vol avion train hotel reservation billet valise passeport itineraire aeroport airbnb " +
-            "vacances camping randonnee musee plage maison appartement travaux peinture plombier electricien " +
-            "meuble jardin demenagement bricolage ikea chauffage livre serie podcast album musique roman " +
-            "cinema concert exposition spectacle theatre cadeau anniversaire noel fete mariage naissance " +
-            "famille ecole enfant"),
+            "maison appartement travaux peinture plombier electricien meuble jardin demenagement bricolage " +
+            "ikea chauffage anniversaire noel fete mariage naissance famille ecole enfant pediatre"),
         CatalogTheme(CODE_THEME,
             "serveur server ssh docker git python swift kotlin script api bug linux terminal install config " +
             "database sql json token regex compile build deploy backup nas routeur dns javascript html css " +

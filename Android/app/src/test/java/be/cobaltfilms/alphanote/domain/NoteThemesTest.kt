@@ -81,16 +81,6 @@ class NoteThemesTest {
         assertNotEquals(NoteThemes.key("Travail"), NoteThemes.key("Voyage"))
     }
 
-    @Test fun sectionsAreAlphabeticalWithNoThemeLast() {
-        val sections = NoteThemes.sections(
-            listOf("1", "2", "3", "4", "5"),
-            mapOf("1" to "Voyage", "3" to "Recettes", "4" to "voyage", "5" to "Écoles")
-        )
-        assertEquals(listOf("Écoles", "Recettes", "Voyage", NoteThemes.NONE), sections.map { it.theme })
-        assertEquals(listOf("1", "4"), sections[2].noteUuids)
-        assertEquals(listOf("2"), sections[3].noteUuids)
-    }
-
     @Test fun distinctNamesKeepOneSpellingPerTheme() {
         assertEquals(listOf("Écoles", "Voyage"), NoteThemes.distinctNames(listOf("voyage", "Voyage", "Écoles")))
     }
@@ -110,7 +100,9 @@ class NoteThemesTest {
         assertEquals("Cuisine", ThemeSorter.catalogTheme("Recette gâteau", ""))
         assertEquals("Cuisine", ThemeSorter.catalogTheme("", "Recette gâteau\nau chocolat"))
         assertEquals("Cuisine", ThemeSorter.catalogTheme("", "list\npain\nfromage\nyaourt"))
-        assertEquals("Vie perso", ThemeSorter.catalogTheme("", "Vol Bruxelles Lisbonne\nhôtel réservé, passeport à renouveler"))
+        assertEquals("Loisirs", ThemeSorter.catalogTheme("Sorties", "concert samedi, exposition dimanche"))
+        assertEquals("Vie perso", ThemeSorter.catalogTheme("", "Pédiatre et vaccin, puis l'école"))
+        assertEquals("Voyage", ThemeSorter.catalogTheme("", "Vol Bruxelles Lisbonne\nhôtel réservé, passeport à renouveler"))
         assertNull(ThemeSorter.catalogTheme("", "Rappeler Jeanne demain matin"))
     }
 

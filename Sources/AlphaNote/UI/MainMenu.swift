@@ -127,6 +127,8 @@ enum MainMenu {
         add("Nouvelle note", NoteCommand(.alphaNoteCreateNote, showsNoteWindow: true), key: "n")
         add("Note précédente", NoteCommand(.alphaNoteNavigatePrevious), key: functionKey(NSLeftArrowFunctionKey))
         add("Note suivante", NoteCommand(.alphaNoteNavigateNext), key: functionKey(NSRightArrowFunctionKey))
+        add("Rayon précédent", NoteCommand(.alphaNotePreviousShelf), key: functionKey(NSUpArrowFunctionKey))
+        add("Rayon suivant", NoteCommand(.alphaNoteNextShelf), key: functionKey(NSDownArrowFunctionKey))
         menu.addItem(.separator())
         add("Afficher / masquer la liste", NoteCommand(.alphaNoteToggleSidebar), key: "l")
         add("Demande en langage naturel…", NoteCommand(.alphaNoteToggleCommandField), key: "k", modifiers: [.command])

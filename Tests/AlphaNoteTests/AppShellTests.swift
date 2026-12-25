@@ -105,6 +105,9 @@ final class AppShellTests: XCTestCase {
             ("Nouvelle note", "opt+cmd+n", .alphaNoteCreateNote),
             ("Note précédente", "opt+cmd+" + left, .alphaNoteNavigatePrevious),
             ("Note suivante", "opt+cmd+" + right, .alphaNoteNavigateNext),
+            // Les rayons, de haut en bas du volet.
+            ("Rayon précédent", "opt+cmd+" + String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)), .alphaNotePreviousShelf),
+            ("Rayon suivant", "opt+cmd+" + String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)), .alphaNoteNextShelf),
             ("Afficher / masquer la liste", "opt+cmd+l", .alphaNoteToggleSidebar),
             ("Demande en langage naturel…", "cmd+k", .alphaNoteToggleCommandField),
             // Ni ⌘Z (l'éditeur) ni ⌘⇧Z (Rétablir) : pas de raccourci.
@@ -244,7 +247,9 @@ final class AppShellTests: XCTestCase {
         if mask.contains(.shift) { text += "⇧" }
         if mask.contains(.command) { text += "⌘" }
         let names: [String: String] = ["\u{8}": "⌫", String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)): "←",
-                                       String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)): "→"]
+                                       String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)): "→",
+                                       String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)): "↑",
+                                       String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)): "↓"]
         return text + (names[item.keyEquivalent] ?? item.keyEquivalent.uppercased())
     }
 
@@ -401,7 +406,7 @@ final class AppShellTests: XCTestCase {
             }
         }
         collect(notes)
-        XCTAssertEqual(commands.count, 13 + NoteMode.allCases.count)
+        XCTAssertEqual(commands.count, 15 + NoteMode.allCases.count)
         XCTAssertEqual(commands.filter { $0.1.showsNoteWindow }.map(\.0), ["Nouvelle note"])
         for (title, command) in commands {
             XCTAssertTrue(MainMenu.isAvailable(command, noteWindowInFront: true), title)

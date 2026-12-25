@@ -11,8 +11,6 @@ import java.time.ZoneId
 enum class NoteGrouping(val raw: String, val title: String) {
     /** Ordre habituel : épinglées, puis de la plus récente à la plus ancienne. */
     RECENT("recent", "Par date"),
-    /** Par rayon : thème écrit dans la note, sinon proposé ([ThemeSorter]). */
-    THEME("theme", "Par rayon"),
     /** Par forme : ce qu'est la note (commandes, liste, lien…), pas son sujet. */
     SHAPE("shape", "Par forme"),
     /** Par mois de création. */
@@ -21,6 +19,7 @@ enum class NoteGrouping(val raw: String, val title: String) {
     TRIAGE("triage", "Tri à faire");
 
     companion object {
+        /** L'ancien « theme » (Par rayon) vaut « Par date » : le rayon est devenu un lieu ([ShelfBar]). */
         fun fromRaw(raw: String?): NoteGrouping = entries.firstOrNull { it.raw == raw } ?: RECENT
     }
 }
@@ -161,11 +160,10 @@ object NoteOrganizer {
      * [NoteGrouping.RECENT] rend une seule section sans titre.
      */
     fun sections(
-        notes: List<Note>, grouping: NoteGrouping, themes: Map<String, String>, zone: ZoneId = ZoneId.systemDefault(),
+        notes: List<Note>, grouping: NoteGrouping, zone: ZoneId = ZoneId.systemDefault(),
         now: Instant = Instant.now()
     ): List<Section> = when (grouping) {
         NoteGrouping.RECENT -> if (notes.isEmpty()) emptyList() else listOf(Section("", notes.map { it.uuid }))
-        NoteGrouping.THEME -> NoteThemes.sections(notes.map { it.uuid }, themes).map { Section(it.theme, it.noteUuids) }
         NoteGrouping.SHAPE -> {
             val byShape = notes.groupBy(::shape)
             NoteShape.entries.mapNotNull { shape -> byShape[shape]?.let { Section(shape.title, it.map { note -> note.uuid }) } }

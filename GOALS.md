@@ -51,7 +51,8 @@
 ### Organising the list
 - The note list can be grouped (`NoteGrouping`, `NoteOrganizer`): by date (default), by shelf (theme), by shape, by creation month, or "tri à faire" (probable junk: likely duplicates, timers, lone links, one-liners; bulk archive/delete per section).
 - A note's theme is its **shelf**, a field outside the text (`Note.shelf`, `shelfUpdatedAt`; `NoteShelves`, Lot E, decided by Paul 2026-12-21/22, docs/ETAGERES-HORS-CONTENU.md). Shelving never changes the text, `updatedAt` or `lastModifiedByDeviceId`, so it never causes a text conflict; shelves merge on their own (newest `shelfUpdatedAt` wins; on a tie a name beats none, then the smaller `NoteThemes.key`). Typing a `thème : X` line still works: it is absorbed into the shelf when the note is left; lines written by a 0.7.0 device are absorbed by the sync and by the pass that runs at every launch. Only in ordinary text notes (never code, math, list, timer or vault notes) and only when the written name is already normalised (≤ 40 characters, no spaces to collapse); otherwise the line stays as text, untouched. Vault notes never have a shelf. Shared cases: `docs/vectors/shelves-v1.json`.
-- Notes without a shelf get a **proposed** shelf from `ThemeSorter` (local, deterministic, no AI, no network): similarity to notes already themed (TF-IDF cosine), then the word catalog of five shelves (Informatique, Image & son, Argent & papiers, Vie perso, Cuisine), then code-shaped notes → "Informatique"; otherwise "Sans thème".
+- Notes without a shelf get a **proposed** shelf from `ThemeSorter` (local, deterministic, no AI, no network): similarity to notes already themed (TF-IDF cosine), then the word catalog of seven shelves (Cuisine, Image & son, Argent & papiers, Voyage, Loisirs, Vie perso, Informatique), then code-shaped notes → "Informatique"; otherwise "Sans rayon". Before all of these, a note that seems to hold a password, code, key, card, account or identity number in clear is proposed to "À sécuriser" (`SensitiveText`, local rules, `docs/vectors/sensitive-notes.json`); it is never written there by itself.
+- A shelf is a **place**, always visible and separate from sorting (decided by Paul 2026-12-25; `ShelfBar`, `docs/vectors/shelf-bar-v1.json`): "Toutes", the shelves (most filled first, order fixed while the app is in use, eight then "Tous les rayons…"), "Sans rayon". Mac: top of the side pane; phones and tablets: a row under the search field. Search crosses all shelves. The only word in the UI is "rayon". Vault notes are only in "Toutes".
 - Apple Notes import maps the folder to the shelf, keeps original dates and skips "Recently Deleted". File imports read a final `thème : X` line (what the Markdown export writes) into the shelf.
 
 ## AI (JEV contract)
@@ -192,14 +193,17 @@ set aside as `.bak`, never overwritten; entry count,
 `docs/vectors/command-journal-v1.json` (`CommandJournal`, Swift and Kotlin).
 
 **Shelf classification on demand (decided by Paul, 2026-11-10).** "Ranger avec
-JEV" sends the title and first 700 characters of each note that has no written
-shelf to `POST /v1/decision` (one enum field `rayon`, six choices described in
+JEV" sends the title and first 700 characters of each note of
+"Sans rayon" (no shelf, chosen or proposed) to `POST /v1/decision` (one enum field `rayon`, nine choices described in
 sentences — `ThemeClassificationFeature`) and puts the note on the chosen shelf
 (the shelf field only, never a line of text, since Lot E). This is still classification, but it is the only place where
 note **content** leaves the device for the AI, so: user-triggered only, a
-confirmation states how many notes go to which server, vault notes and notes
-already themed never go, "fourre_tout" or a missing answer leaves the note
-unthemed, and Settings → AI shows the exact schema.
+confirmation states how many notes go to which server, vault notes, notes
+already on a shelf and notes `SensitiveText` recognises never go, "fourre_tout"
+or a missing answer leaves the note without a shelf, and Settings → AI shows the
+exact schema. Extended by Paul on 2026-12-25: Voyage, Loisirs and "À sécuriser"
+added (few shelves on purpose), a shelf that does not exist yet is created, it
+can be run again at any time on what is left, and "Annuler" undoes the run.
 
 **Recipe link → list (no AI).** A recipe URL in list mode is fetched and its
 schema.org `recipeIngredient` list (JSON-LD or microdata) becomes the list

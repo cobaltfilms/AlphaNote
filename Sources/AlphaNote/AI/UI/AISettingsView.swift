@@ -50,7 +50,7 @@ struct AISettingsView: View {
             } header: {
                 Text("Moteurs en service")
             } footer: {
-                HelpNote("Une demande reconnue par les règles ne part nulle part. Avec un serveur JEV, seule la phrase d'une demande non reconnue lui est envoyée, et seulement si « Envoyer à JEV les demandes non reconnues » est activé ; une formule en mots peut aussi lui être envoyée (« Rédiger d'abord avec »). Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans thème, après confirmation) ou si vous demandez de traduire, résumer ou réécrire une note quand le serveur rédige (le texte de cette note seulement) ; jamais celui des notes sécurisées. Une demande dictée passe par la reconnaissance vocale d'Apple. La recherche reste locale.")
+                HelpNote("Une demande reconnue par les règles ne part nulle part. Avec un serveur JEV, seule la phrase d'une demande non reconnue lui est envoyée, et seulement si « Envoyer à JEV les demandes non reconnues » est activé ; une formule en mots peut aussi lui être envoyée (« Rédiger d'abord avec »). Le contenu des notes ne part que si vous lancez « Ranger avec JEV » (titre et début des notes sans rayon, après confirmation) ou si vous demandez de traduire, résumer ou réécrire une note quand le serveur rédige (le texte de cette note seulement) ; jamais celui des notes sécurisées, et le rangement laisse aussi de côté les notes qui semblent contenir un mot de passe ou un numéro sensible. Une demande dictée passe par la reconnaissance vocale d'Apple. La recherche reste locale.")
             }
 
             Section {
@@ -183,7 +183,7 @@ struct AISettingsView: View {
                             Text("Suggestion pour une demande non reconnue (si activé) — POST /v1/decision").font(.caption.weight(.semibold))
                             schemaCard
                             Text("Rangement par rayon, à la demande (« Ranger avec JEV ») — POST /v1/decision").font(.caption.weight(.semibold))
-                            Text("Seul cas où le contenu de notes est envoyé : le titre et les \(ThemeClassificationFeature.excerptLength) premiers caractères de chaque note sans thème. Jamais une note sécurisée.\n\n" + ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.field.description)
+                            Text("Seul cas où le contenu de notes est envoyé : le titre et les \(ThemeClassificationFeature.excerptLength) premiers caractères de chaque note sans rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de passe ou un numéro sensible (reconnue sur l'appareil).\n\n" + ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.field.description)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)

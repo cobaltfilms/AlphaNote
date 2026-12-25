@@ -121,6 +121,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSLocalNetworkUsageDescription</key> <string>AlphaNote annonce ce Mac sur le Wi-Fi pour que votre téléphone appairé y synchronise ses notes (chiffrées), et joint votre serveur JEV s'il est sur ce réseau.</string>
     <key>NSBonjourServices</key>       <array><string>_alphanote._tcp</string></array>
     <key>LSUIElement</key>            <false/>
+    <!-- Note glissée sur un rayon : type interne, jamais écrit dans un fichier. -->
+    <key>UTExportedTypeDeclarations</key>
+    <array><dict>
+        <key>UTTypeIdentifier</key>   <string>be.cobaltfilms.alphanote.note</string>
+        <key>UTTypeDescription</key>  <string>Note AlphaNote</string>
+        <key>UTTypeConformsTo</key>   <array><string>public.data</string></array>
+    </dict></array>
 </dict>
 </plist>
 PLIST

@@ -15,7 +15,7 @@ import org.junit.Test
  * Ce qui part vers JEV, champ par champ, pour chaque fonction qui lui parle :
  * la barre de commande (classement, puis formule), « Ranger avec JEV » et
  * « Tester le serveur ». Le contenu des notes ne part que pour le rangement
- * demandé (titre et début des notes sans thème), jamais celui d'une note
+ * demandé (titre et début des notes sans rayon), jamais celui d'une note
  * sécurisée, d'une note supprimée, ni au-delà de l'extrait. Faux transport :
  * aucun réseau. Mêmes cas que JEVPayloadLeakTests.swift (macOS, iOS).
  *
@@ -135,10 +135,12 @@ class JEVPayloadLeakTest {
             recipe, long, photo, archived,
             // Rangée : son étagère, hors du texte (une ligne « thème : » n'est plus le thème).
             Note(uuid = "rangee", content = "Déjà rangée R-55", shelf = "Cuisine", shelfUpdatedAt = 1L),
+            Note(uuid = "proposee", content = "Proposée P-31"),
+            Note(uuid = "sensible", content = "Box du salon\nmdp : Soleil-K-88"),
             Note(uuid = "coffre", content = "vault: Banque\ncode 9876", keyword = "vault"),
             Note(uuid = "supprimee", content = "Supprimée S-77 pour de bon", isDeleted = true),
         )
-        val candidates = ThemeClassificationFeature.candidates(notes)
+        val candidates = ThemeClassificationFeature.candidates(notes, mapOf("proposee" to "Cuisine"))
         assertEquals(setOf("recette", "long", "photo", "archivee"), candidates.map { it.uuid }.toSet())
         val expected = candidates.map(ThemeClassificationFeature::fragment)
 
@@ -156,7 +158,7 @@ class JEVPayloadLeakTest {
             assertTrue(context, context.length <= ThemeClassificationFeature.EXCERPT_LENGTH + 1)
             assertFalse(context, context.contains("thème :"))
         }
-        assertNothingLeaks(transport.requests, privateWords + listOf("R-55", "S-77", "FIN-AU-DELA", "att:", "T-12"))
+        assertNothingLeaks(transport.requests, privateWords + listOf("R-55", "S-77", "P-31", "K-88", "FIN-AU-DELA", "att:", "T-12"))
     }
 
     // ---- Tester le serveur ----

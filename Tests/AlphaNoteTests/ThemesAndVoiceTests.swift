@@ -62,16 +62,6 @@ final class ThemesAndVoiceTests: XCTestCase {
         XCTAssertNotEqual(NoteThemes.key("Travail"), NoteThemes.key("Voyage"))
     }
 
-    func testSectionsAreAlphabeticalWithNoThemeLast() {
-        let sections = NoteThemes.sections(
-            noteUUIDs: ["1", "2", "3", "4", "5"],
-            themes: ["1": "Voyage", "3": "Recettes", "4": "voyage", "5": "Écoles"]
-        )
-        XCTAssertEqual(sections.map(\.theme), ["Écoles", "Recettes", "Voyage", NoteThemes.none])
-        XCTAssertEqual(sections[2].noteUUIDs, ["1", "4"])
-        XCTAssertEqual(sections[3].noteUUIDs, ["2"])
-    }
-
     func testPreviewHidesThemeLine() {
         let note = Note(content: "Tarte aux pommes\npommes, beurre\nthème : Recettes")
         XCTAssertEqual(NoteFormatting.preview(for: note), "pommes, beurre")
@@ -86,7 +76,9 @@ final class ThemesAndVoiceTests: XCTestCase {
     func testCatalogRecognisesCommonThemes() {
         XCTAssertEqual(ThemeSorter.catalogTheme(title: "", content: "Recette gâteau\nau chocolat"), "Cuisine")
         XCTAssertEqual(ThemeSorter.catalogTheme(title: "", content: "list\npain\nfromage\nyaourt"), "Cuisine")
-        XCTAssertEqual(ThemeSorter.catalogTheme(title: "", content: "Vol Bruxelles Lisbonne\nhôtel réservé, passeport à renouveler"), "Vie perso")
+        XCTAssertEqual(ThemeSorter.catalogTheme(title: "", content: "Vol Bruxelles Lisbonne\nhôtel réservé, passeport à renouveler"), "Voyage")
+        XCTAssertEqual(ThemeSorter.catalogTheme(title: "Sorties", content: "concert samedi, exposition dimanche"), "Loisirs")
+        XCTAssertEqual(ThemeSorter.catalogTheme(title: "", content: "Pédiatre et vaccin, puis l'école"), "Vie perso")
         XCTAssertNil(ThemeSorter.catalogTheme(title: "", content: "Rappeler Jeanne demain matin"))
     }
 

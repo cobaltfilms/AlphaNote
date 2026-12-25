@@ -15,8 +15,6 @@ import Foundation
 /// Une note sans étagère reçoit un thème **proposé**, calculé sur l'appareil
 /// (`ThemeSorter`) : jamais enregistré, jamais envoyé sur le réseau.
 enum NoteThemes {
-    /// Section des notes qu'aucune règle ne range.
-    static let none = "Sans thème"
     static let maxLength = 40
 
     private static let line = try! NSRegularExpression(
@@ -114,39 +112,14 @@ enum NoteThemes {
         let firstLine = lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
         return (explicitTitle.isEmpty ? firstLine : explicitTitle, lines.joined(separator: "\n"))
     }
-
-    // MARK: - Sections de la liste
-
-    struct Section: Equatable {
-        let theme: String
-        let noteUUIDs: [String]
-    }
-
-    /// Notes regroupées par thème, dans l'ordre reçu à l'intérieur d'un thème.
-    /// Thèmes par ordre alphabétique, « Sans thème » en dernier.
-    static func sections(noteUUIDs: [String], themes: [String: String]) -> [Section] {
-        var order: [String] = []
-        var names: [String: String] = [:]
-        var members: [String: [String]] = [:]
-        for uuid in noteUUIDs {
-            let name = themes[uuid] ?? none
-            let themeKey = key(name)
-            if members[themeKey] == nil {
-                order.append(themeKey)
-                names[themeKey] = name
-            }
-            members[themeKey, default: []].append(uuid)
-        }
-        let noneKey = key(none)
-        let sorted = order.filter { $0 != noneKey }.sorted() + (order.contains(noneKey) ? [noneKey] : [])
-        return sorted.map { Section(theme: names[$0] ?? none, noteUUIDs: members[$0] ?? []) }
-    }
 }
 
 /// Classement local et déterministe des notes par thème — aucune IA, aucun
 /// réseau, même résultat sur chaque appareil (port Android : `ThemeSorter.kt`).
 ///
 /// Pour une note sans étagère, dans l'ordre :
+/// 0. **par prudence** : une donnée sensible en clair (`SensitiveText`) la
+///    propose à « À sécuriser », avant toute autre règle ;
 /// 1. **par l'exemple** : elle ressemble (mots pondérés TF-IDF, cosinus) aux
 ///    notes déjà rangées sur une étagère — ranger quelques notes à la main
 ///    apprend le thème aux autres ;
@@ -154,7 +127,7 @@ enum NoteThemes {
 ///    mots (français et anglais) ;
 /// 3. **par la forme** : une note en mode `code`, ou faite surtout de lignes de
 ///    terminal ou de code, va dans « Informatique » ;
-/// 4. sinon elle reste « Sans thème » : pas de classement forcé.
+/// 4. sinon elle reste sans rayon : pas de classement forcé.
 enum ThemeSorter {
     struct Item {
         let uuid: String
@@ -213,6 +186,9 @@ enum ThemeSorter {
             if let explicit {
                 result[item.uuid] = explicit
                 let themeKey = NoteThemes.key(explicit)
+                // « À sécuriser » n'apprend rien aux autres : ses notes n'ont
+                // pas un sujet commun, seulement un secret.
+                if themeKey == NoteThemes.key(SensitiveText.shelf) { continue }
                 var entry = examples[themeKey] ?? (explicit, [])
                 entry.vectors.append(vector(title, body))
                 examples[themeKey] = entry
@@ -232,6 +208,10 @@ enum ThemeSorter {
         }
 
         for (item, title, body) in pending {
+            if SensitiveText.isSensitive(title: item.title, content: item.content) {
+                result[item.uuid] = SensitiveText.shelf
+                continue
+            }
             if title.isEmpty && body.isEmpty { continue }
             let own = vector(title, body)
             var best: (name: String, score: Double)?
@@ -354,13 +334,20 @@ enum ThemeSorter {
             attestation certificat permis immatriculation notaire avocat identite declaration guichet \
             prefecture mairie justificatif
             """),
+        CatalogTheme("Voyage", """
+            voyage vol avion train hotel reservation billet valise passeport itineraire aeroport airbnb \
+            vacances camping plage gare ferry croisiere sejour escale bagage auberge gite embarquement \
+            travel trip flight luggage airport
+            """),
+        CatalogTheme("Loisirs", """
+            livre lecture serie podcast album musique roman cinema concert exposition spectacle theatre musee \
+            festival sortie randonnee sport velo natation piscine tennis football yoga guitare piano puzzle \
+            jeu cadeau book reading hiking game
+            """),
         CatalogTheme("Vie perso", """
             medecin docteur ordonnance medicament pharmacie dentiste hopital symptome vaccin mutuelle kine \
-            voyage vol avion train hotel reservation billet valise passeport itineraire aeroport airbnb \
-            vacances camping randonnee musee plage maison appartement travaux peinture plombier electricien \
-            meuble jardin demenagement bricolage ikea chauffage livre serie podcast album musique roman \
-            cinema concert exposition spectacle theatre cadeau anniversaire noel fete mariage naissance \
-            famille ecole enfant
+            maison appartement travaux peinture plombier electricien meuble jardin demenagement bricolage \
+            ikea chauffage anniversaire noel fete mariage naissance famille ecole enfant pediatre
             """),
         CatalogTheme(codeTheme, """
             serveur server ssh docker git python swift kotlin script api bug linux terminal install config \

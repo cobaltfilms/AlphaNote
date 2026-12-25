@@ -21,7 +21,7 @@ final class AlphaNoteUITests: XCTestCase {
     }
 
     private func newNote() -> XCUIElement {
-        app.buttons["Nouvelle note"].tap()
+        app.buttons["newNote"].tap()
         let editor = app.textViews["noteEditor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         editor.tap()

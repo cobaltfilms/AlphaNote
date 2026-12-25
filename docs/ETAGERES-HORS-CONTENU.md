@@ -1,5 +1,10 @@
 # Lot E — Les étagères hors du texte de la note (validé le 22 décembre 2026, fait)
 
+> Depuis le 25 décembre 2026, l'interface ne dit plus que « rayon » : c'est
+> l'étagère de ce document. Le regroupement « Par rayon » et la feuille
+> « Thème… » sont remplacés par la barre des rayons (GOALS.md, `ShelfBar`).
+> Le format et la synchro décrits ici ne changent pas.
+
 Décision 9 de Paul (IA-REFONTE.md, 21 décembre 2026) : le thème quitte le texte.
 Aujourd'hui c'est une ligne `thème : …` dans la note (NoteThemes.swift:5-9) : la ranger
 change `updatedAt` et renvoie la note au serveur. Paul a validé ce document le

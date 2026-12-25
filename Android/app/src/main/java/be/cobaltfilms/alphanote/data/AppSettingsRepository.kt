@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import be.cobaltfilms.alphanote.domain.MathSettings
 import be.cobaltfilms.alphanote.domain.NoteGrouping
+import be.cobaltfilms.alphanote.domain.ShelfChoice
 import be.cobaltfilms.alphanote.timer.AlarmSound
 import be.cobaltfilms.alphanote.ui.theme.ColorTheme
 
@@ -31,6 +32,8 @@ data class AppSettings(
     val confirmDelete: Boolean = true,
     /** Façon de ranger la liste des notes (même réglage que « noteGrouping » côté Apple). */
     val grouping: NoteGrouping = NoteGrouping.RECENT,
+    /** Rayon montré par la liste (même réglage que « noteShelf » côté Apple). */
+    val shelf: ShelfChoice = ShelfChoice.All,
     val appcastUrl: String = AppSettingsRepository.APPCAST_URL_DEFAULT,
     /** Taux de TVA des calculs, en % (21 par défaut ; même réglage que « mathVATRate » côté Apple). */
     val vatRate: Double = MathSettings.DEFAULT_VAT_RATE,
@@ -52,6 +55,7 @@ class AppSettingsRepository(context: Context) {
             autoCleanup = prefs[AUTO_CLEANUP] ?: true,
             confirmDelete = prefs[CONFIRM_DELETE] ?: true,
             grouping = NoteGrouping.fromRaw(prefs[NOTE_GROUPING]),
+            shelf = ShelfChoice.fromRaw(prefs[NOTE_SHELF]),
             appcastUrl = prefs[APPCAST_URL]?.takeUnless { it == LEGACY_APPCAST_URL } ?: APPCAST_URL_DEFAULT,
             vatRate = MathSettings.sanitized(prefs[VAT_RATE] ?: MathSettings.DEFAULT_VAT_RATE),
             recognizeImageText = prefs[RECOGNIZE_IMAGE_TEXT] ?: true
@@ -66,6 +70,7 @@ class AppSettingsRepository(context: Context) {
     suspend fun setAutoCleanup(enabled: Boolean) { dataStore.edit { it[AUTO_CLEANUP] = enabled } }
     suspend fun setConfirmDelete(enabled: Boolean) { dataStore.edit { it[CONFIRM_DELETE] = enabled } }
     suspend fun setGrouping(grouping: NoteGrouping) { dataStore.edit { it[NOTE_GROUPING] = grouping.raw } }
+    suspend fun setShelf(choice: ShelfChoice) { dataStore.edit { it[NOTE_SHELF] = choice.raw } }
     suspend fun setRecognizeImageText(enabled: Boolean) { dataStore.edit { it[RECOGNIZE_IMAGE_TEXT] = enabled } }
     suspend fun setAppcastUrl(url: String) { dataStore.edit { it[APPCAST_URL] = url.trim() } }
 
@@ -97,6 +102,7 @@ class AppSettingsRepository(context: Context) {
         private val AUTO_CLEANUP = booleanPreferencesKey("auto_cleanup")
         private val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         private val NOTE_GROUPING = stringPreferencesKey("note_grouping")
+        private val NOTE_SHELF = stringPreferencesKey("note_shelf")
         private val APPCAST_URL = stringPreferencesKey("appcast_url")
         private val VAT_RATE = doublePreferencesKey("math_vat_rate")
         private val RECOGNIZE_IMAGE_TEXT = booleanPreferencesKey("recognize_image_text")

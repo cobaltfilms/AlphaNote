@@ -303,6 +303,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - `Échap` : fermer la question d'un rappel, sinon la demande ⌘K, sinon cacher la fenêtre (Échap dans la recherche referme le volet)
             - `⌥⌘N` : nouvelle note
             - `⌥⌘←` / `⌥⌘→` : note précédente / suivante
+            - `⌥⌘↑` / `⌥⌘↓` : rayon précédent / suivant
             - `⌥⌘L` : afficher / masquer le volet des notes
             - `⇧⌘F` : rechercher dans les notes
             - `⌘K` : demande en langage naturel
@@ -380,8 +381,8 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - Sync toutes les N minutes, et 30 s après une modification locale.
             - Les notes distantes inchangées (même ETag) ne sont pas re-téléchargées.
             - Conflit : la modification la plus récente gagne.
-            - L'étagère d'une note (son thème, menu › « Thème… ») est à part du texte : la ranger ne change ni le texte ni sa date, et le rangement le plus récent gagne, sans conflit avec le texte. Taper `thème : X` dans une note la range quand vous la quittez.
-            - Mettez à jour tous vos appareils ensemble : une 0.7.0 ne voit pas les étagères. N'utilisez jamais « Ranger avec JEV » sur une 0.7.0 : elle réécrirait des lignes `thème : …` qui remplaceraient les étagères.
+            - Le rayon d'une note (menu › « Ranger dans un rayon… ») est à part du texte : la ranger ne change ni le texte ni sa date, et le rangement le plus récent gagne, sans conflit avec le texte. Taper `thème : X` dans une note la range quand vous la quittez.
+            - Mettez à jour tous vos appareils ensemble : une 0.7.0 ne voit pas les rayons. N'utilisez jamais « Ranger avec JEV » sur une 0.7.0 : elle réécrirait des lignes `thème : …` qui remplaceraient les rayons.
             - Suppressions propagées ; purge après 30 jours.
 
             ## Sécurité

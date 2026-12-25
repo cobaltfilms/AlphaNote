@@ -158,6 +158,27 @@ class NoteRepository internal constructor(
     }
 
     /**
+     * Note vide créée dans un rayon : elle y va dès qu'elle n'est plus vide,
+     * pas avant (une note rangée n'est jamais vide, le nettoyage la garderait).
+     * Null : encore vide, déjà rangée, du coffre ou supprimée.
+     */
+    suspend fun filePending(id: Long, shelf: String): Note? = inTransaction {
+        val fresh = dao.getById(id)
+        if (fresh == null || EmptyNotes.isDisposable(fresh) || fresh.shelfName != null) null else setShelf(fresh, shelf)
+    }
+
+    /** Un rangement fait ici : la note, son rayon d'avant et celui donné (null : aucun). */
+    data class Filing(val uuid: String, val before: String?, val after: String?)
+
+    /** « Annuler » un rangement ; une note rangée ailleurs depuis n'est pas touchée. Rend les notes changées. */
+    suspend fun undoFiling(filings: List<Filing>): List<Note> = filings.mapNotNull { filing ->
+        inTransaction {
+            val fresh = dao.getByUuid(filing.uuid)
+            if (fresh == null || fresh.shelfName != filing.after) null else setShelf(fresh, filing.before)
+        }
+    }
+
+    /**
      * Raccourci « thème : X » quand on quitte la note [id] (décision Q4), en une
      * transaction : la ligne est relue au moment d'écrire, la ligne tapée
      * depuis [baseline] (le texte à l'ouverture) est cherchée dans ce texte-là

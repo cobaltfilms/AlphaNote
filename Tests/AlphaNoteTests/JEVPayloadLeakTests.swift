@@ -323,11 +323,13 @@ final class JEVPayloadLeakTests: XCTestCase {
 
     // MARK: - Ranger avec JEV
 
-    /// Seules les notes sans thème partent, et d'elles seulement le titre et le
-    /// début du texte utile : ni note sécurisée, ni note rangée, ni note
-    /// supprimée, ni pièce jointe, ni texte au-delà de l'extrait.
+    /// Seules les notes sans rayon partent, et d'elles seulement le titre et le
+    /// début du texte utile : ni note sécurisée, ni note rangée ou proposée, ni
+    /// note à donnée sensible, ni note supprimée, ni pièce jointe, ni texte au-delà de l'extrait.
     func testShelfClassificationSendsOnlyTheDocumentedExcerpts() async throws {
-        let recipe = try XCTUnwrap(store.addNote(content: "Tarte aux pommes\nfarine, beurre, sucre"))
+        _ = store.addNote(content: "Tarte P-31 aux pommes\nfarine, beurre, sucre")  // proposée : Cuisine
+        _ = store.addNote(content: "Box du salon\nmdp : Soleil-K-88")
+        let plain = try XCTUnwrap(store.addNote(content: "Rappeler Jeanne demain matin"))
         let long = try XCTUnwrap(store.addNote(content: "Journal de bord\n" + String(repeating: "a", count: ThemeClassificationFeature.excerptLength) + " FIN-AU-DELA"))
         let photo = try XCTUnwrap(store.addNote(content: "Photo du devis\n![image](att:devis-T-12.jpg)"))
         let archived = try XCTUnwrap(store.addNote(content: "Archivée mais à ranger"))
@@ -338,8 +340,10 @@ final class JEVPayloadLeakTests: XCTestCase {
         Note.delete(deleted)  // en base seulement : aucun dossier de pièces jointes touché
         store.loadNotes()
 
-        let candidates = ThemeClassificationFeature.candidates(store.notes + store.archivedNotes)
-        XCTAssertEqual(Set(candidates.map(\.uuid)), Set([recipe, long, photo, archived].map(\.uuid)))
+        let candidates = ThemeClassificationFeature.candidates(store.notes + store.archivedNotes, themes: ThemeSorter.assign((store.notes + store.archivedNotes).filter { !$0.isVault }.map {
+            ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword, shelf: $0.shelf)
+        }))
+        XCTAssertEqual(Set(candidates.map(\.uuid)), Set([plain, long, photo, archived].map(\.uuid)))
         let expected = candidates.map(ThemeClassificationFeature.fragment(for:))
 
         let transport = RecordingTransport(decision: ["rayon": "cuisine"])
@@ -356,7 +360,7 @@ final class JEVPayloadLeakTests: XCTestCase {
             XCTAssertLessThanOrEqual(context.count, ThemeClassificationFeature.excerptLength + 1)
             XCTAssertFalse(context.contains("thème :"), context)
         }
-        assertNothingLeaks(sent, privateWords + ["R-55", "S-77", "FIN-AU-DELA", "att:", "T-12"])
+        assertNothingLeaks(sent, privateWords + ["R-55", "S-77", "P-31", "K-88", "FIN-AU-DELA", "att:", "T-12"])
     }
 
     // MARK: - Tester le serveur

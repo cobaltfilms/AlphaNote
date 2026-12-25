@@ -1,0 +1,269 @@
+{
+  "description": "Données sensibles reconnues sur l'appareil (SensitiveText, Swift et Kotlin) : la note est proposée au rayon « À sécuriser » et ne part jamais au serveur JEV. Toutes les valeurs sont inventées.",
+  "cases": [
+    {
+      "name": "mot de passe avec deux-points",
+      "title": "",
+      "content": "Compte photo\nmot de passe : Soleil-42x",
+      "sensitive": true
+    },
+    {
+      "name": "mot de passe en lettres seules",
+      "title": "",
+      "content": "mdp : girafeviolette",
+      "sensitive": true
+    },
+    {
+      "name": "mot de passe sans deux-points",
+      "title": "",
+      "content": "mot de passe wifi abcd1234",
+      "sensitive": true
+    },
+    {
+      "name": "mot de passe annoncé par « est »",
+      "title": "",
+      "content": "Le mot de passe est Xy12!bleu",
+      "sensitive": true
+    },
+    {
+      "name": "mot de passe à la ligne suivante",
+      "title": "",
+      "content": "Mot de passe du routeur\nmontagne-bleue-42",
+      "sensitive": true
+    },
+    {
+      "name": "anglais",
+      "title": "",
+      "content": "login: demo\npassword = hunter2",
+      "sensitive": true
+    },
+    {
+      "name": "titre Wi-Fi, clé dans le texte",
+      "title": "Wifi du chalet",
+      "content": "montagne-bleue-42",
+      "sensitive": true
+    },
+    {
+      "name": "Wi-Fi et clé sur la même ligne",
+      "title": "",
+      "content": "Wi-Fi bureau : lampe7verte",
+      "sensitive": true
+    },
+    {
+      "name": "digicode",
+      "title": "",
+      "content": "Digicode immeuble B : 4512A, alarme 7788",
+      "sensitive": true
+    },
+    {
+      "name": "code du coffre",
+      "title": "",
+      "content": "code du coffre : 24 07 31",
+      "sensitive": true
+    },
+    {
+      "name": "code PIN",
+      "title": "",
+      "content": "Code PIN 4821",
+      "sensitive": true
+    },
+    {
+      "name": "cryptogramme",
+      "title": "",
+      "content": "CVV : 123",
+      "sensitive": true
+    },
+    {
+      "name": "dans une liste cochée",
+      "title": "",
+      "content": "list\n[ ] mdp imprimante : papier99",
+      "sensitive": true
+    },
+    {
+      "name": "majuscules et accents",
+      "title": "",
+      "content": "MOT DE PASSE : ÉTÉ2026",
+      "sensitive": true
+    },
+    {
+      "name": "espace insécable avant le deux-points",
+      "title": "",
+      "content": "Mot de passe : Soleil42",
+      "sensitive": true
+    },
+    {
+      "name": "carte bancaire",
+      "title": "",
+      "content": "Carte 4111 1111 1111 1111 exp. 12/29",
+      "sensitive": true
+    },
+    {
+      "name": "IBAN avec espaces",
+      "title": "",
+      "content": "Loyer sur BE68 5390 0754 7034 KBC",
+      "sensitive": true
+    },
+    {
+      "name": "IBAN collé",
+      "title": "",
+      "content": "FR7630006000011234567890189",
+      "sensitive": true
+    },
+    {
+      "name": "registre national",
+      "title": "",
+      "content": "Papa 85.01.01-001.15",
+      "sensitive": true
+    },
+    {
+      "name": "sécurité sociale",
+      "title": "",
+      "content": "N° sécu 1 85 01 75 000 001 80",
+      "sensitive": true
+    },
+    {
+      "name": "numéro de passeport",
+      "title": "",
+      "content": "Numéro de passeport : EX0012345",
+      "sensitive": true
+    },
+    {
+      "name": "clé privée",
+      "title": "",
+      "content": "code\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
+      "sensitive": true
+    },
+    {
+      "name": "clé d'API",
+      "title": "",
+      "content": "export KEY=sk-exemple-000000000000000000000000",
+      "sensitive": true
+    },
+    {
+      "name": "jeton",
+      "title": "",
+      "content": "token = 0a1b2c3d4e5f",
+      "sensitive": true
+    },
+    {
+      "name": "adresse avec mot de passe",
+      "title": "",
+      "content": "rtsp://admin:exemple@camera.local/flux",
+      "sensitive": true
+    },
+    {
+      "name": "en parler n'est pas l'écrire",
+      "title": "",
+      "content": "Changer le mot de passe du routeur un de ces jours",
+      "sensitive": false
+    },
+    {
+      "name": "mot de passe oublié",
+      "title": "",
+      "content": "Mot de passe : oublié",
+      "sensitive": false
+    },
+    {
+      "name": "mot de passe à changer",
+      "title": "",
+      "content": "mot de passe : à changer",
+      "sensitive": false
+    },
+    {
+      "name": "une année n'est pas un code",
+      "title": "",
+      "content": "Changer le mot de passe en 2027",
+      "sensitive": false
+    },
+    {
+      "name": "champ de code",
+      "title": "",
+      "content": "code\nval password: String\nval token: String",
+      "sensitive": false
+    },
+    {
+      "name": "variable d'environnement",
+      "title": "",
+      "content": "code\npassword=$DB_PASSWORD",
+      "sensitive": false
+    },
+    {
+      "name": "appel de fonction",
+      "title": "",
+      "content": "code\npassword = getpass.getpass()",
+      "sensitive": false
+    },
+    {
+      "name": "recette secrète",
+      "title": "",
+      "content": "Le secret de la recette : deux œufs",
+      "sensitive": false
+    },
+    {
+      "name": "réglage du Wi-Fi",
+      "title": "",
+      "content": "Wifi du bureau : passer sur le canal 11",
+      "sensitive": false
+    },
+    {
+      "name": "adresse IP",
+      "title": "",
+      "content": "Wifi salon : 192.168.1.20",
+      "sensitive": false
+    },
+    {
+      "name": "le pin, l'arbre",
+      "title": "",
+      "content": "Pin : planter trois arbres",
+      "sensitive": false
+    },
+    {
+      "name": "téléphone",
+      "title": "",
+      "content": "Rappeler Samir au 0470 12 34 56",
+      "sensitive": false
+    },
+    {
+      "name": "rendez-vous",
+      "title": "",
+      "content": "Passeport : rendez-vous le 12/03/2027 à 14h30",
+      "sensitive": false
+    },
+    {
+      "name": "numéro de suivi",
+      "title": "",
+      "content": "Colis 1234 5678 9012 3456",
+      "sensitive": false
+    },
+    {
+      "name": "IBAN mal recopié",
+      "title": "",
+      "content": "BE68 5390 0754 7035",
+      "sensitive": false
+    },
+    {
+      "name": "montants",
+      "title": "",
+      "content": "loyer = 850\ncourses = 420\nloyer + courses = 1 270",
+      "sensitive": false
+    },
+    {
+      "name": "journal",
+      "title": "",
+      "content": "docker logs -f nginx\n2026-12-24 10:22:31 error 502",
+      "sensitive": false
+    },
+    {
+      "name": "vide",
+      "title": "",
+      "content": "",
+      "sensitive": false
+    },
+    {
+      "name": "alarme de réveil",
+      "title": "",
+      "content": "timer\nalarm 07:30",
+      "sensitive": false
+    }
+  ]
+}

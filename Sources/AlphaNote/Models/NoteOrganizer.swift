@@ -1,12 +1,12 @@
 import Foundation
 
-/// Façons de ranger la liste des notes. Même liste et mêmes règles sur
-/// Android (`domain/NoteOrganizer.kt`).
+/// Façons de ranger la liste des notes, dans tous les rayons ou dans un seul
+/// (`ShelfBar`). Même liste et mêmes règles sur Android
+/// (`domain/NoteOrganizer.kt`). L'ancien « theme » (Par rayon) enregistré par
+/// une version d'avant vaut « Par date » : le rayon est devenu un lieu.
 enum NoteGrouping: String, CaseIterable, Sendable {
     /// Ordre habituel : épinglées, puis de la plus récente à la plus ancienne.
     case recent
-    /// Par rayon : thème écrit dans la note, sinon proposé (`ThemeSorter`).
-    case theme
     /// Par forme : ce qu'est la note (commandes, liste, lien…), pas son sujet.
     case shape
     /// Par mois de création.
@@ -19,7 +19,6 @@ enum NoteGrouping: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .recent: return "Par date"
-        case .theme: return "Par rayon"
         case .shape: return "Par forme"
         case .month: return "Par mois de création"
         case .triage: return "Tri à faire"
@@ -29,7 +28,6 @@ enum NoteGrouping: String, CaseIterable, Sendable {
     var symbol: String {
         switch self {
         case .recent: return "clock"
-        case .theme: return "tag"
         case .shape: return "square.grid.2x2"
         case .month: return "calendar"
         case .triage: return "tray.full"
@@ -231,14 +229,10 @@ enum NoteOrganizer {
 
     /// Les notes en sections, dans l'ordre reçu à l'intérieur d'une section.
     /// `.recent` rend une seule section sans titre.
-    static func sections(_ notes: [Note], grouping: NoteGrouping, themes: [String: String], calendar: Calendar = .current, now: Date = Date()) -> [Section] {
+    static func sections(_ notes: [Note], grouping: NoteGrouping, calendar: Calendar = .current, now: Date = Date()) -> [Section] {
         switch grouping {
         case .recent:
             return notes.isEmpty ? [] : [Section(title: "", noteUUIDs: notes.map(\.uuid))]
-        case .theme:
-            return NoteThemes.sections(noteUUIDs: notes.map(\.uuid), themes: themes).map {
-                Section(title: $0.theme, noteUUIDs: $0.noteUUIDs)
-            }
         case .shape:
             let byShape = Dictionary(grouping: notes, by: shape(of:))
             return NoteShape.allCases.compactMap { shape in

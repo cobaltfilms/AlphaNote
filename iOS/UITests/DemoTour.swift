@@ -32,7 +32,7 @@ final class DemoTour: XCTestCase {
     }
 
     private func newNote(_ text: String) -> XCUIElement {
-        app.buttons["Nouvelle note"].tap()
+        app.buttons["newNote"].tap()
         let editor = app.textViews["noteEditor"]
         _ = editor.waitForExistence(timeout: 5)
         editor.tap()

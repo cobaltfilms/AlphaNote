@@ -94,14 +94,8 @@ struct NoteEditScreen: View {
             }
         }
         .sheet(item: $theming) { note in
-            ThemeSheet(
-                current: store.theme(of: note),
-                isExplicit: note.shelf != nil,
-                themes: store.themeNames,
-                onPick: { theme in store.setTheme(theme, for: note); theming = nil },
-                onCancel: { theming = nil }
-            )
-            .presentationDetents([.medium, .large])
+            ShelfSheet(note: note, store: store) { theming = nil }
+                .presentationDetents([.medium, .large])
         }
         // Supprimée ou archivée sur un autre appareil (synchro) : retour à la
         // liste, qui le dit, plutôt qu'une autre note sous le curseur.
@@ -143,6 +137,21 @@ struct NoteEditScreen: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 4)
+            if !note.isVault {
+                let awaited = store.awaitedShelf(of: note)
+                HStack(spacing: 8) {
+                    ShelfTag(chosen: note.shelf ?? awaited, proposed: note.shelf == nil ? store.theme(of: note) : nil,
+                             font: .caption.weight(.semibold)) { theming = note }
+                    if let awaited {
+                        Text("Elle ira dans \(awaited) dès la première frappe.")
+                            .font(.caption2)
+                            .foregroundStyle(Palette.secondaryColor)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
+            }
             if voiceRecorder.isRecording {
                 VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
             }
@@ -305,7 +314,7 @@ struct NoteEditScreen: View {
             if note.keyword != NoteMode.timer.rawValue {
                 Button { showPhotoPicker = true } label: { Label("Ajouter une image", systemImage: "photo.badge.plus") }
             }
-            Button { theming = note } label: { Label("Thème…", systemImage: "tag") }
+            Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
         }
         Button { share(note) } label: { Label("Partager", systemImage: "square.and.arrow.up") }
             .disabled(store.plaintext(of: note) == nil)

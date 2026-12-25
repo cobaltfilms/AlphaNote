@@ -20,10 +20,12 @@ enum ToastAction: Equatable, Hashable {
     case applySuggestion(NoteMode, UUID)
     /// Retire le texte reconnu dans une image (décision 10).
     case undoImageText(UUID)
+    /// Rend leur rayon d'avant aux notes qu'on vient de ranger.
+    case undoFiling(UUID)
 
     var label: String {
         switch self {
-        case .undoBarAction: return "Annuler"
+        case .undoBarAction, .undoFiling: return "Annuler"
         case .undoImageText: return "Retirer le texte"
         case let .applySuggestion(mode, _): return "Appliquer : \(mode.label)"
         }
@@ -31,7 +33,7 @@ enum ToastAction: Equatable, Hashable {
 
     var isUndo: Bool {
         switch self {
-        case .undoBarAction, .undoImageText: return true
+        case .undoBarAction, .undoImageText, .undoFiling: return true
         case .applySuggestion: return false
         }
     }
@@ -65,9 +67,16 @@ final class NoteStore: ObservableObject {
     /// la liste vide n'en dit rien.
     private var notesUnreadable = false
 
-    /// uuid → thème (écrit dans la note, ou proposé par `ThemeSorter`).
+    /// uuid → rayon (choisi, ou proposé par `ThemeSorter`).
     /// Recalculé hors du fil principal après chaque changement.
     @Published private(set) var themeByUUID: [String: String] = [:]
+    /// Ordre des rayons affichés : fixé à l'ouverture, il ne bouge pas sous le doigt.
+    @Published private(set) var shelfOrder: [String] = []
+    /// Note vide créée dans un rayon : elle y va dès la première frappe, pas
+    /// avant (une note rangée n'est jamais vide, le nettoyage la garderait).
+    @Published private(set) var pendingShelf: PendingShelf?
+    /// Dernier rangement fait ici, pour « Annuler ».
+    private var lastFiling: Filing?
     private var themeTask: Task<Void, Never>?
 
     /// Une note sécurisée attend le coffre (fermé ou sans mot de passe) : elle
@@ -238,7 +247,7 @@ final class NoteStore: ObservableObject {
     // MARK: - Création
 
     @discardableResult
-    func addNote(content: String = "") -> Note? {
+    func addNote(content: String = "", onShelf shelf: String? = nil) -> Note? {
         // Une note sécurisée naît vide puis passe par updateNote (chiffrement).
         let protect = Note(content: content).isVault && !VaultEnvelope.isSealed(content)
         var created = Note.create(Note.shelvingTypedLine(Note(content: protect ? "" : content, position: nextPosition())))
@@ -249,6 +258,9 @@ final class NoteStore: ObservableObject {
         guard let createdID = created.id else {
             reloadNotes()
             return nil
+        }
+        pendingShelf = NoteShelves.normalizedName(shelf).flatMap { name in
+            created.isDisposable ? PendingShelf(noteUUID: created.uuid, name: name) : nil
         }
         SyncEngine.shared.notifyLocalChange()
         reloadNotes(selecting: createdID)
@@ -326,6 +338,7 @@ final class NoteStore: ObservableObject {
         var updated = note
         updated.detectKeyword()
         forgetBarActionIfVault(updated)
+        forgetPendingShelfIfVault(updated)
         updated.updatedAt = Date()
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: false) else {
@@ -334,6 +347,7 @@ final class NoteStore: ObservableObject {
         }
         updated = storable
         releaseHeld(updated.id)
+        takePendingShelf(&updated)
         replaceInMemory(updated)
 
         guard let id = updated.id else { return }
@@ -353,6 +367,7 @@ final class NoteStore: ObservableObject {
         var updated = note
         updated.detectKeyword()
         forgetBarActionIfVault(updated)
+        forgetPendingShelfIfVault(updated)
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: unseal) else {
             // Le texte attend le coffre ; titre, épingle et archive sont
@@ -372,6 +387,7 @@ final class NoteStore: ObservableObject {
         }
         Note.update(updated)
         purgeJournalIfNeeded(updated.id)
+        takePendingShelf(&updated)
         updated.updatedAt = Date()
         replaceInMemory(updated)
         SyncEngine.shared.notifyLocalChange()
@@ -540,10 +556,95 @@ final class NoteStore: ObservableObject {
         scheduleThemeRefresh()
     }
 
-    // MARK: - Thèmes
+    // MARK: - Rayons
 
-    /// Thème d'une note : son étagère, sinon le thème proposé, sinon nil.
-    func theme(of note: Note) -> String? { themeByUUID[note.uuid] }
+    struct PendingShelf: Equatable {
+        let noteUUID: String
+        let name: String
+    }
+
+    private struct Filing {
+        let id: UUID
+        /// Le rayon d'avant et celui donné : une note rangée ailleurs depuis n'est pas touchée.
+        let notes: [(uuid: String, before: String?, after: String?)]
+    }
+
+    /// Rayon d'une note : choisi, sinon proposé, sinon nil (jamais pour une note du coffre).
+    func theme(of note: Note) -> String? { ShelfBar.shelf(of: note, themes: themeByUUID) }
+
+    /// Rayon où ira cette note vide à la première frappe.
+    func awaitedShelf(of note: Note) -> String? {
+        pendingShelf.flatMap { $0.noteUUID == note.uuid && note.shelf == nil ? $0.name : nil }
+    }
+
+    /// Les rayons des notes actives, dans l'ordre affiché.
+    func shelfEntries(choice: ShelfChoice) -> [ShelfBar.Entry] {
+        ShelfBar.entries(notes, themes: themeByUUID, previous: shelfOrder, choice: choice)
+    }
+
+    /// La liste se ferme : à la prochaine ouverture, du plus rempli au moins rempli.
+    func resetShelfOrder() {
+        shelfOrder = themeByUUID.isEmpty ? [] : ShelfBar.entries(notes, themes: themeByUUID, previous: [], choice: .all).map(\.name)
+    }
+
+    private func appendNewShelves() {
+        let known = Set(shelfOrder.map(NoteThemes.key))
+        let added = shelfEntries(choice: .all).map(\.name).filter { !known.contains(NoteThemes.key($0)) }
+        if !added.isEmpty { shelfOrder += added }
+    }
+
+    /// Au coffre : jamais de rayon, même si le texte attend l'ouverture du coffre.
+    private func forgetPendingShelfIfVault(_ note: Note) {
+        if note.isVault, pendingShelf?.noteUUID == note.uuid { pendingShelf = nil }
+    }
+
+    private func takePendingShelf(_ note: inout Note) {
+        // Encore vide : pas encore.
+        guard let pending = pendingShelf, pending.noteUUID == note.uuid, !note.isVault, !note.isDisposable else { return }
+        pendingShelf = nil
+        guard note.shelf == nil, Note.setShelf(pending.name, forUUID: note.uuid), let stored = Note.fetchByUUID(note.uuid) else { return }
+        note.shelf = stored.shelf
+        note.shelfUpdatedAt = stored.shelfUpdatedAt
+        themeByUUID[note.uuid] = stored.shelf
+    }
+
+    /// Range une note à la main, avec « Annuler ». Nil : la retire de son rayon.
+    /// Un nom déjà pris (« cuisine ») garde son écriture (« Cuisine »).
+    func fileNote(_ note: Note, on shelf: String?) {
+        guard !note.isVault else {
+            showToast("Une note du coffre n'a jamais de rayon.", symbol: "lock.fill")
+            return
+        }
+        // Pas encore rangée (note vide créée dans un rayon) : elle n'ira nulle part.
+        if shelf == nil, awaitedShelf(of: note) != nil { pendingShelf = nil; return }
+        let name = NoteShelves.normalizedName(shelf).map { name in
+            themeNames.first { NoteThemes.key($0) == NoteThemes.key(name) } ?? name
+        }
+        let before = (notes + archivedNotes).first { $0.uuid == note.uuid }?.shelf
+        guard before != name else { return }
+        setTheme(name, for: note)
+        let id = UUID()
+        lastFiling = Filing(id: id, notes: [(note.uuid, before, name)])
+        showToast(name.map { "Rangée dans \($0)" } ?? "Retirée du rayon", symbol: "tag",
+                  duration: 6, actions: [.undoFiling(id)])
+    }
+
+    func undoFiling(expected: UUID) {
+        guard let filing = lastFiling, filing.id == expected else { return }
+        lastFiling = nil
+        flushPendingSaves()
+        var restored = 0
+        for entry in filing.notes {
+            guard let fresh = Note.fetchByUUID(entry.uuid), !fresh.isDeleted, fresh.shelf == entry.after,
+                  Note.setShelf(entry.before, forUUID: entry.uuid) else { continue }
+            themeByUUID[entry.uuid] = entry.before
+            restored += 1
+        }
+        guard restored > 0 else { return }
+        SyncEngine.shared.notifyLocalChange()
+        reloadNotes(selecting: currentNote?.id)
+        scheduleThemeRefresh(delay: 0)
+    }
 
     /// La note ouverte et son texte à l'ouverture : une ligne « thème : X »
     /// tapée depuis devient l'étagère quand on la quitte (`leaveOpenNote`).
@@ -576,7 +677,7 @@ final class NoteStore: ObservableObject {
         SyncEngine.shared.notifyLocalChange()
     }
 
-    /// Thèmes présents, par ordre alphabétique.
+    /// Rayons présents, archives comprises, par ordre alphabétique.
     var themeNames: [String] {
         var seen: [String: String] = [:]
         for name in themeByUUID.values where seen[NoteThemes.key(name)] == nil {
@@ -585,11 +686,12 @@ final class NoteStore: ObservableObject {
         return seen.keys.sorted().compactMap { seen[$0] }
     }
 
-    /// Range la note sur une étagère (`nil` : la retire, le thème redevient
+    /// Range la note dans un rayon (`nil` : l'en retire, il redevient
     /// proposé). Seule l'étagère change : ni le texte, ni sa date, ni l'appareil.
     func setTheme(_ theme: String?, for note: Note) {
         flushPendingSaves()
         guard !note.isVault, let id = note.id else { return }
+        if pendingShelf?.noteUUID == note.uuid { pendingShelf = nil }
         // Une ligne « thème : … » tapée et pas encore absorbée passe d'abord :
         // sinon, en quittant la note, elle remplacerait le choix fait ici.
         if openedNote?.id == id, let baseline = openedNote?.baseline {
@@ -598,8 +700,21 @@ final class NoteStore: ObservableObject {
         }
         guard let fresh = (notes + archivedNotes).first(where: { $0.id == id }),
               Note.setShelf(theme, forUUID: fresh.uuid) else { return }
-        if let stored = Note.fetchByID(id) { replaceInMemory(stored) }
+        if let stored = Note.fetchByID(id) {
+            replaceInMemory(stored)
+            // Tout de suite à l'écran, sans attendre le classement.
+            themeByUUID[stored.uuid] = stored.shelf
+            appendNewShelves()
+        }
+        scheduleThemeRefresh(delay: 0)
         SyncEngine.shared.notifyLocalChange()
+    }
+
+    private var sortableItems: [ThemeSorter.Item] {
+        // Une note sécurisée n'est jamais classée : son texte est chiffré.
+        (notes + archivedNotes).filter { !$0.isVault }.map {
+            ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword, shelf: $0.shelf)
+        }
     }
 
     /// Recalcul différé : une frappe ne relance pas le classement à chaque lettre.
@@ -608,13 +723,11 @@ final class NoteStore: ObservableObject {
         themeTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
             guard !Task.isCancelled, let self else { return }
-            // Une note sécurisée n'est jamais classée : son texte est chiffré.
-            let items = (self.notes + self.archivedNotes).filter { !$0.isVault }.map {
-                ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword, shelf: $0.shelf)
-            }
+            let items = self.sortableItems
             let themes = await Task.detached(priority: .utility) { ThemeSorter.assign(items) }.value
             guard !Task.isCancelled else { return }
             if themes != self.themeByUUID { self.themeByUUID = themes }
+            self.appendNewShelves()
         }
     }
 
@@ -630,7 +743,7 @@ final class NoteStore: ObservableObject {
 
     /// Notes qu'un rangement par JEV enverrait au serveur.
     var jevCandidateCount: Int {
-        ThemeClassificationFeature.candidates(notes + archivedNotes).count
+        ThemeClassificationFeature.candidates(notes + archivedNotes, themes: themeByUUID).count
     }
 
     /// Adresse du serveur de décision, pour le dire avant d'envoyer quoi que
@@ -643,10 +756,10 @@ final class NoteStore: ObservableObject {
     /// Un rangement par JEV peut partir : IA activée et adresse indiquée.
     var canClassifyWithJEV: Bool { isAIEnabled && jevServerName != nil }
 
-    /// Envoie au serveur JEV les notes sans étagère (jamais les notes
-    /// sécurisées) et range chacune sur le rayon décidé (`Note.setShelf` :
-    /// l'étagère seule, jamais une ligne du texte).
-    /// Déclenché par l'utilisateur seulement.
+    /// Envoie au serveur JEV les notes de « Sans rayon » (jamais celles du
+    /// coffre, ni celles qui semblent contenir une donnée sensible) et range
+    /// chacune dans le rayon décidé (`Note.setShelf` : le rayon seul, jamais le
+    /// texte). Déclenché par l'utilisateur seulement, autant de fois qu'il veut.
     func classifyWithJEV(transport: JEVTransport = URLSessionJEVTransport()) async {
         guard classification == nil else { return }
         guard isAIEnabled, let config = JEVClient.config() else {
@@ -654,9 +767,15 @@ final class NoteStore: ObservableObject {
             return
         }
         flushPendingSaves()
-        let candidates = ThemeClassificationFeature.candidates(notes + archivedNotes)
+        // Levé tout de suite : une seconde demande ne part pas en parallèle.
+        classification = ClassificationProgress(done: 0, total: 0)
+        // Rayons recalculés sur le texte de maintenant, pas ceux du dernier affichage.
+        let items = sortableItems
+        let themes = await Task.detached(priority: .userInitiated) { ThemeSorter.assign(items) }.value
+        let candidates = ThemeClassificationFeature.candidates(notes + archivedNotes, themes: themes)
         guard !candidates.isEmpty else {
-            showToast("Toutes les notes ont déjà un thème.", symbol: "tag")
+            classification = nil
+            showToast(ThemeClassificationFeature.nothingToSend, symbol: "tag")
             return
         }
         classification = ClassificationProgress(done: 0, total: candidates.count)
@@ -666,23 +785,25 @@ final class NoteStore: ObservableObject {
         classification = nil
 
         flushPendingSaves()
-        var written = 0
+        var filed: [(uuid: String, before: String?, after: String?)] = []
         for (uuid, theme) in outcome.themes {
             // Relue : la note a pu être rangée à la main ou supprimée entre-temps.
             guard let fresh = Note.fetchByUUID(uuid), !fresh.isDeleted, !fresh.isVault, fresh.shelf == nil,
                   Note.setShelf(theme, forUUID: uuid) else { continue }
-            written += 1
+            filed.append((uuid, nil, theme))
+            themeByUUID[uuid] = theme
         }
-        if written > 0 {
+        var actions: [ToastAction] = []
+        if !filed.isEmpty {
             SyncEngine.shared.notifyLocalChange()
             reloadNotes(selecting: currentNote?.id)
+            let id = UUID()
+            lastFiling = Filing(id: id, notes: filed)
+            actions = [.undoFiling(id)]
         }
-        var parts = ["\(written) note(s) rangée(s) par JEV"]
-        if outcome.unsorted > 0 { parts.append("\(outcome.unsorted) laissée(s) sans thème") }
-        if outcome.failed > 0 { parts.append("\(outcome.failed) sans réponse") }
-        let summary = parts.joined(separator: ", ") + "."
+        let summary = ThemeClassificationFeature.summary(shelves: filed.compactMap(\.after), unsorted: outcome.unsorted, failed: outcome.failed)
         showToast(outcome.error.map { summary + " " + $0 } ?? summary,
-                  symbol: outcome.error == nil ? "sparkles" : "exclamationmark.triangle", duration: 8)
+                  symbol: outcome.error == nil ? "sparkles" : "exclamationmark.triangle", duration: 10, actions: actions)
     }
 
     private func setClassification(done: Int, total: Int) {
@@ -1323,6 +1444,8 @@ final class NoteStore: ObservableObject {
             undoBarAction(expected: id)
         case let .undoImageText(id):
             undoImageText(expected: id)
+        case let .undoFiling(id):
+            undoFiling(expected: id)
         case let .applySuggestion(_, id):
             // Une demande en cours : le bouton est ignoré.
             guard !isAIProcessing else { return }

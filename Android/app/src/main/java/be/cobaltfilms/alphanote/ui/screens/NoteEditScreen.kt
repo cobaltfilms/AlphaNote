@@ -46,7 +46,10 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Mic
 import be.cobaltfilms.alphanote.domain.NoteThemes
 import be.cobaltfilms.alphanote.domain.Reminders
-import be.cobaltfilms.alphanote.ui.components.ThemeDialog
+import be.cobaltfilms.alphanote.ui.components.BarSnackbar
+import be.cobaltfilms.alphanote.ui.components.BarSnackbarHost
+import be.cobaltfilms.alphanote.ui.components.ShelfDialog
+import be.cobaltfilms.alphanote.ui.components.ShelfTag
 import be.cobaltfilms.alphanote.ui.components.VoiceNoteStrip
 import be.cobaltfilms.alphanote.ui.components.VoiceRecordingBanner
 import be.cobaltfilms.alphanote.ui.components.SecureWindow
@@ -141,6 +144,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         }
     }
     val themes by viewModel.themeByUuid.collectAsState()
+    val pendingShelf by viewModel.pendingShelf.collectAsState()
     val recorder = viewModel.voiceRecorder
     var showTheme by remember { mutableStateOf(false) }
     val microphonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -312,22 +316,12 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         if (!left) leave()
     }
 
+    val awaitedShelf = pendingShelf?.takeIf { it.noteId == note?.id && note?.shelfName == null }?.name
+
     Scaffold(
         containerColor = palette.content,
         snackbarHost = {
-            SnackbarHost(snackbarHostState) { data ->
-                val bar = data.visuals as? BarSnackbar
-                if (bar == null) Snackbar(data) else Snackbar(
-                    modifier = Modifier.padding(12.dp),
-                    action = {
-                        Row {
-                            bar.toast.actions.forEach { action ->
-                                TextButton(onClick = { data.dismiss(); viewModel.performBarToastAction(action) }) { Text(action.label) }
-                            }
-                        }
-                    }
-                ) { Text(bar.toast.text) }
-            }
+            BarSnackbarHost(snackbarHostState, viewModel::performBarToastAction)
         },
         bottomBar = {
             Column(modifier = Modifier.imePadding().navigationBarsPadding()) {
@@ -400,7 +394,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                                 leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null, tint = palette.accent) },
                                 onClick = { menu = false; pickImage.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
                             )
-                            if (!vaultNote) DropdownMenuItem(text = { Text("Thème…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
+                            if (!vaultNote) DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
                             DropdownMenuItem(text = { Text(if (note.isPinned) "Désépingler" else "Épingler") }, onClick = { menu = false; viewModel.togglePin(note) })
                             DropdownMenuItem(text = { Text("Renommer…") }, onClick = { menu = false; renaming = true })
                             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; viewModel.duplicate(note) })
@@ -413,6 +407,18 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
             }
 
             if (note == null) return@Column
+
+            if (!vaultNote) {
+                // Le rayon sous le titre : on voit où est la note, on touche pour la ranger.
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(palette.window).padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val chosen = note.shelfName ?: awaitedShelf
+                    ShelfTag(chosen, themes[note.uuid].takeIf { chosen == null }, onClick = { showTheme = true })
+                    if (awaitedShelf != null) Text("Elle ira dans $awaitedShelf dès la première frappe.", color = palette.secondary, fontSize = 11.sp)
+                }
+            }
 
             if (VaultNotes.showsLockScreen(vaultNote, note, vaultUnlocked)) {
                 VaultLockScreen(
@@ -470,12 +476,11 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     }
 
     if (showTheme && note != null) {
-        ThemeDialog(
-            // Le thème choisi est l'étagère de la note, plus une ligne de son texte.
-            current = note.shelfName ?: themes[note.uuid],
-            isExplicit = note.shelfName != null,
-            themes = remember(themes) { NoteThemes.distinctNames(themes.values) },
-            onPick = { viewModel.setTheme(note, it); showTheme = false },
+        val chosen = note.shelfName ?: awaitedShelf
+        ShelfDialog(
+            chosen = chosen, proposed = themes[note.uuid].takeIf { chosen == null },
+            shelves = remember(themes) { NoteThemes.distinctNames(themes.values) },
+            onPick = { viewModel.fileNote(note, it); showTheme = false },
             onDismiss = { showTheme = false }
         )
     }
@@ -565,12 +570,4 @@ private fun NoteTitleField(note: Note, onRename: (String) -> Unit, draftHolder: 
             inner()
         }
     )
-}
-
-/** Message d'une action de la barre : ses boutons sont dessinés par le SnackbarHost de l'écran. */
-private class BarSnackbar(val toast: BarToast) : SnackbarVisuals {
-    override val message: String get() = toast.text
-    override val actionLabel: String? get() = toast.actions.firstOrNull()?.label
-    override val withDismissAction: Boolean get() = false
-    override val duration: SnackbarDuration get() = SnackbarDuration.Indefinite
 }

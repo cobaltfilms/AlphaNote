@@ -71,30 +71,30 @@ final class OrganizerTests: XCTestCase {
         notes.append(note("Mémo\n![audio](att:a.m4a)", uuid: "audio"))
 
         let before = NoteOrganizer.keeperComputations
-        let first = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now)
+        let first = NoteOrganizer.sections(notes, grouping: .triage, calendar: calendar, now: now)
         XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count)
         XCTAssertEqual(first.last?.noteUUIDs.sorted(), ["audio", "rappel"])
         for _ in 0..<5 { // redessins
-            XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now), first)
+            XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .triage, calendar: calendar, now: now), first)
         }
         XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count, "rien n'est relu d'un redessin à l'autre")
 
         // Le rappel est passé : la note revient au tri, sans relecture.
-        let later = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now.addingTimeInterval(7_200))
+        let later = NoteOrganizer.sections(notes, grouping: .triage, calendar: calendar, now: now.addingTimeInterval(7_200))
         XCTAssertEqual(later.last?.noteUUIDs, ["audio"])
         XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count)
 
         // Une note changée est relue, elle seule.
         notes[0].content = "ZR0\n![image](att:b.jpg)"
         notes[0].updatedAt = notes[0].updatedAt.addingTimeInterval(1)
-        let edited = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now)
+        let edited = NoteOrganizer.sections(notes, grouping: .triage, calendar: calendar, now: now)
         XCTAssertEqual(edited.last?.noteUUIDs.sorted(), ["audio", "n0", "rappel"])
         XCTAssertEqual(NoteOrganizer.keeperComputations - before, notes.count + 1)
     }
 
     func testTriageSectionsEndWithTheRest() {
         let notes = [note("https://example.org", uuid: "l"), note("pain\nlait\noeufs\nbeurre", uuid: "k"), note("timer", uuid: "t")]
-        let sections = NoteOrganizer.sections(notes, grouping: .triage, themes: [:])
+        let sections = NoteOrganizer.sections(notes, grouping: .triage)
         XCTAssertEqual(sections.map(\.title), ["Minuteurs", "Liens seuls", NoteOrganizer.keepTitle])
         XCTAssertEqual(sections.last?.noteUUIDs, ["k"])
     }
@@ -124,7 +124,7 @@ final class OrganizerTests: XCTestCase {
             let expected = try XCTUnwrap(item["sections"] as? [[String: Any]]).map {
                 "\($0["title"] as? String ?? ""): \(($0["notes"] as? [String] ?? []).joined(separator: ","))"
             }
-            let got = NoteOrganizer.sections(notes, grouping: .triage, themes: [:], calendar: calendar, now: now).map {
+            let got = NoteOrganizer.sections(notes, grouping: .triage, calendar: calendar, now: now).map {
                 "\($0.title): \($0.noteUUIDs.joined(separator: ","))"
             }
             if got != expected { failures.append("\(name) : attendu \(expected), obtenu \(got)") }
@@ -142,16 +142,15 @@ final class OrganizerTests: XCTestCase {
             note("b", uuid: "b", created: 1_700_000_000), // novembre 2023
             note("c", uuid: "c", created: 1_600_100_000),
         ]
-        let sections = NoteOrganizer.sections(notes, grouping: .month, themes: [:], calendar: calendar)
+        let sections = NoteOrganizer.sections(notes, grouping: .month, calendar: calendar)
         XCTAssertEqual(sections.map(\.title), ["novembre 2023", "septembre 2020"])
         XCTAssertEqual(sections[1].noteUUIDs, ["a", "c"])
     }
 
     func testShapeSectionsFollowTheShapeOrder() {
         let notes = [note("Rappeler Jeanne", uuid: "o"), note("ls -la /var/log\ncd /etc/nginx", uuid: "t")]
-        XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .shape, themes: [:]).map(\.title), ["Commandes et code", "Une seule ligne"])
-        XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .recent, themes: [:]).map(\.noteUUIDs), [["o", "t"]])
-        XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .theme, themes: ["o": "Vie perso"]).map(\.title), ["Vie perso", NoteThemes.none])
+        XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .shape).map(\.title), ["Commandes et code", "Une seule ligne"])
+        XCTAssertEqual(NoteOrganizer.sections(notes, grouping: .recent).map(\.noteUUIDs), [["o", "t"]])
     }
 
     // MARK: - Rangement par JEV
@@ -167,14 +166,16 @@ final class OrganizerTests: XCTestCase {
 
     private let config = JEVConfig(url: "http://jev.test", delaiMs: 1000)
 
-    func testCandidatesSkipVaultThemedAndEmptyNotes() {
+    func testCandidatesAreTheUnsortedNotesWithoutSecrets() {
         let notes = [
             note("Une note à ranger", uuid: "a"),
             { var n = note("Déjà rangée", uuid: "b"); n.shelf = "Cuisine"; return n }(),
             note("vault\nsecret", uuid: "c"),
             note("  \n", uuid: "d"),
+            note("Proposée par le classement local", uuid: "e"),
+            note("mot de passe : Soleil-42x", uuid: "f"),
         ]
-        XCTAssertEqual(ThemeClassificationFeature.candidates(notes).map(\.uuid), ["a"])
+        XCTAssertEqual(ThemeClassificationFeature.candidates(notes, themes: ["e": "Cuisine"]).map(\.uuid), ["a"])
     }
 
     func testFragmentIsTitleAndStartOfText() {

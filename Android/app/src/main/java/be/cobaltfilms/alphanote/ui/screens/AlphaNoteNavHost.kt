@@ -54,7 +54,7 @@ fun AlphaNoteNavHost(
         composable("notes") {
             NoteListScreen(
                 viewModel = noteViewModel,
-                onCreateNote = { text -> navController.navigate("note/${noteViewModel.createNoteAndGetId(content = text)}") },
+                onCreateNote = { shelf -> navController.navigate("note/${noteViewModel.createNoteAndGetId(shelf = shelf)}") },
                 onNoteClick = { noteId -> navController.navigate("note/$noteId") },
                 onSettingsClick = { navController.navigate("settings") }
             )

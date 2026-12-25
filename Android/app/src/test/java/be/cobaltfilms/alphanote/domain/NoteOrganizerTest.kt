@@ -82,7 +82,7 @@ class NoteOrganizerTest {
 
     @Test fun triageSectionsEndWithTheRest() {
         val notes = listOf(note("https://example.org", uuid = "l"), note("pain\nlait\noeufs\nbeurre", uuid = "k"), note("timer", uuid = "t"))
-        val sections = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE, emptyMap())
+        val sections = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE)
         assertEquals(listOf("Minuteurs", "Liens seuls", NoteOrganizer.KEEP_TITLE), sections.map { it.title })
         assertEquals(listOf("k"), sections.last().noteUuids)
     }
@@ -115,7 +115,7 @@ class NoteOrganizerTest {
                 val uuids = section.getJSONArray("notes")
                 "${section.getString("title")}: ${(0 until uuids.length()).joinToString(",") { uuids.getString(it) }}"
             }
-            val got = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE, emptyMap(), zone, now).map {
+            val got = NoteOrganizer.sections(notes, NoteGrouping.TRIAGE, zone, now).map {
                 "${it.title}: ${it.noteUuids.joinToString(",")}"
             }
             if (got != expected) failures += "${item.getString("name")} : attendu $expected, obtenu $got"
@@ -141,23 +141,24 @@ class NoteOrganizerTest {
             note("b", uuid = "b", created = 1_700_000_000), // novembre 2023
             note("c", uuid = "c", created = 1_600_100_000),
         )
-        val sections = NoteOrganizer.sections(notes, NoteGrouping.MONTH, emptyMap(), ZoneOffset.UTC)
+        val sections = NoteOrganizer.sections(notes, NoteGrouping.MONTH, ZoneOffset.UTC)
         assertEquals(listOf("novembre 2023", "septembre 2020"), sections.map { it.title })
         assertEquals(listOf("a", "c"), sections[1].noteUuids)
     }
 
     @Test fun shapeSectionsFollowTheShapeOrder() {
         val notes = listOf(note("Rappeler Jeanne", uuid = "o"), note("ls -la /var/log\ncd /etc/nginx", uuid = "t"))
-        assertEquals(listOf("Commandes et code", "Une seule ligne"), NoteOrganizer.sections(notes, NoteGrouping.SHAPE, emptyMap()).map { it.title })
-        assertEquals(listOf(listOf("o", "t")), NoteOrganizer.sections(notes, NoteGrouping.RECENT, emptyMap()).map { it.noteUuids })
-        assertEquals(listOf("Vie perso", NoteThemes.NONE), NoteOrganizer.sections(notes, NoteGrouping.THEME, mapOf("o" to "Vie perso")).map { it.title })
+        assertEquals(listOf("Commandes et code", "Une seule ligne"), NoteOrganizer.sections(notes, NoteGrouping.SHAPE).map { it.title })
+        assertEquals(listOf(listOf("o", "t")), NoteOrganizer.sections(notes, NoteGrouping.RECENT).map { it.noteUuids })
     }
 
     @Test fun groupingIsReadFromItsStoredName() {
         assertEquals(NoteGrouping.TRIAGE, NoteGrouping.fromRaw("triage"))
         assertEquals(NoteGrouping.RECENT, NoteGrouping.fromRaw(null))
         assertEquals(NoteGrouping.RECENT, NoteGrouping.fromRaw("inconnu"))
-        assertEquals(listOf("Par date", "Par rayon", "Par forme", "Par mois de création", "Tri à faire"), NoteGrouping.entries.map { it.title })
+        // « Par rayon » enregistré par une version d'avant.
+        assertEquals(NoteGrouping.RECENT, NoteGrouping.fromRaw("theme"))
+        assertEquals(listOf("Par date", "Par forme", "Par mois de création", "Tri à faire"), NoteGrouping.entries.map { it.title })
     }
 
     // ---- Rangement par JEV ----
@@ -173,7 +174,7 @@ class NoteOrganizerTest {
 
     private val config = JEVConfig("http://jev.test", 1000)
 
-    @Test fun candidatesSkipVaultThemedAndEmptyNotes() {
+    @Test fun candidatesAreTheUnsortedNotesWithoutSecrets() {
         val notes = listOf(
             note("Une note à ranger", uuid = "a"),
             // Rangée : son étagère (Lot E) ; une ligne « thème : » pas encore absorbée ne compte plus.
@@ -181,9 +182,11 @@ class NoteOrganizerTest {
             note("Ligne tapée\nthème : Cuisine", uuid = "f"),
             note("vault\nsecret", uuid = "c"),
             note("  \n", uuid = "d"),
+            note("Proposée par le classement local", uuid = "g"),
+            note("mot de passe : Soleil-42x", uuid = "h"),
             note("Supprimée", uuid = "e").copy(isDeleted = true),
         )
-        assertEquals(listOf("a", "f"), ThemeClassificationFeature.candidates(notes).map { it.uuid })
+        assertEquals(listOf("a", "f"), ThemeClassificationFeature.candidates(notes, mapOf("g" to "Cuisine")).map { it.uuid })
     }
 
     @Test fun fragmentIsTitleAndStartOfText() {
@@ -200,7 +203,13 @@ class NoteOrganizerTest {
     }
 
     @Test fun shelvesUseTheLocalCatalogNames() {
-        assertEquals(ThemeSorter.catalog.map { it.name }.toSet(), ThemeClassificationFeature.shelves.mapNotNull { it.theme }.toSet())
+        // Peu de rayons, et le catalogue local n'en invente pas d'autres.
+        val names = ThemeClassificationFeature.shelves.mapNotNull { it.theme }
+        assertEquals(ThemeSorter.catalog.map { it.name }.toSet() + SensitiveText.SHELF, names.toSet())
+        assertTrue(names.size <= 8)
+        val text = ThemeClassificationFeature.confirmation(2, "http://jev.test")
+        names.forEach { assertTrue(it, it in text) }
+        assertEquals("1 note rangée (Voyage 1), 1 laissée sans rayon.", ThemeClassificationFeature.summary(listOf("Voyage"), 1, 0))
     }
 
     @Test fun classifyMapsShelvesAndLeavesTheRestUnsorted() = runBlocking {
