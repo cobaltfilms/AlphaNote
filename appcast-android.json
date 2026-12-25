@@ -1,7 +1,7 @@
 {
-  "version": "0.9.0",
-  "versionCode": 900,
-  "notes": "Rayons : toujours visibles, en colonne sur Mac et en rang\u00e9e sous la recherche sur t\u00e9l\u00e9phone, avec le nombre de notes. Ranger une note en un geste, avec Annuler ; une note cr\u00e9\u00e9e dans un rayon y va d\u00e8s la premi\u00e8re frappe ; la recherche traverse tous les rayons. Ranger avec JEV : \u00e0 relancer quand tu veux sur les notes sans rayon, avec de nouveaux rayons Voyage et Loisirs. \u00c0 s\u00e9curiser : les notes qui semblent contenir un mot de passe, une carte ou un num\u00e9ro sensible sont rep\u00e9r\u00e9es sur l'appareil et ne partent jamais au serveur.",
-  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.9.0/AlphaNote-0.9.0.apk",
+  "version": "0.10.0",
+  "versionCode": 1000,
+  "notes": "Markdown : un switch \u00ab Brut | Interpr\u00e9t\u00e9 \u00bb dans les notes de texte (\u2325\u2318I sur Mac) met en forme titres, listes, cases \u00e0 cocher, tableaux, citations, code et liens. Le texte de la note ne change pas ; le choix est gard\u00e9 par note. Couleurs : chaque rayon a son pastel, \u00e0 changer d'un clic droit ou d'un appui long, ou dans R\u00e9glages \u203a Apparence ; chaque th\u00e8me gagne une couleur compl\u00e9mentaire.",
+  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.10.0/AlphaNote-0.10.0.apk",
   "minimumSdk": 26
 }
