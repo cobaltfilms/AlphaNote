@@ -480,7 +480,7 @@
     ]
   },
   "sync": {
-    "comment": "Note reçue d'une synchro (NoteShelves.mergedVersion, puis l'écriture) : 'local' est la ligne d'ici (null : note nouvelle), 'expected' la version gardée, 'written' dit si la base change. Le texte suit la règle de toujours (updatedAt, puis appareil, puis suppression) ; l'étagère se fusionne à part. Une copie sans les clés qui gagne et apporte une nouvelle ligne de thème : la ligne est absorbée (texte + 1 ms, même appareil), l'étagère ne change que si cette version est plus récente que shelfUpdatedAt. Une note du coffre n'a jamais de nom d'étagère.",
+    "comment": "Note reçue d'une synchro (NoteShelves.mergedVersion, puis l'écriture) : 'local' est la ligne d'ici (null : note nouvelle), 'expected' la version gardée, 'written' dit si la base change. Le texte suit la règle de toujours (updatedAt, puis appareil, puis suppression) ; l'étagère se fusionne à part. Une copie sans les clés qui gagne et apporte une nouvelle ligne de thème : la ligne est absorbée (texte + 1 ms, même appareil), l'étagère ne change que si cette version est plus récente que shelfUpdatedAt. Une note du coffre a une étagère comme les autres (depuis la 0.12.0).",
     "cases": [
       {
         "name": "copie 0.7.0 identique : l'étagère d'ici reste",
@@ -1117,7 +1117,7 @@
         }
       },
       {
-        "name": "coffre : un nom reçu est ignoré",
+        "name": "coffre : le rangement le plus récent est gardé",
         "local": {
           "schemaVersion": 1,
           "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
@@ -1164,12 +1164,116 @@
           "createdAt": "2026-12-01T08:00:00.000+00:00",
           "updatedAt": "2026-12-20T18:02:11.457+00:00",
           "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
-          "shelf": null,
+          "shelf": "Argent & papiers",
           "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
         }
       },
       {
-        "name": "la note passe au coffre ailleurs : son étagère tombe",
+        "name": "coffre : une 0.11.0 a gardé la date sans le nom, le nom revient à égalité",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": null,
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
+        }
+      },
+      {
+        "name": "la note passe au coffre ailleurs : son étagère reste",
+        "local": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "Codes\n1234",
+          "keyword": "",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-20T18:02:11.457+00:00",
+          "lastModifiedByDeviceId": "aaaaaaaa-0000-4000-8000-000000000001",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "incoming": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        },
+        "written": true,
+        "expected": {
+          "schemaVersion": 1,
+          "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+          "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "keyword": "vault",
+          "title": "",
+          "position": 0,
+          "isPinned": false,
+          "archived": false,
+          "isDeleted": false,
+          "createdAt": "2026-12-01T08:00:00.000+00:00",
+          "updatedAt": "2026-12-21T09:00:00.000+00:00",
+          "lastModifiedByDeviceId": "bbbbbbbb-0000-4000-8000-000000000002",
+          "shelf": "Argent & papiers",
+          "shelfUpdatedAt": "2026-12-20T18:02:11.457+00:00"
+        }
+      },
+      {
+        "name": "la note passe au coffre sur une 0.11.0, qui retire l'étagère : le retrait est suivi",
         "local": {
           "schemaVersion": 1,
           "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
@@ -1727,7 +1831,7 @@
     ]
   },
   "stamp": {
-    "comment": "NoteShelves.stamp(now, previous) : date d'un rangement fait ici (setShelf, retrait d'une note qui passe au coffre, ligne tapée absorbée) : max(now, previous + 1 ms) ; previous null : now. Un nouveau choix l'emporte toujours, même sur une date venue d'une horloge en avance.",
+    "comment": "NoteShelves.stamp(now, previous) : date d'un rangement fait ici (setShelf, ligne tapée absorbée) : max(now, previous + 1 ms) ; previous null : now. Un nouveau choix l'emporte toujours, même sur une date venue d'une horloge en avance.",
     "cases": [
       {
         "name": "jamais rangée",
@@ -1939,7 +2043,7 @@
         }
       },
       {
-        "name": "note du coffre : le nom reçu est ignoré",
+        "name": "note du coffre : son nom d'étagère, comme les autres",
         "json": {
           "schemaVersion": 1,
           "uuid": "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
@@ -1958,7 +2062,7 @@
         },
         "expected": {
           "known": true,
-          "shelf": null,
+          "shelf": "Argent & papiers",
           "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
         }
       }
@@ -1989,7 +2093,7 @@
         }
       },
       {
-        "name": "note du coffre : jamais de nom",
+        "name": "note du coffre : son nom d'étagère, comme les autres",
         "note": {
           "content": "vault: Coffre\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
           "keyword": "vault",
@@ -1997,7 +2101,7 @@
           "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
         },
         "expected": {
-          "shelf": null,
+          "shelf": "Argent & papiers",
           "shelfUpdatedAt": "2026-12-21T09:00:00.000+00:00"
         }
       }

@@ -183,7 +183,6 @@ class NoteShelvesVectorTest {
         for (item in list(wire.getJSONArray("encode"))) {
             val name = item.getString("name")
             val source = item.getJSONObject("note")
-            // Le modèle peut porter un nom pour une note du coffre : jamais écrit.
             val n = note(source).copy(updatedAt = 1_700_000_000_000, shelf = source.str("shelf").orEmpty())
             val dto = CloudNoteDto.fromNote(n).copy(shelf = ShelfState(source.str("shelf"), source.date("shelfUpdatedAt")))
             val json = JSONObject(CloudJsonCoder.encodeNote(dto))

@@ -224,17 +224,16 @@ final class NoteImportService {
             note.detectKeyword()
             // Une dernière ligne « thème : … » (export Markdown) devient
             // l'étagère ; le dossier d'origine n'en donne une qu'à une note qui
-            // n'en a pas (comme `complete`). Une note sécurisée n'en a jamais.
-            if !note.isVault {
-                let absorbed = NoteShelves.finalLine(cleanedContent)
-                if let absorbed {
-                    note.content = absorbed.content
-                    note.detectKeyword()
-                }
-                if let shelf = absorbed?.shelf ?? entry.theme {
-                    note.shelf = NoteShelves.normalizedName(shelf)
-                    note.shelfUpdatedAt = CloudNoteDTO.wholeMilliseconds(Date())
-                }
+            // n'en a pas (comme `complete`). Le texte d'une note sécurisée reste
+            // tel quel (`takesThemeLines`), son dossier la range.
+            let absorbed = NoteShelves.finalLine(cleanedContent)
+            if let absorbed {
+                note.content = absorbed.content
+                note.detectKeyword()
+            }
+            if let shelf = absorbed?.shelf ?? entry.theme {
+                note.shelf = NoteShelves.normalizedName(shelf)
+                note.shelfUpdatedAt = CloudNoteDTO.wholeMilliseconds(Date())
             }
             // Note sécurisée : écrite chiffrée, jamais en clair (la synchro
             // l'enverrait). Coffre fermé : laissée de côté, le compte rendu le

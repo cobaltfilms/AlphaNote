@@ -215,24 +215,18 @@ enum NoteShelves {
     /// Une copie écrite par une 0.7.0 (sans les clés) qui gagne et porte une
     /// nouvelle ligne de thème : la ligne est absorbée (texte + 1 ms, même
     /// appareil), et ne remplace l'étagère que si sa version est plus récente.
-    /// Une note du coffre n'a jamais de nom d'étagère.
+    /// Une note du coffre garde la sienne, comme les autres.
     static func mergedVersion(local: CloudNoteDTO?, incoming: CloudNoteDTO) -> CloudNoteDTO {
-        var received = incoming
-        if received.isVaultNote, let shelf = received.shelf {
-            received.shelf = ShelfState(name: nil, updatedAt: shelf.updatedAt)
-        }
-        let textFromIncoming = local.map { SyncEngine.isStrictlyNewer(received, than: $0) } ?? true
-        var text = textFromIncoming ? received : local!
-        var incomingShelf = received.shelf
-        if textFromIncoming, received.shelf == nil, !received.isDeleted, !received.isVaultNote,
-           let absorbed = absorb(received.content, previous: local?.content) {
+        let textFromIncoming = local.map { SyncEngine.isStrictlyNewer(incoming, than: $0) } ?? true
+        var text = textFromIncoming ? incoming : local!
+        var incomingShelf = incoming.shelf
+        if textFromIncoming, incoming.shelf == nil, !incoming.isDeleted, !incoming.isVaultNote,
+           let absorbed = absorb(incoming.content, previous: local?.content) {
             text = text.withText(content: absorbed.content,
-                                 updatedAt: received.updatedAt.addingTimeInterval(0.001))
-            incomingShelf = ShelfState(name: absorbed.shelf, updatedAt: received.updatedAt)
+                                 updatedAt: incoming.updatedAt.addingTimeInterval(0.001))
+            incomingShelf = ShelfState(name: absorbed.shelf, updatedAt: incoming.updatedAt)
         }
-        var shelf = merge(local?.shelf ?? (local == nil ? nil : .never), incomingShelf) ?? .never
-        if text.isVaultNote { shelf.name = nil }
-        text.shelf = shelf
+        text.shelf = merge(local?.shelf ?? (local == nil ? nil : .never), incomingShelf) ?? .never
         return text
     }
 }

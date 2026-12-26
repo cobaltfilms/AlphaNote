@@ -43,8 +43,8 @@ enum ShelfChoice: Hashable, Sendable {
 }
 
 /// La barre des rayons : ce qu'elle montre et dans quel ordre. `themes` est
-/// uuid → rayon choisi ou proposé (`ThemeSorter`). Une note du coffre n'a
-/// jamais de rayon : elle n'est que dans « Toutes ». Mêmes règles qu'Android
+/// uuid → rayon choisi ou proposé (`ThemeSorter`). Une note du coffre est dans
+/// son rayon comme les autres, coffre fermé compris. Mêmes règles qu'Android
 /// (`domain/ShelfBar.kt`), vérifiées par docs/vectors/shelf-bar-v1.json.
 enum ShelfBar {
     struct Entry: Equatable, Sendable, Identifiable {
@@ -59,19 +59,19 @@ enum ShelfBar {
     static let maxVisible = 8
 
     static func shelf(of note: Note, themes: [String: String]) -> String? {
-        note.isVault ? nil : note.shelf ?? themes[note.uuid]
+        note.shelf ?? themes[note.uuid]
     }
 
     static func contains(_ note: Note, in choice: ShelfChoice, themes: [String: String]) -> Bool {
         switch choice {
         case .all: return true
-        case .unsorted: return !note.isVault && shelf(of: note, themes: themes) == nil
+        case .unsorted: return shelf(of: note, themes: themes) == nil
         case let .shelf(name): return shelf(of: note, themes: themes).map(NoteThemes.key) == NoteThemes.key(name)
         }
     }
 
     /// La recherche traverse toutes les notes : texte, titre et nom du rayon.
-    /// Note du coffre : seul son titre est cherchable.
+    /// Note du coffre : son titre et son rayon seulement, jamais son texte.
     static func matches(_ note: Note, query: String, themes: [String: String]) -> Bool {
         let lower = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return true }

@@ -422,7 +422,7 @@ Chaque étape tient seule, sur les trois plateformes, avec ses tests.
     la première synchro : la ligne `thème : …` devient l'étagère, texte + 1 ms,
     envoyé une fois par le premier appareil. Taper `thème : X` reste un raccourci,
     absorbé en quittant la note ; export Markdown : dernière ligne `thème : X`,
-    relue à l'import. Coffre : jamais d'étagère. Aide : ne jamais lancer
+    relue à l'import. Coffre : jamais d'étagère (changé le 26 décembre 2026 : comme les autres). Aide : ne jamais lancer
     « Ranger avec JEV » sur une 0.7.0. Cas partagés : docs/vectors/shelves-v1.json.
 10. Texte reconnu dans une image collée : **d'accord**, ML Kit compris sur Android.
     — fait le 22 décembre 2026 (lot F) : à l'entrée d'une image (Mac : coller,

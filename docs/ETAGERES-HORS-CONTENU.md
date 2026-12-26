@@ -119,6 +119,16 @@ supprimées ne sont pas touchées : elles le seront si on les restaure.
 
 ## 5. Coffre
 
+**Remplacé le 26 décembre 2026 (demande de Paul, 0.12.0) : une note du coffre a une étagère
+comme les autres**, visible dans son rayon même coffre fermé. Le nom de l'étagère est donc
+en clair, comme le titre. Passer au coffre ne touche plus à l'étagère. JEV ne reçoit
+toujours jamais une note du coffre : l'exclusion est dans
+`ThemeClassificationFeature.candidates`, plus dans la barre des rayons. Une 0.11.0 qui lit
+une telle note garde la date sans le nom ; à égalité de date le nom l'emporte, et les
+fichiers des notes du coffre sont relus une fois après la mise à jour
+(`NextcloudSyncState.forgetVaultNotes`). Une 0.11.0 qui met une note au coffre retire
+encore son étagère partout. Règle d'origine, pour mémoire :
+
 Aujourd'hui une note du coffre n'a jamais de thème : NoteStore.swift:549 et
 ThemeClassificationFeature.swift:56 l'excluent, et ThemeSorter aussi (NoteStore.swift:564).
 Le nom d'une étagère (« Argent & papiers ») dit déjà quelque chose. La règle :

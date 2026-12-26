@@ -754,9 +754,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Rayons ----
 
-    /** Rayons de [notes], choisis ou proposés. Une note sécurisée n'est jamais classée : son texte est chiffré. */
+    /** Rayons de [notes], choisis ou proposés. */
     private suspend fun themesOf(notes: List<Note>): Map<String, String> {
-        val items = notes.filter { !it.isVault }.map { ThemeSorter.Item(it.uuid, it.title, it.content, it.keyword, it.shelfName) }
+        val items = notes.map(ThemeSorter::item)
         return withContext(Dispatchers.Default) { ThemeSorter.assign(items) }
     }
 
@@ -779,7 +779,6 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         val note = notes.firstOrNull { it.id == pending.noteId } ?: return
         if (EmptyNotes.isDisposable(note)) return
         _pendingShelf.value = null
-        if (note.isVault) return
         viewModelScope.launch {
             val saved = repository.filePending(note.id, pending.name) ?: return@launch
             showFiled(listOf(saved))
@@ -814,10 +813,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
      * ([NoteRepository.setShelf]) : ni le texte, ni la date de la note. Une
      * ligne « thème : … » tapée et pas encore absorbée l'est d'abord, puis le
      * rayon choisi l'emporte. Un nom déjà pris (« cuisine ») garde son
-     * écriture (« Cuisine »).
+     * écriture (« Cuisine »). Une note du coffre se range aussi coffre fermé.
      */
     fun fileNote(note: Note, shelf: String?) {
-        if (note.isVault) { showToast("Une note du coffre n'a jamais de rayon."); return }
         if (_pendingShelf.value?.noteId == note.id) {
             _pendingShelf.value = null
             // Encore vide, pas encore rangée : elle n'ira nulle part.
@@ -830,7 +828,6 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             flush()
             absorbTypedTheme(note.id)
             val fresh = repository.getNoteById(note.id) ?: return@launch
-            if (fresh.isVault) return@launch
             val saved = repository.setShelf(fresh, name) ?: return@launch
             showFiled(listOf(saved))
             noteChanged()

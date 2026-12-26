@@ -36,8 +36,8 @@ sealed class ShelfChoice {
 
 /**
  * La barre des rayons : ce qu'elle montre et dans quel ordre. `themes` est
- * uuid → rayon choisi ou proposé ([ThemeSorter]). Une note du coffre n'a
- * jamais de rayon : elle n'est que dans « Toutes ». Mêmes règles que côté Apple
+ * uuid → rayon choisi ou proposé ([ThemeSorter]). Une note du coffre est
+ * dans son rayon comme les autres, coffre fermé compris. Mêmes règles que côté Apple
  * (`Models/ShelfBar.swift`), vérifiées par docs/vectors/shelf-bar-v1.json.
  */
 object ShelfBar {
@@ -51,17 +51,17 @@ object ShelfBar {
     const val MAX_VISIBLE = 8
 
     fun shelf(note: Note, themes: Map<String, String>): String? =
-        if (note.isVault) null else note.shelfName ?: themes[note.uuid]
+        note.shelfName ?: themes[note.uuid]
 
     fun contains(note: Note, choice: ShelfChoice, themes: Map<String, String>): Boolean = when (choice) {
         ShelfChoice.All -> true
-        ShelfChoice.Unsorted -> !note.isVault && shelf(note, themes) == null
+        ShelfChoice.Unsorted -> shelf(note, themes) == null
         is ShelfChoice.Shelf -> shelf(note, themes)?.let(NoteThemes::key) == NoteThemes.key(choice.name)
     }
 
     /**
      * La recherche traverse toutes les notes : texte, titre et nom du rayon.
-     * Note du coffre : seul son titre est cherchable.
+     * Note du coffre : son titre et son rayon seulement, jamais son texte.
      */
     fun matches(note: Note, query: String, themes: Map<String, String>): Boolean {
         val lower = query.trim().lowercase()

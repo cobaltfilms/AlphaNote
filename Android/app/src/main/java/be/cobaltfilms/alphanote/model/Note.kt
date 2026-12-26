@@ -31,7 +31,7 @@ data class Note(
     val lastModifiedByDeviceId: String = "",
     /**
      * Étagère (thème) de la note, hors de son texte ([NoteShelves]) ; "" : pas
-     * d'étagère. Jamais de nom pour une note du coffre. Écrite seulement par
+     * d'étagère. En clair, comme le titre, même au coffre. Écrite seulement par
      * [be.cobaltfilms.alphanote.data.NoteDao.setShelf], la migration et la
      * fusion d'une synchro : une mise à jour ordinaire ne la touche pas.
      *
@@ -49,9 +49,9 @@ data class Note(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
 
-    /** Nom de l'étagère, null : aucune (jamais pour une note du coffre). */
+    /** Nom de l'étagère, null : aucune. */
     val shelfName: String?
-        get() = if (isVault || shelfUpdatedAt == null) null else NoteShelves.normalizedName(shelf)
+        get() = if (shelfUpdatedAt == null) null else NoteShelves.normalizedName(shelf)
 
     /** Note sécurisée (« vault » en première ligne, ou corps déjà chiffré). */
     val isVault: Boolean

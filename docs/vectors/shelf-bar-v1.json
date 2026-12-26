@@ -1,8 +1,8 @@
 {
- "description": "Barre des rayons (ShelfBar, Swift et Kotlin) : ordre, nombres, rayons montrés, note du coffre dans « Toutes » seulement.",
+ "description": "Barre des rayons (ShelfBar, Swift et Kotlin) : ordre, nombres, rayons montrés ; une note du coffre compte dans son rayon, ou dans « Sans rayon ».",
  "cases": [
   {
-   "name": "du plus rempli au moins rempli, archives non comptées, sans le coffre",
+   "name": "du plus rempli au moins rempli, archives non comptées, coffre compris",
    "notes": [
     {
      "uuid": "a",
@@ -62,11 +62,57 @@
      1
     ]
    ],
-   "unsorted": 1,
+   "unsorted": 2,
    "visible": [
     "Voyage",
     "Cuisine",
     "Loisirs"
+   ]
+  },
+  {
+   "name": "une note du coffre est dans son rayon, même seule",
+   "notes": [
+    {
+     "uuid": "a",
+     "theme": "Cuisine"
+    },
+    {
+     "uuid": "b",
+     "theme": "Banque",
+     "vault": true
+    },
+    {
+     "uuid": "c",
+     "theme": "Banque",
+     "vault": true
+    },
+    {
+     "uuid": "d",
+     "vault": true
+    },
+    {
+     "uuid": "e",
+     "theme": "Clés",
+     "vault": true,
+     "archived": true
+    }
+   ],
+   "previous": [],
+   "choice": "all",
+   "entries": [
+    [
+     "Banque",
+     2
+    ],
+    [
+     "Cuisine",
+     1
+    ]
+   ],
+   "unsorted": 1,
+   "visible": [
+    "Banque",
+    "Cuisine"
    ]
   },
   {
@@ -134,7 +180,7 @@
      3
     ]
    ],
-   "unsorted": 1,
+   "unsorted": 2,
    "visible": [
     "Loisirs",
     "Cuisine",
@@ -206,7 +252,7 @@
      0
     ]
    ],
-   "unsorted": 1,
+   "unsorted": 2,
    "visible": [
     "Voyage",
     "Cuisine",

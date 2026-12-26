@@ -19,7 +19,7 @@ struct Note: Codable, Identifiable, Equatable {
     var createdAt: Date
     var updatedAt: Date
     /// Étagère (thème) de la note, hors de son texte (`NoteShelves`). Nil :
-    /// pas d'étagère. Jamais de nom pour une note du coffre.
+    /// pas d'étagère. En clair, comme le titre, même pour une note du coffre.
     var shelf: String?
     /// Date du dernier rangement, nil : jamais rangée. Ranger ne touche ni
     /// `updatedAt` ni `lastModifiedByDeviceId`.
@@ -181,7 +181,7 @@ extension Note: TableRecord, FetchableRecord, MutablePersistableRecord {
         container["aiLastProcessedAt"] = aiLastProcessedAt
         container["createdAt"] = createdAt
         container["updatedAt"] = updatedAt
-        container["shelf"] = isVault ? nil : shelf
+        container["shelf"] = shelf
         container["shelfUpdatedAt"] = shelfUpdatedAt
     }
 
@@ -271,7 +271,6 @@ extension Note {
             newNote.updatedAt = Date()
         }
         newNote.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
-        if newNote.isVault { newNote.shelf = nil }
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             try dbQueue.write { db in
@@ -293,40 +292,25 @@ extension Note {
         do {
             try dbQueue.write { db in
                 try updated.update(db, columns: columnsExceptShelf)
-                if updated.isVault, let id = updated.id { try clearShelfOfVaultNote(db, id: id, now: updated.updatedAt) }
             }
         } catch {
             print("[Note] update error: \(error)")
         }
     }
 
-    /// Une note qui passe au coffre perd son étagère, datée de maintenant (et
-    /// après le rangement d'avant, `NoteShelves.stamp`) pour que le retrait se
-    /// propage. Rien quand elle n'en avait pas.
-    private static func clearShelfOfVaultNote(_ db: Database, id: Int64, now: Date) throws {
-        guard let row = try Row.fetchOne(db, sql: "SELECT shelfUpdatedAt FROM note WHERE id = ? AND shelf IS NOT NULL",
-                                         arguments: [id]) else { return }
-        let previous = Date.fromDatabaseValue(row[0] as DatabaseValue)
-        try db.execute(
-            sql: "UPDATE note SET shelf = NULL, shelfUpdatedAt = ? WHERE id = ?",
-            arguments: [NoteShelves.stamp(now: now, after: previous), id]
-        )
-    }
-
     /// Range la note (`nil` : la retire de son étagère). Seuls `shelf` et
     /// `shelfUpdatedAt` changent : ni le texte, ni `updatedAt`, ni
     /// `lastModifiedByDeviceId` — pas de conflit de texte. La date est `now`,
-    /// et toujours après le rangement d'avant (`NoteShelves.stamp`). Une note
-    /// du coffre n'est jamais rangée. Faux : rien n'a changé (même étagère,
-    /// coffre, note absente).
+    /// et toujours après le rangement d'avant (`NoteShelves.stamp`). Vaut aussi
+    /// pour une note du coffre, ouvert ou non : son texte scellé ne bouge pas.
+    /// Faux : rien n'a changé (même étagère, note absente).
     @discardableResult
     static func setShelf(_ name: String?, forUUID uuid: String, at now: Date = Date()) -> Bool {
         let shelf = NoteShelves.normalizedName(name)
         let dbQueue = DatabaseManager.shared.getDBQueue()
         do {
             return try dbQueue.write { db -> Bool in
-                guard let row = try Note.filter(Column("uuid") == uuid).fetchOne(db), !row.isVault,
-                      row.shelf != shelf else { return false }
+                guard let row = try Note.filter(Column("uuid") == uuid).fetchOne(db), row.shelf != shelf else { return false }
                 try db.execute(
                     sql: "UPDATE note SET shelf = ?, shelfUpdatedAt = ? WHERE uuid = ?",
                     arguments: [shelf, NoteShelves.stamp(now: now, after: row.shelfUpdatedAt), uuid]
@@ -424,7 +408,6 @@ extension Note {
                     """,
                     arguments: [typed.content, typed.keyword, Date(), DeviceIdentity.currentDeviceID, id]
                 )
-                if typed.isVault { try clearShelfOfVaultNote(db, id: id, now: Date()) }
             }
         } catch {
             print("[Note] updateText error: \(error)")

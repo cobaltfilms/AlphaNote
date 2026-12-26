@@ -1,6 +1,7 @@
 package be.cobaltfilms.alphanote.domain
 
 import be.cobaltfilms.alphanote.model.Note
+import be.cobaltfilms.alphanote.vault.VaultEnvelope
 import java.text.BreakIterator
 import java.text.Normalizer
 import kotlin.math.ln
@@ -185,6 +186,14 @@ object NoteThemes {
 object ThemeSorter {
     /** [shelf] : l'étagère de la note ([be.cobaltfilms.alphanote.model.Note.shelfName]), le thème choisi ; null : à proposer. */
     data class Item(val uuid: String, val title: String, val content: String, val keyword: String, val shelf: String? = null)
+
+    /**
+     * Ce que le classement lit d'une note. Au coffre : son titre seul, déjà en
+     * clair, jamais son texte. Un en-tête « vault » nu n'est pas un titre.
+     */
+    fun item(note: Note): Item =
+        if (!note.isVault) Item(note.uuid, note.title, note.content, note.keyword, note.shelfName)
+        else Item(note.uuid, note.effectiveTitle.takeUnless { it == VaultEnvelope.KEYWORD }.orEmpty(), "", VaultEnvelope.KEYWORD, note.shelfName)
 
     /** Ressemblance minimale avec les notes d'un thème pour le rejoindre. */
     const val EXAMPLE_THRESHOLD = 0.22

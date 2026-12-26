@@ -67,6 +67,8 @@ class SyncEngine(
     private val etagStore = ETagStore(context.applicationContext)
     private val signatureStore = ETagStore(context.applicationContext, name = "alphanote_sync_signatures")
     private val versionStore = ETagStore(context.applicationContext, name = "alphanote_sync_versions")
+    /** Comptes dont les notes du coffre ont été relues avec leur rayon. */
+    private val vaultShelvesRead = context.applicationContext.getSharedPreferences("alphanote_sync_vault_shelves", Context.MODE_PRIVATE)
     private val notes = RepositoryNoteSource(context.applicationContext, repository)
     private val attachmentSync = AttachmentSync(context.applicationContext)
     private var engineScope: CoroutineScope? = null
@@ -210,6 +212,8 @@ class SyncEngine(
             val client = makeClient()
             val etagScope = "${settings.nextcloudUsername.trim()}@${settings.nextcloudServerUrl.trim()}"
             val syncState = NextcloudSyncState(etagStore.load(etagScope), signatureStore.load(etagScope), versionStore.load(etagScope))
+            val rereadVault = !vaultShelvesRead.getBoolean(etagScope, false)
+            if (rereadVault) syncState.forgetVaultNotes(repository.getAllIncludingDeleted())
             val syncTimestamp = System.currentTimeMillis()
             val pass = NextcloudNotesPass(client, notes, DeviceIdentity.currentDeviceId(appContext)) { progress ->
                 saveState(etagScope, progress) // progression gardée si on est coupé
@@ -219,6 +223,7 @@ class SyncEngine(
             } finally {
                 saveState(etagScope, syncState)
             }
+            if (rereadVault) vaultShelvesRead.edit().putBoolean(etagScope, true).apply()
 
             settingsRepository.markLastSync(syncTimestamp)
             // Les notes reçues portent peut-être des rappels : on reprogramme les alarmes
@@ -371,6 +376,15 @@ class NextcloudSyncState(
         etags.remove(uuid)
         signatures.remove(uuid)
         versions.remove(uuid)
+    }
+
+    /**
+     * Jusqu'à la 0.11.0, le rayon reçu pour une note du coffre était ignoré
+     * ici, et son fichier retenu comme lu : il ne serait plus jamais relu. Une
+     * fois par compte, ces fichiers le sont donc de nouveau.
+     */
+    fun forgetVaultNotes(notes: List<Note>) {
+        for (note in notes) if (note.isVault) forget(note.uuid)
     }
 }
 

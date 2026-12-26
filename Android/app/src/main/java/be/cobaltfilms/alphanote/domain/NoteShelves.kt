@@ -22,8 +22,6 @@ class ShelfState(name: String?, updatedAt: Long?) {
     /** Date du dernier rangement (ms), null : jamais rangée. */
     val updatedAt: Long? = updatedAt
 
-    fun withName(newName: String?): ShelfState = ShelfState(newName, updatedAt)
-
     override fun equals(other: Any?): Boolean = other is ShelfState && other.name == name && other.updatedAt == updatedAt
     override fun hashCode(): Int = (name?.hashCode() ?: 0) * 31 + (updatedAt?.hashCode() ?: 0)
     override fun toString(): String = "ShelfState(name=$name, updatedAt=$updatedAt)"
@@ -214,23 +212,19 @@ object NoteShelves {
      * ([merge]). Une copie écrite par une 0.7.0 (sans les clés) qui gagne et
      * porte une nouvelle ligne de thème : la ligne est absorbée (texte + 1 ms,
      * même appareil), et ne remplace l'étagère que si sa version est plus
-     * récente. Une note du coffre n'a jamais de nom d'étagère.
+     * récente. Une note du coffre garde la sienne, comme les autres.
      */
     fun mergedVersion(local: CloudNoteDto?, incoming: CloudNoteDto): CloudNoteDto {
-        var received = incoming
-        val receivedShelf = received.shelf
-        if (received.isVaultNote && receivedShelf != null) received = received.copy(shelf = receivedShelf.withName(null))
-        val textFromIncoming = local == null || SyncMergePolicy.isStrictlyNewer(received, local)
-        var text = if (textFromIncoming || local == null) received else local
-        var incomingShelf = received.shelf
-        if (textFromIncoming && received.shelf == null && !received.isDeleted && !received.isVaultNote) {
-            absorb(received.content, previous = local?.content)?.let { absorbed ->
-                text = text.withText(absorbed.content, received.updatedAt + 1)
-                incomingShelf = ShelfState(absorbed.shelf, received.updatedAt)
+        val textFromIncoming = local == null || SyncMergePolicy.isStrictlyNewer(incoming, local)
+        var text = if (textFromIncoming || local == null) incoming else local
+        var incomingShelf = incoming.shelf
+        if (textFromIncoming && incoming.shelf == null && !incoming.isDeleted && !incoming.isVaultNote) {
+            absorb(incoming.content, previous = local?.content)?.let { absorbed ->
+                text = text.withText(absorbed.content, incoming.updatedAt + 1)
+                incomingShelf = ShelfState(absorbed.shelf, incoming.updatedAt)
             }
         }
-        var shelf = merge(local?.shelf ?: (if (local == null) null else ShelfState.NEVER), incomingShelf) ?: ShelfState.NEVER
-        if (text.isVaultNote) shelf = shelf.withName(null)
+        val shelf = merge(local?.shelf ?: (if (local == null) null else ShelfState.NEVER), incomingShelf) ?: ShelfState.NEVER
         return text.copy(shelf = shelf)
     }
 }

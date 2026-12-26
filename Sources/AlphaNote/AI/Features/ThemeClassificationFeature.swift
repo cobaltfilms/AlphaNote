@@ -63,7 +63,7 @@ struct ThemeClassificationFeature {
     /// sensible, même si `themes` est en retard sur le texte.
     static func candidates(_ notes: [Note], themes: [String: String]) -> [Note] {
         notes.filter { note in
-            !note.isDeleted && ShelfBar.contains(note, in: .unsorted, themes: themes)
+            !note.isDeleted && !note.isVault && ShelfBar.contains(note, in: .unsorted, themes: themes)
                 && !NoteOrganizer.meaningfulLines(note).isEmpty
                 && !SensitiveText.isSensitive(title: note.title, content: note.content)
         }
@@ -88,7 +88,7 @@ struct ThemeClassificationFeature {
             + "un mot de passe ou un numéro sensible."
     }
 
-    static let nothingToSend = "Rien à envoyer : les notes sans rayon sont vides ou contiennent une donnée sensible, ou tout est déjà rangé."
+    static let nothingToSend = "Rien à envoyer : les notes sans rayon sont vides, au coffre ou contiennent une donnée sensible, ou tout est déjà rangé."
 
     /// Bilan : « 3 notes rangées (Voyage 2, Loisirs 1), 2 laissées sans rayon. »
     static func summary(shelves names: [String], unsorted: Int, failed: Int) -> String {

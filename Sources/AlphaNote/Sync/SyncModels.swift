@@ -34,8 +34,7 @@ struct CloudNoteDTO: Codable, Equatable {
         self.createdAt = Self.wholeMilliseconds(note.createdAt)
         self.updatedAt = Self.wholeMilliseconds(note.updatedAt)
         self.lastModifiedByDeviceId = note.lastModifiedByDeviceId
-        // Une note du coffre n'a jamais de nom d'étagère en clair, ni en base ni sur le fil.
-        self.shelf = ShelfState(name: note.isVault ? nil : note.shelf, updatedAt: note.shelfUpdatedAt)
+        self.shelf = ShelfState(name: note.shelf, updatedAt: note.shelfUpdatedAt)
     }
 
     private init(copying other: CloudNoteDTO, content: String, keyword: String, updatedAt: Date) {
@@ -98,9 +97,7 @@ struct CloudNoteDTO: Codable, Equatable {
             // Un nom illisible (autre type) vaut « pas d'étagère », pas une note refusée.
             let name = (try? container.decodeIfPresent(String.self, forKey: .shelf)) ?? nil
             let date = try container.decodeIfPresent(Date.self, forKey: .shelfUpdatedAt)
-            let vault = keyword == VaultEnvelope.keyword || VaultEnvelope.isSealed(content)
-            // Reçue pour une note du coffre : le nom est ignoré.
-            shelf = ShelfState(name: vault ? nil : name, updatedAt: date)
+            shelf = ShelfState(name: name, updatedAt: date)
         } else {
             shelf = nil
         }
@@ -123,8 +120,7 @@ struct CloudNoteDTO: Codable, Equatable {
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(updatedAt, forKey: .updatedAt)
         try container.encode(lastModifiedByDeviceId, forKey: .lastModifiedByDeviceId)
-        let name = isVaultNote ? nil : shelf?.name
-        if let name { try container.encode(name, forKey: .shelf) } else { try container.encodeNil(forKey: .shelf) }
+        if let name = shelf?.name { try container.encode(name, forKey: .shelf) } else { try container.encodeNil(forKey: .shelf) }
         if let date = shelf?.updatedAt { try container.encode(date, forKey: .shelfUpdatedAt) } else { try container.encodeNil(forKey: .shelfUpdatedAt) }
     }
 
@@ -145,7 +141,7 @@ struct CloudNoteDTO: Codable, Equatable {
             lastModifiedByDeviceId: lastModifiedByDeviceId,
             createdAt: createdAt,
             updatedAt: updatedAt,
-            shelf: isVaultNote ? nil : known.name,
+            shelf: known.name,
             shelfUpdatedAt: known.updatedAt
         )
     }

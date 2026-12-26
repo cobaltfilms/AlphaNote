@@ -2,6 +2,7 @@ package be.cobaltfilms.alphanote.domain
 
 import be.cobaltfilms.alphanote.ai.NoteMode
 import be.cobaltfilms.alphanote.model.Note
+import be.cobaltfilms.alphanote.vault.VaultEnvelope
 
 /**
  * Lecture du Markdown d'une note de texte (port de `Models/NoteMarkdown.swift`,
@@ -138,8 +139,19 @@ object NoteMarkdown {
 
     private const val KEPT_NOTES = 500
 
-    /** Les notes de texte ; les autres modes et le coffre ont leur propre affichage. */
-    fun applies(note: Note, isVault: Boolean = note.isVault): Boolean = !isVault && NoteMode.fromKeyword(note.keyword) == NoteMode.PLAIN
+    /** Les notes de texte, au coffre ou non ; les autres modes ont leur propre affichage. */
+    fun applies(note: Note): Boolean = NoteMode.fromKeyword(note.keyword).let { it == NoteMode.PLAIN || it == NoteMode.VAULT }
+
+    /**
+     * Le texte à interpréter. Note du coffre (déchiffrée) : sans sa ligne
+     * « vault: … », déjà montrée comme titre. Une ligne vide la remplace, pour
+     * que les cases gardent leur numéro de ligne ([toggledTask]).
+     */
+    fun body(text: String, inVault: Boolean): String {
+        if (!inVault) return text
+        val header = VaultEnvelope.header(text)
+        return if (Note.detectedKeyword(header) == VaultEnvelope.KEYWORD) text.substring(header.length) else text
+    }
 
     /** [raw] : notes montrées interprétées sur cet appareil (réglage local, pas dans la note). */
     fun isInterpreted(uuid: String, raw: String): Boolean = uuid in raw.split(",")

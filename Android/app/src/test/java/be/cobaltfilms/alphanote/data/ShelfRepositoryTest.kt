@@ -5,6 +5,8 @@ import be.cobaltfilms.alphanote.ai.WritingFeature
 import be.cobaltfilms.alphanote.domain.ExternalText
 import be.cobaltfilms.alphanote.domain.ListModeFormatter
 import be.cobaltfilms.alphanote.domain.NoteShelves
+import be.cobaltfilms.alphanote.domain.ShelfChoice
+import be.cobaltfilms.alphanote.domain.ShelfBar
 import be.cobaltfilms.alphanote.domain.ShelfState
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.sync.CloudNoteDto
@@ -19,7 +21,7 @@ import java.io.File
 
 /**
  * Étagères côté base (Lot E) : ranger ne touche que l'étagère, une mise à jour
- * ordinaire ne la ramène pas en arrière, le coffre n'en a jamais, la synchro
+ * ordinaire ne la ramène pas en arrière, le coffre la garde, la synchro
  * l'écrit, la création absorbe une ligne, l'export Markdown la remet en
  * dernière ligne.
  */
@@ -75,12 +77,11 @@ class ShelfRepositoryTest {
         assertNull(repository.getNoteById(empty.id)!!.shelfName)
         repository.saveTypedText(empty.copy(content = "T"))
         assertEquals("Cuisine", repository.filePending(empty.id, "Cuisine")!!.shelfName)
-        // Déjà rangée ailleurs, ou au coffre : pas touchée.
+        // Déjà rangée ailleurs : pas touchée.
         assertNull(repository.filePending(empty.id, "Voyage"))
         assertEquals("Cuisine", repository.getNoteById(empty.id)!!.shelfName)
         val vault = stored("vault\nsecret")
-        assertNull(repository.filePending(vault.id, "Cuisine"))
-        assertNull(repository.getNoteById(vault.id)!!.shelfName)
+        assertEquals("Cuisine", repository.filePending(vault.id, "Cuisine")!!.shelfName)
     }
 
     @Test fun undoGivesTheOldShelfBackUnlessTheNoteMovedSince() = runTest {
@@ -98,24 +99,26 @@ class ShelfRepositoryTest {
         assertEquals("Loisirs", repository.getNoteById(other.id)!!.shelfName)
     }
 
-    @Test fun aNoteMovedIntoTheVaultLosesItsShelf() = runTest {
+    @Test fun aNoteMovedIntoTheVaultKeepsItsShelfAndCanBeFiled() = runTest {
         val typed = stored("Codes\n1234")
         repository.setShelf(typed, "Argent & papiers", now = 5_000)
-        val saved = repository.saveTypedText(repository.getNoteById(typed.id)!!.copy(content = "vault\nCodes\n1234"))
-        val row = repository.getNoteById(typed.id)!!
-        assertEquals("", row.shelf)
-        assertEquals(saved.updatedAt, row.shelfUpdatedAt)
-
-        val updated = stored("Banque")
-        repository.setShelf(updated, "Argent & papiers", now = 5_000)
-        repository.updateNote(repository.getNoteById(updated.id)!!.copy(content = "vault: Banque\nANVAULT1.xxx", keyword = "vault"))
-        assertEquals("", repository.getNoteById(updated.id)!!.shelf)
-        assertNotNull(repository.getNoteById(updated.id)!!.shelfUpdatedAt)
-        // Une note du coffre ne se range pas, et n'écrit jamais de nom sur le fil.
-        assertNull(repository.setShelf(repository.getNoteById(updated.id)!!, "Banque"))
-        assertNull(CloudNoteDto.fromNote(repository.getNoteById(updated.id)!!.copy(shelf = "Banque")).shelf?.name)
-        // Ni n'est candidate à JEV.
-        assertTrue(ThemeClassificationFeature.candidates(listOf(repository.getNoteById(updated.id)!!), emptyMap()).isEmpty())
+        repository.saveTypedText(repository.getNoteById(typed.id)!!.copy(content = "vault\nCodes\n1234"))
+        repository.updateNote(repository.getNoteById(typed.id)!!.copy(content = "vault: Banque\nANVAULT1.xxx", keyword = "vault"))
+        val sealed = repository.getNoteById(typed.id)!!
+        assertEquals("Argent & papiers", sealed.shelfName)
+        // Chiffrer n'est pas ranger.
+        assertEquals(5_000L, sealed.shelfUpdatedAt)
+        // Rangée au coffre : le texte scellé et sa date ne bougent pas.
+        val filed = repository.setShelf(sealed, "Banque")!!
+        assertEquals("Banque", filed.shelfName)
+        assertEquals(sealed.content, repository.getNoteById(typed.id)!!.content)
+        assertEquals(sealed.updatedAt, repository.getNoteById(typed.id)!!.updatedAt)
+        assertEquals("Banque", CloudNoteDto.fromNote(filed).shelf?.name)
+        assertEquals("Banque", repository.duplicateNote(stored("Tarte").also { repository.setShelf(it, "Banque") })!!.shelfName)
+        // Sans rayon, elle n'est jamais candidate à JEV.
+        val unsorted = repository.setShelf(filed, null)!!
+        assertTrue(ShelfBar.contains(unsorted, ShelfChoice.Unsorted, emptyMap()))
+        assertTrue(ThemeClassificationFeature.candidates(listOf(unsorted), emptyMap()).isEmpty())
     }
 
     @Test fun syncWritesTheMergedShelf() = runTest {
@@ -140,7 +143,7 @@ class ShelfRepositoryTest {
         val copy = repository.duplicateNote(repository.getNoteById(created.id)!!)!!
         assertEquals("Tarte", copy.content)
         assertEquals("Cuisine", repository.getNoteById(copy.id)!!.shelfName)
-        // Une note du coffre ne perd pas sa ligne et n'a pas d'étagère.
+        // Une ligne de thème d'une note du coffre reste du texte.
         val vault = repository.createNote("vault: X\nthème : Cuisine")
         assertEquals("vault: X\nthème : Cuisine", vault.content)
         assertEquals("", vault.shelf)
@@ -204,11 +207,6 @@ class ShelfRepositoryTest {
         // Ligne tapée absorbée.
         repository.saveTypedText(repository.getNoteById(note.id)!!.copy(content = "Tarte\nthème : Goûters"))
         assertEquals(future + 2, repository.absorbTypedThemeLine(note.id, baseline = "Tarte", now = 6_000)!!.shelfUpdatedAt)
-        // Passage au coffre : le retrait aussi.
-        repository.saveTypedText(repository.getNoteById(note.id)!!.copy(content = "vault\nTarte"))
-        val row = repository.getNoteById(note.id)!!
-        assertEquals("", row.shelf)
-        assertEquals(future + 3, row.shelfUpdatedAt)
     }
 
     // ---- Notes à mode, notes vides ----
@@ -265,7 +263,7 @@ class ShelfRepositoryTest {
         // Réimport : la ligne finale redevient l'étagère, le texte revient tel quel.
         val body = md.substringBefore("\n\n---").substringAfter("\n\n")
         assertEquals(NoteShelves.Absorbed("Repérage\n![image](att:p.jpg)", "Tournage"), NoteShelves.finalLine(body))
-        // Une note du coffre n'exporte jamais de nom.
+        // L'export d'une note du coffre reste son texte scellé, sans ligne ajoutée.
         assertTrue(!NoteViewModel.markdownExport(listOf(Note(content = "vault\nx", keyword = "vault", shelf = "Banque"))).contains("thème"))
     }
 

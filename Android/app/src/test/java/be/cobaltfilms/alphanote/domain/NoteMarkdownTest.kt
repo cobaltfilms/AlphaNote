@@ -68,6 +68,18 @@ class NoteMarkdownTest {
         assertTrue(NoteMarkdown.isInterpreted("n599", many))
     }
 
+    /** Note du coffre ouverte : sans sa ligne « vault: … », et la case cochée est la bonne dans le texte entier. */
+    @Test fun aVaultNoteIsInterpretedWithoutItsHeader() {
+        val text = "vault: Visa\n# Codes\n- [ ] appeler"
+        val blocks = NoteMarkdown.blocks(NoteMarkdown.body(text, inVault = true))
+        assertEquals(listOf(NoteMarkdown.Kind.HEADING, NoteMarkdown.Kind.TASK), blocks.map { it.kind })
+        assertEquals("vault: Visa\n# Codes\n- [x] appeler", NoteMarkdown.toggledTask(text, blocks[1].line))
+        assertEquals("", NoteMarkdown.body("vault: Visa", inVault = true))
+        assertEquals(text, NoteMarkdown.body(text, inVault = false))
+        assertTrue(NoteMarkdown.applies(Note(content = text, keyword = "vault")))
+        assertTrue(!NoteMarkdown.applies(Note(content = "list\n- pain", keyword = "list")))
+    }
+
     @Test fun automaticTitleLosesItsHeadingMark() {
         val titles = root.getJSONArray("titles")
         for (index in 0 until titles.length()) {

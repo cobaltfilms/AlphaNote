@@ -101,22 +101,9 @@ interface NoteDao {
     /**
      * Range (ou retire, [shelf] vide) : l'étagère et sa date seulement. Ni le
      * texte, ni `updatedAt`, ni `lastModifiedByDeviceId` : pas de conflit de texte.
-     * Le coffre est vérifié par [NoteRepository.setShelf], qui relit la ligne
-     * dans la même transaction (une note du coffre n'a jamais d'étagère).
      */
     @Query("UPDATE note SET aiSummary = :shelf, aiLastProcessedAt = :at WHERE id = :id")
     suspend fun setShelf(id: Long, shelf: String, at: Long): Int
-
-    /**
-     * Une note qui passe au coffre perd son étagère, datée de [now] (et après
-     * le rangement d'avant, NoteShelves.stamp) pour que le retrait se propage.
-     * Rien quand elle n'en avait pas.
-     */
-    @Query("""
-        UPDATE note SET aiSummary = '', aiLastProcessedAt = MAX(:now, COALESCE(aiLastProcessedAt + 1, :now))
-        WHERE id = :id AND aiSummary != ''
-    """)
-    suspend fun clearShelf(id: Long, now: Long): Int
 
     /**
      * Migration des étagères (NoteShelves.migrated) : seulement une note jamais

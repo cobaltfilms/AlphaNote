@@ -204,7 +204,7 @@ ISO 8601 à la milliseconde). Depuis le Lot E (étagères hors du texte), il por
 aussi `shelf` (nom de l'étagère ou `null`) et `shelfUpdatedAt` (date du dernier
 rangement ou `null`), toujours écrits, `null` compris ; une note sans ces deux
 clés vient d'une 0.7.0, qui ignore les clés inconnues (docs/ETAGERES-HORS-CONTENU.md,
-docs/vectors/shelves-v1.json). Une note du coffre n'a jamais de nom d'étagère. L'UUID doit être un identifiant
+docs/vectors/shelves-v1.json). Depuis la 0.12.0, une note du coffre a une étagère comme les autres, en clair comme son titre (une version plus ancienne ignore ce nom). L'UUID doit être un identifiant
 (`^[a-z0-9_-]{1,100}$`, en minuscules : le disque d'un Mac ne distingue pas la
 casse) et égal à celui du chemin, sinon `400`. Une note de
 plus de 5 Mio est refusée ; le téléphone la saute et synchronise les autres.

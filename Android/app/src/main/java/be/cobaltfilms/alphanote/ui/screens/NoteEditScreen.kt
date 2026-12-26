@@ -349,8 +349,10 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
     }
 
     // Texte brut ou Markdown interprété : choix gardé pour chaque note, sur cet appareil.
-    val hasMarkdownSwitch = note != null && NoteMarkdown.applies(note, vaultNote)
-    val interpreted = note != null && hasMarkdownSwitch && editorValue.text.isNotBlank() && NoteMarkdown.isInterpreted(note.uuid, settings.markdownNotes)
+    // Une note du coffre l'a aussi, une fois ouverte.
+    val hasMarkdownSwitch = note != null && NoteMarkdown.applies(note) && !VaultNotes.showsLockScreen(vaultNote, note, vaultUnlocked)
+    val markdownBody = if (hasMarkdownSwitch) NoteMarkdown.body(editorValue.text, vaultNote) else ""
+    val interpreted = note != null && markdownBody.isNotBlank() && NoteMarkdown.isInterpreted(note.uuid, settings.markdownNotes)
 
     val awaitedShelf = pendingShelf?.takeIf { it.noteId == note?.id && note?.shelfName == null }?.name
 
@@ -439,7 +441,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                                 leadingIcon = { Icon(Icons.Default.AddPhotoAlternate, null, tint = palette.accent) },
                                 onClick = { menu = false; pickImage.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
                             )
-                            if (!vaultNote) DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
+                            DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, leadingIcon = { Icon(Icons.Default.Label, null, tint = palette.accent) }, onClick = { menu = false; showTheme = true })
                             DropdownMenuItem(text = { Text(if (note.isPinned) "Désépingler" else "Épingler") }, onClick = { menu = false; viewModel.togglePin(note) })
                             DropdownMenuItem(text = { Text("Renommer…") }, onClick = { menu = false; renaming = true })
                             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; viewModel.duplicate(note) })
@@ -453,18 +455,16 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
 
             if (note == null) return@Column
 
-            if (!vaultNote) {
-                // Le rayon sous le titre : on voit où est la note, on touche pour la ranger.
-                Row(
-                    modifier = Modifier.fillMaxWidth().background(palette.window).padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val chosen = note.shelfName ?: awaitedShelf
-                    ShelfTag(chosen, themes[note.uuid].takeIf { chosen == null }, onClick = { showTheme = true })
-                    if (awaitedShelf != null) Text("Elle ira dans $awaitedShelf dès la première frappe.", color = palette.secondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                    else Spacer(Modifier.weight(1f))
-                    if (hasMarkdownSwitch) MarkdownSwitch(interpreted, enabled = editorValue.text.isNotBlank(), onChange = { viewModel.setMarkdownInterpreted(note.uuid, it) })
-                }
+            // Le rayon sous le titre : on voit où est la note, on touche pour la ranger.
+            Row(
+                modifier = Modifier.fillMaxWidth().background(palette.window).padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val chosen = note.shelfName ?: awaitedShelf
+                ShelfTag(chosen, themes[note.uuid].takeIf { chosen == null }, onClick = { showTheme = true })
+                if (awaitedShelf != null) Text("Elle ira dans $awaitedShelf dès la première frappe.", color = palette.secondary, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                else Spacer(Modifier.weight(1f))
+                if (hasMarkdownSwitch) MarkdownSwitch(interpreted, enabled = markdownBody.isNotBlank(), onChange = { viewModel.setMarkdownInterpreted(note.uuid, it) })
             }
 
             if (VaultNotes.showsLockScreen(vaultNote, note, vaultUnlocked)) {
@@ -500,7 +500,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                         }
                     }
                     if (interpreted) MarkdownNoteView(
-                        editorValue.text, settings.fontSize,
+                        markdownBody, settings.fontSize,
                         onToggle = { line -> NoteMarkdown.toggledTask(editorValue.text, line)?.let { processInput(editorValue.copy(text = it)) } }
                     ) else NoteEditor(
                         value = editorValue, onValueChange = ::processInput,

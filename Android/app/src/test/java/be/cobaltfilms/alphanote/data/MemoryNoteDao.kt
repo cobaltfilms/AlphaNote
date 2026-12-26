@@ -64,13 +64,6 @@ class MemoryNoteDao : NoteDao {
         return 1
     }
 
-    override suspend fun clearShelf(id: Long, now: Long): Int {
-        val row = rows.value[id] ?: return 0
-        if (row.shelf.isEmpty()) return 0
-        write(row.copy(shelf = "", shelfUpdatedAt = maxOf(now, (row.shelfUpdatedAt ?: now - 1) + 1)))
-        return 1
-    }
-
     override suspend fun applyShelfMigration(id: Long, content: String, keyword: String, updatedAt: Long, shelf: String, shelfUpdatedAt: Long): Int {
         val row = rows.value[id] ?: return 0
         if (row.shelfUpdatedAt != null) return 0

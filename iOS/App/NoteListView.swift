@@ -404,10 +404,8 @@ struct NoteListView: View {
                 }
                 .tint(Palette.accentColor)
             }
-            if !note.isVault {
-                Button { theming = note } label: { Label("Ranger", systemImage: "tag") }
-                    .tint(Palette.swipeColor)
-            }
+            Button { theming = note } label: { Label("Ranger", systemImage: "tag") }
+                .tint(Palette.swipeColor)
         }
     }
 
@@ -423,9 +421,7 @@ struct NoteListView: View {
                 renameDraft = note.title.isEmpty ? NoteFormatting.displayTitle(note) : note.title
                 renaming = note
             } label: { Label("Renommer", systemImage: "pencil") }
-            if !note.isVault {
-                Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
-            }
+            Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
             Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
             Button { archive(note) } label: { Label("Archiver", systemImage: "archivebox") }
         }

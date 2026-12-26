@@ -632,6 +632,32 @@ final class SyncEngineTests: XCTestCase {
 
     // MARK: Note vocale en cours et suppression reçue (w2-s9)
 
+    /// Une 0.11.0 a lu le fichier d'une note du coffre rangée ailleurs et n'a
+    /// gardé que la date : après la mise à jour, le fichier est relu et le rayon arrive.
+    func testVaultShelvesIgnoredByAnOlderVersionAreReadAgain() async throws {
+        let server = FakeNextcloud()
+        let shelvedAt = CloudNoteDTO.wholeMilliseconds(t0.addingTimeInterval(60))
+        let sealed = Note(uuid: "coffre", content: "vault: Visa\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", createdAt: t0, updatedAt: t0, shelf: "Banque", shelfUpdatedAt: shelvedAt)
+        server.put(CloudNoteDTO(note: sealed))
+        _ = try await sync(server)
+        // L'état et la base tels qu'une 0.11.0 les laissait.
+        XCTAssertTrue(Note.setShelf(nil, forUUID: "coffre", at: t0))
+        var old = CloudNoteDTO(note: sealed)
+        old.shelf = ShelfState(name: nil, updatedAt: shelvedAt)
+        try await DatabaseManager.shared.getDBQueue().write { db in
+            try db.execute(sql: "UPDATE note SET shelfUpdatedAt = ? WHERE uuid = 'coffre'", arguments: [shelvedAt])
+        }
+        state.record("coffre", etag: server.etag("coffre"), version: old, at: Date())
+        _ = try await sync(server)
+        XCTAssertNil(Note.fetchByUUID("coffre")?.shelf, "fichier inchangé : pas relu")
+
+        state.forgetVaultNotes(in: Note.fetchAllIncludingDeleted())
+        let report = try await sync(server)
+        XCTAssertEqual(report.received, 1)
+        XCTAssertEqual(report.sent, 0)
+        XCTAssertEqual(Note.fetchByUUID("coffre")?.shelf, "Banque")
+    }
+
     private func audioFile(_ uuid: String) throws -> URL {
         let folder = attachmentsRoot.appendingPathComponent(uuid, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

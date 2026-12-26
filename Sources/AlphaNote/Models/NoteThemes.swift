@@ -154,6 +154,18 @@ enum ThemeSorter {
     /// Part des lignes « de terminal ou de code » qui fait une note technique.
     static let codeLineShare = 0.4
 
+    /// Ce que le classement lit d'une note. Au coffre (`inVault`) : son titre
+    /// seul, déjà en clair, jamais son texte, même quand il attend d'être
+    /// chiffré. Un en-tête « vault » nu n'est pas un titre.
+    static func item(for note: Note, inVault: Bool) -> Item {
+        guard inVault else {
+            return Item(uuid: note.uuid, title: note.title, content: note.content, keyword: note.keyword, shelf: note.shelf)
+        }
+        let title = note.effectiveTitle
+        return Item(uuid: note.uuid, title: title == VaultEnvelope.keyword ? "" : title, content: "",
+                    keyword: VaultEnvelope.keyword, shelf: note.shelf)
+    }
+
     /// uuid → thème (écrit ou proposé). Une note absente n'a pas de thème.
     static func assign(_ items: [Item]) -> [String: String] {
         var result: [String: String] = [:]

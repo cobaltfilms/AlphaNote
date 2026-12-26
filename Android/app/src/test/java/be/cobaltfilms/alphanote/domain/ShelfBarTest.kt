@@ -68,7 +68,18 @@ class ShelfBarTest {
         val vault = Note(uuid = "b", content = "vault: Banque\ncuisine", keyword = "vault")
         assertTrue(ShelfBar.matches(tart, " cuisine ", mapOf("a" to "Cuisine")))
         assertFalse(ShelfBar.matches(tart, "voyage", mapOf("a" to "Cuisine")))
-        assertFalse(ShelfBar.matches(vault, "cuisine", mapOf("b" to "Cuisine")))
+        // Le texte d'une note du coffre ne se cherche pas ; son rayon, si.
+        assertFalse(ShelfBar.matches(vault, "cuisine", mapOf("b" to "Banque")))
+        assertTrue(ShelfBar.matches(vault, "papiers", mapOf("b" to "Argent & papiers")))
+    }
+
+    /** Le texte scellé n'aide pas à classer : le titre, en clair, suffit. */
+    @Test fun aVaultNoteIsProposedAShelfFromItsTitleOnly() {
+        val item = ThemeSorter.item(Note(uuid = "a", content = "vault: Banque et assurance\nrecette farine beurre", keyword = "vault"))
+        assertEquals("Banque et assurance", item.title)
+        assertEquals("", item.content)
+        assertEquals("Argent & papiers", ThemeSorter.assign(listOf(item))["a"])
+        assertEquals("", ThemeSorter.item(Note(uuid = "b", content = "vault\nx", keyword = "vault")).title)
     }
 
     @Test fun sensitiveNoteIsProposedFirstAndTeachesNothing() {

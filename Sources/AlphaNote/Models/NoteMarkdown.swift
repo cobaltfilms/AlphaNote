@@ -148,19 +148,23 @@ enum NoteMarkdown {
     static let storageKey = "markdownNotes"
     private static let keptNotes = 500
 
-    /// Les notes de texte ; les autres modes et le coffre ont leur propre affichage.
+    /// Les notes de texte, au coffre ou non ; les autres modes ont leur propre affichage.
     static func applies(to note: Note) -> Bool {
-        !note.isVault && (NoteMode(rawValue: note.keyword) ?? .plain) == .plain
+        let mode = NoteMode(rawValue: note.keyword) ?? .plain
+        return mode == .plain || mode == .vault
     }
 
-    /// Rien à interpréter : la note s'ouvre dans l'éditeur.
-    static func isBlank(_ note: Note) -> Bool {
-        NoteAttachments.visibleText(note.content).allSatisfy(\.isWhitespace)
+    /// Le texte à interpréter. Note du coffre (déchiffrée) : sans sa ligne
+    /// « vault: … », déjà montrée comme titre. Une ligne vide la remplace, pour
+    /// que les cases gardent leur numéro de ligne (`toggledTask`).
+    static func body(of text: String, inVault: Bool) -> String {
+        guard inVault else { return text }
+        let (header, rest) = VaultEnvelope.split(text)
+        return Note.detectedKeyword(in: header) == VaultEnvelope.keyword ? rest : text
     }
 
-    static func isInterpreted(_ note: Note, in raw: String) -> Bool {
-        applies(to: note) && isInterpreted(note.uuid, in: raw) && !isBlank(note)
-    }
+    /// Rien à interpréter (`body` vide) : la note s'ouvre dans l'éditeur.
+    static func isBlank(_ body: String) -> Bool { body.allSatisfy(\.isWhitespace) }
 
     static func isInterpreted(_ uuid: String, in raw: String) -> Bool {
         raw.components(separatedBy: ",").contains(uuid)

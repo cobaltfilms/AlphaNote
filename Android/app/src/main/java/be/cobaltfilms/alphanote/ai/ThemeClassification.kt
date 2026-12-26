@@ -70,7 +70,7 @@ Réponds uniquement selon le schéma, sans rédiger. En cas de doute, fourre_tou
      * sensible, même si [themes] est en retard sur le texte.
      */
     fun candidates(notes: List<Note>, themes: Map<String, String>): List<Note> = notes.filter { note ->
-        !note.isDeleted && ShelfBar.contains(note, ShelfChoice.Unsorted, themes) &&
+        !note.isDeleted && !note.isVault && ShelfBar.contains(note, ShelfChoice.Unsorted, themes) &&
             NoteOrganizer.meaningfulLines(note).isNotEmpty() && !SensitiveText.isSensitive(note.title, note.content)
     }
 
@@ -85,7 +85,7 @@ Réponds uniquement selon le schéma, sans rédiger. En cas de doute, fourre_tou
             "un mot de passe ou un numéro sensible."
     }
 
-    const val NOTHING_TO_SEND = "Rien à envoyer : les notes sans rayon sont vides ou contiennent une donnée sensible, ou tout est déjà rangé."
+    const val NOTHING_TO_SEND = "Rien à envoyer : les notes sans rayon sont vides, au coffre ou contiennent une donnée sensible, ou tout est déjà rangé."
 
     /** Bilan : « 3 notes rangées (Voyage 2, Loisirs 1), 2 laissées sans rayon. » */
     fun summary(names: List<String>, unsorted: Int, failed: Int): String {

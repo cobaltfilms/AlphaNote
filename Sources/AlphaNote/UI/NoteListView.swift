@@ -292,15 +292,22 @@ struct NoteListView: View {
         if let note = store.currentNote { requestDelete(note) }
     }
 
-    /// Une note de texte seulement : les autres modes ont leur propre mise en forme.
+    /// Une note de texte, au coffre ou non : les autres modes ont leur propre mise en forme.
     fileprivate func toggleMarkdown() {
-        guard let note = store.currentNote, NoteMarkdown.applies(to: note) else { return }
+        guard let note = store.currentNote, let body = store.markdownBody(of: note), !NoteMarkdown.isBlank(body) else { return }
         markdownBinding(for: note).wrappedValue.toggle()
     }
 
     private func markdownBinding(for note: Note) -> Binding<Bool> {
-        Binding(get: { NoteMarkdown.isInterpreted(note, in: markdownNotes) },
+        Binding(get: { interpretedBody(of: note) != nil },
                 set: { markdownNotes = NoteMarkdown.setting($0, for: note.uuid, in: markdownNotes) })
+    }
+
+    /// Texte à montrer interprété ; nil : la note s'ouvre dans l'éditeur.
+    private func interpretedBody(of note: Note) -> String? {
+        guard NoteMarkdown.isInterpreted(note.uuid, in: markdownNotes), let body = store.markdownBody(of: note),
+              !NoteMarkdown.isBlank(body) else { return nil }
+        return body
     }
 
     fileprivate func setMode(_ mode: NoteMode?) {
@@ -501,17 +508,15 @@ struct NoteListView: View {
                     .accessibilityLabel("Réunion")
                     .accessibilityIdentifier("meetingButton")
                 }
-                if !note.isVault {
-                    let chosen = note.shelf ?? store.awaitedShelf(of: note)
-                    ShelfTag(chosen: chosen, proposed: chosen == nil ? store.theme(of: note) : nil) { themingNote = note }
-                        .frame(maxWidth: 150, alignment: .trailing)
-                        .help("Rayon de la note")
-                }
-                if NoteMarkdown.applies(to: note) {
+                let chosen = note.shelf ?? store.awaitedShelf(of: note)
+                ShelfTag(chosen: chosen, proposed: chosen == nil ? store.theme(of: note) : nil) { themingNote = note }
+                    .frame(maxWidth: 150, alignment: .trailing)
+                    .help("Rayon de la note")
+                if let body = store.markdownBody(of: note) {
                     MarkdownSwitch(isInterpreted: markdownBinding(for: note), compact: width < 620,
                                    font: .system(size: 9, weight: .bold))
-                        .disabled(NoteMarkdown.isBlank(note))
-                        .opacity(NoteMarkdown.isBlank(note) ? 0.4 : 1)
+                        .disabled(NoteMarkdown.isBlank(body))
+                        .opacity(NoteMarkdown.isBlank(body) ? 0.4 : 1)
                 }
                 modeChip(for: note)
                 noteMenu(for: note)
@@ -585,7 +590,7 @@ struct NoteListView: View {
             }
             Button { beginRename(note) } label: { Label("Renommer…", systemImage: "pencil") }
             if !note.isVault { Button { reminderNote = note } label: { Label("Rappel…", systemImage: "bell") } }
-            if !note.isVault { Button { themingNote = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") } }
+            Button { themingNote = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
             Button { store.duplicateNote(note) } label: { Label("Dupliquer", systemImage: "plus.square.on.square") }
             Button { copyNote(note) } label: { Label("Copier le contenu", systemImage: "doc.on.doc") }
                 .disabled(store.plaintext(of: note) == nil)
@@ -630,7 +635,8 @@ struct NoteListView: View {
                         .id(note.uuid)
                 case .editor:
                     // Interprété : l'éditeur reste dessous, avec son historique d'annulation.
-                    let interpreted = NoteMarkdown.isInterpreted(note, in: markdownNotes)
+                    let body = interpretedBody(of: note)
+                    let interpreted = body != nil
                     NoteEditorView(
                         text: contentBinding(for: note),
                         mode: NoteMode(rawValue: note.keyword) ?? .plain,
@@ -645,8 +651,8 @@ struct NoteListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity(interpreted ? 0 : 1)
                     .accessibilityHidden(interpreted)
-                    if interpreted {
-                        MarkdownNoteView(text: contentBinding(for: note).wrappedValue, fontSize: fontSize) { line in
+                    if let body {
+                        MarkdownNoteView(text: body, fontSize: fontSize) { line in
                             let content = contentBinding(for: note)
                             if let toggled = NoteMarkdown.toggledTask(content.wrappedValue, line: line) { content.wrappedValue = toggled }
                         }
@@ -1354,7 +1360,7 @@ struct NoteListView: View {
             Button(note.isPinned ? "Désépingler" : "Épingler") { store.togglePin(note) }
             Button("Renommer…") { beginRename(note) }
             if !note.isVault { Button("Rappel…") { reminderNote = note } }
-            if !note.isVault { Button("Ranger dans un rayon…") { themingNote = note } }
+            Button("Ranger dans un rayon…") { themingNote = note }
             Button("Dupliquer") { store.duplicateNote(note) }
             if archived {
                 Button("Désarchiver") { store.unarchiveNote(note) }

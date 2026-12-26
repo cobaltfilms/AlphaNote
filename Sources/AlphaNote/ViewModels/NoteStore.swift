@@ -338,10 +338,10 @@ final class NoteStore: ObservableObject {
         var updated = note
         updated.detectKeyword()
         forgetBarActionIfVault(updated)
-        forgetPendingShelfIfVault(updated)
         updated.updatedAt = Date()
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: false) else {
+            takePendingShelf(&updated)
             holdUntilVaultOpens(updated)
             return
         }
@@ -367,12 +367,12 @@ final class NoteStore: ObservableObject {
         var updated = note
         updated.detectKeyword()
         forgetBarActionIfVault(updated)
-        forgetPendingShelfIfVault(updated)
         updated.lastModifiedByDeviceId = DeviceIdentity.currentDeviceID
         guard let storable = storableVersion(of: updated, unseal: unseal) else {
-            // Le texte attend le coffre ; titre, épingle et archive sont
+            // Le texte attend le coffre ; titre, épingle, archive et rayon sont
             // écrits tout de suite, jamais le texte.
             Note.updateMetadata(updated)
+            takePendingShelf(&updated)
             holdUntilVaultOpens(updated)
             // Écrits, donc annoncés à la synchro comme toute modification.
             SyncEngine.shared.notifyLocalChange()
@@ -438,6 +438,24 @@ final class NoteStore: ObservableObject {
     /// ou note qui attend le coffre (sa copie est en clair).
     private func isInVault(_ note: Note) -> Bool {
         note.isVault || note.id.flatMap { heldVaultNotes[$0] } != nil
+    }
+
+    /// La ligne de la base ; si la note attend le coffre, sa copie en mémoire
+    /// (son texte n'est pas sur disque) avec le rayon de la base.
+    private func keepingHeldText(_ row: Note) -> Note {
+        guard let id = row.id, var held = heldVaultNotes[id] else { return row }
+        held.shelf = row.shelf
+        held.shelfUpdatedAt = row.shelfUpdatedAt
+        heldVaultNotes[id] = held
+        return held
+    }
+
+    /// Texte à interpréter en Markdown. Nil : un mode qui a son propre
+    /// affichage, ou une note du coffre fermée.
+    func markdownBody(of note: Note) -> String? {
+        let inVault = isInVault(note)
+        guard NoteMarkdown.applies(to: note), !inVault || vaultKeyring.isUnlocked, let text = plaintext(of: note) else { return nil }
+        return NoteMarkdown.body(of: NoteAttachments.visibleText(text), inVault: inVault)
     }
 
     /// La note n'attend plus le coffre (écrite, sortie du coffre ou
@@ -569,7 +587,7 @@ final class NoteStore: ObservableObject {
         let notes: [(uuid: String, before: String?, after: String?)]
     }
 
-    /// Rayon d'une note : choisi, sinon proposé, sinon nil (jamais pour une note du coffre).
+    /// Rayon d'une note : choisi, sinon proposé, sinon nil.
     func theme(of note: Note) -> String? { ShelfBar.shelf(of: note, themes: themeByUUID) }
 
     /// Rayon où ira cette note vide à la première frappe.
@@ -593,14 +611,9 @@ final class NoteStore: ObservableObject {
         if !added.isEmpty { shelfOrder += added }
     }
 
-    /// Au coffre : jamais de rayon, même si le texte attend l'ouverture du coffre.
-    private func forgetPendingShelfIfVault(_ note: Note) {
-        if note.isVault, pendingShelf?.noteUUID == note.uuid { pendingShelf = nil }
-    }
-
     private func takePendingShelf(_ note: inout Note) {
         // Encore vide : pas encore.
-        guard let pending = pendingShelf, pending.noteUUID == note.uuid, !note.isVault, !note.isDisposable else { return }
+        guard let pending = pendingShelf, pending.noteUUID == note.uuid, !note.isDisposable else { return }
         pendingShelf = nil
         guard note.shelf == nil, Note.setShelf(pending.name, forUUID: note.uuid), let stored = Note.fetchByUUID(note.uuid) else { return }
         note.shelf = stored.shelf
@@ -611,10 +624,6 @@ final class NoteStore: ObservableObject {
     /// Range une note à la main, avec « Annuler ». Nil : la retire de son rayon.
     /// Un nom déjà pris (« cuisine ») garde son écriture (« Cuisine »).
     func fileNote(_ note: Note, on shelf: String?) {
-        guard !note.isVault else {
-            showToast("Une note du coffre n'a jamais de rayon.", symbol: "lock.fill")
-            return
-        }
         // Pas encore rangée (note vide créée dans un rayon) : elle n'ira nulle part.
         if shelf == nil, awaitedShelf(of: note) != nil { pendingShelf = nil; return }
         let name = NoteShelves.normalizedName(shelf).map { name in
@@ -688,20 +697,21 @@ final class NoteStore: ObservableObject {
 
     /// Range la note dans un rayon (`nil` : l'en retire, il redevient
     /// proposé). Seule l'étagère change : ni le texte, ni sa date, ni l'appareil.
+    /// Une note du coffre se range aussi coffre fermé.
     func setTheme(_ theme: String?, for note: Note) {
         flushPendingSaves()
-        guard !note.isVault, let id = note.id else { return }
+        guard let id = note.id else { return }
         if pendingShelf?.noteUUID == note.uuid { pendingShelf = nil }
         // Une ligne « thème : … » tapée et pas encore absorbée passe d'abord :
         // sinon, en quittant la note, elle remplacerait le choix fait ici.
-        if openedNote?.id == id, let baseline = openedNote?.baseline {
+        if !isInVault(note), openedNote?.id == id, let baseline = openedNote?.baseline {
             absorbTypedShelfLine(id: id, baseline: baseline)
             openedNote = currentNote.flatMap { note in note.id.map { ($0, note.content) } }
         }
         guard let fresh = (notes + archivedNotes).first(where: { $0.id == id }),
               Note.setShelf(theme, forUUID: fresh.uuid) else { return }
         if let stored = Note.fetchByID(id) {
-            replaceInMemory(stored)
+            replaceInMemory(keepingHeldText(stored))
             // Tout de suite à l'écran, sans attendre le classement.
             themeByUUID[stored.uuid] = stored.shelf
             appendNewShelves()
@@ -711,10 +721,7 @@ final class NoteStore: ObservableObject {
     }
 
     private var sortableItems: [ThemeSorter.Item] {
-        // Une note sécurisée n'est jamais classée : son texte est chiffré.
-        (notes + archivedNotes).filter { !$0.isVault }.map {
-            ThemeSorter.Item(uuid: $0.uuid, title: $0.title, content: $0.content, keyword: $0.keyword, shelf: $0.shelf)
-        }
+        (notes + archivedNotes).map { ThemeSorter.item(for: $0, inVault: isInVault($0)) }
     }
 
     /// Recalcul différé : une frappe ne relance pas le classement à chaque lettre.
@@ -743,8 +750,11 @@ final class NoteStore: ObservableObject {
 
     /// Notes qu'un rangement par JEV enverrait au serveur.
     var jevCandidateCount: Int {
-        ThemeClassificationFeature.candidates(notes + archivedNotes, themes: themeByUUID).count
+        ThemeClassificationFeature.candidates(notesOutsideVault, themes: themeByUUID).count
     }
+
+    /// Une note qui attend le coffre est en clair en mémoire : écartée aussi.
+    private var notesOutsideVault: [Note] { (notes + archivedNotes).filter { !isInVault($0) } }
 
     /// Adresse du serveur de décision, pour le dire avant d'envoyer quoi que
     /// ce soit. Lue dans les réglages seulement : pas de lecture du trousseau.
@@ -772,7 +782,7 @@ final class NoteStore: ObservableObject {
         // Rayons recalculés sur le texte de maintenant, pas ceux du dernier affichage.
         let items = sortableItems
         let themes = await Task.detached(priority: .userInitiated) { ThemeSorter.assign(items) }.value
-        let candidates = ThemeClassificationFeature.candidates(notes + archivedNotes, themes: themes)
+        let candidates = ThemeClassificationFeature.candidates(notesOutsideVault, themes: themes)
         guard !candidates.isEmpty else {
             classification = nil
             showToast(ThemeClassificationFeature.nothingToSend, symbol: "tag")
@@ -1764,7 +1774,7 @@ final class NoteStore: ObservableObject {
         notesUnreadable = read == nil
         // Une note qui attend le coffre n'est pas sur disque : on garde la
         // version en mémoire.
-        let allNotes = (read ?? []).map { note in note.id.flatMap { heldVaultNotes[$0] } ?? note }
+        let allNotes = (read ?? []).map(keepingHeldText)
         notes = allNotes.filter { !$0.archived }
         archivedNotes = allNotes.filter { $0.archived }
         scheduleThemeRefresh(delay: themeByUUID.isEmpty ? 0 : 150_000_000)

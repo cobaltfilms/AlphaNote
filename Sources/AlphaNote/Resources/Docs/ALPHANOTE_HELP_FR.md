@@ -64,7 +64,7 @@ Volets éphémères :
 - `⌥⌘L` : afficher / masquer le volet des notes · `⇧⌘F` : rechercher dans les notes.
 - `⌘K` : demande en langage naturel. Notes › « Annuler la dernière action de la
   barre » la défait (sans raccourci : `⌘Z` reste à l'éditeur).
-- `⌥⌘I` : Markdown brut / interprété (note de texte).
+- `⌥⌘I` : Markdown brut / interprété (note de texte ou du coffre).
 - `⌥⌘R` : note vocale (enregistrer, puis terminer).
 - `⌥⌘U` : réunion (enregistrer ou importer, puis terminer).
 - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre.
@@ -96,7 +96,8 @@ traits `---` et liens `[texte](adresse)`.
 - Les liens `http`, `https` et `mailto` s'ouvrent ; les autres restent du texte.
   Une image distante n'est jamais chargée : elle devient un lien. Le HTML reste
   du texte.
-- Seulement pour les notes de texte : les autres modes ont leur propre affichage.
+- Pour les notes de texte et celles du coffre, une fois ouvertes : les autres
+  modes ont leur propre affichage. Une note qui passe au coffre garde son choix.
 - Une première ligne `# Titre` donne « Titre » dans la liste des notes.
 
 ### 5.2 `math`
@@ -256,8 +257,10 @@ Pour les jetons, mots de passe et autres secrets. Activez avec `vault` ou
 
 - Le corps de la note est chiffré sur l'appareil (AES-256-GCM, clé dérivée du
   mot de passe maître) avant d'être enregistré ou synchronisé : Nextcloud et la
-  synchro Wi-Fi ne voient que des données illisibles. Seul le titre (la
-  première ligne) reste lisible, dans la liste et la recherche.
+  synchro Wi-Fi ne voient que des données illisibles. Seuls le titre (la
+  première ligne) et le rayon restent lisibles, dans la liste et la recherche.
+- Elle se range dans un rayon comme les autres et s'y trouve même coffre fermé.
+  Ouverte, elle a aussi le switch « Brut | Interprété » (§5.1).
 - Mot de passe maître : choisi une fois, le même sur le Mac, l'iPhone et
   Android. Il n'est envoyé nulle part et ne peut pas être récupéré.
 - Ouverture par Touch ID / Face ID / empreinte, ou le mot de passe maître. Le
@@ -370,8 +373,9 @@ tu travailles. Au-delà de huit, « Tous les rayons… » montre les autres.
   code, une clé, un numéro de carte, de compte ou de pièce d'identité en clair.
   Reconnue sur l'appareil, par des règles qui peuvent se tromper ou en manquer.
   Le mode Coffre chiffre la note.
-- Une note du coffre n'a jamais de rayon : elle n'est que dans « Toutes », et
-  passer au coffre lui fait perdre le sien.
+- Une note du coffre a un rayon comme les autres : elle garde le sien en y
+  entrant, et se range même coffre fermé. Le nom du rayon n'est pas chiffré,
+  comme le titre ; c'est d'après ce titre seul qu'un rayon lui est proposé.
 
 Le rayon est à part du texte : ranger ne change ni le texte ni la date de la
 note, et se synchronise sans conflit avec une modification du texte faite

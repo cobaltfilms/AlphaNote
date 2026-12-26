@@ -142,26 +142,24 @@ struct NoteEditScreen: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 4)
-            if !note.isVault {
-                let awaited = store.awaitedShelf(of: note)
-                HStack(spacing: 8) {
-                    ShelfTag(chosen: note.shelf ?? awaited, proposed: note.shelf == nil ? store.theme(of: note) : nil,
-                             font: .caption.weight(.semibold)) { theming = note }
-                    if let awaited {
-                        Text("Elle ira dans \(awaited) dès la première frappe.")
-                            .font(.caption2)
-                            .foregroundStyle(Palette.secondaryColor)
-                    }
-                    Spacer(minLength: 0)
-                    if NoteMarkdown.applies(to: note) {
-                        MarkdownSwitch(isInterpreted: markdownBinding(for: note), font: .caption.weight(.semibold))
-                            .disabled(NoteMarkdown.isBlank(note))
-                            .opacity(NoteMarkdown.isBlank(note) ? 0.4 : 1)
-                    }
+            let awaited = store.awaitedShelf(of: note)
+            HStack(spacing: 8) {
+                ShelfTag(chosen: note.shelf ?? awaited, proposed: note.shelf == nil ? store.theme(of: note) : nil,
+                         font: .caption.weight(.semibold)) { theming = note }
+                if let awaited {
+                    Text("Elle ira dans \(awaited) dès la première frappe.")
+                        .font(.caption2)
+                        .foregroundStyle(Palette.secondaryColor)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 4)
+                Spacer(minLength: 0)
+                if let body = store.markdownBody(of: note) {
+                    MarkdownSwitch(isInterpreted: markdownBinding(for: note), font: .caption.weight(.semibold))
+                        .disabled(NoteMarkdown.isBlank(body))
+                        .opacity(NoteMarkdown.isBlank(body) ? 0.4 : 1)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 4)
             if voiceRecorder.isRecording {
                 VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
             }
@@ -193,7 +191,8 @@ struct NoteEditScreen: View {
                     Divider()
                 }
                 // Interprété : l'éditeur reste dessous, avec son historique d'annulation.
-                let interpreted = NoteMarkdown.isInterpreted(note, in: markdownNotes)
+                let body = interpretedBody(of: note)
+                let interpreted = body != nil
                 NoteTextView(text: contentBinding, fontSize: fontSize, checkTrigger: checkTrigger, isFocused: $editorFocused,
                              // Coller une image : comme « Ajouter une image » (jamais dans le coffre).
                              onPasteImage: note.isVault || note.keyword == NoteMode.timer.rawValue ? nil : { data in addImage(data, to: note) })
@@ -206,8 +205,8 @@ struct NoteEditScreen: View {
                     .allowsHitTesting(!interpreted)
                     .accessibilityHidden(interpreted)
                     .overlay {
-                        if interpreted {
-                            MarkdownNoteView(text: contentBinding.wrappedValue, fontSize: fontSize) { line in
+                        if let body {
+                            MarkdownNoteView(text: body, fontSize: fontSize) { line in
                                 let text = contentBinding.wrappedValue
                                 if let toggled = NoteMarkdown.toggledTask(text, line: line) { contentBinding.wrappedValue = toggled }
                             }
@@ -256,10 +255,17 @@ struct NoteEditScreen: View {
     }
 
     private func markdownBinding(for note: Note) -> Binding<Bool> {
-        Binding(get: { NoteMarkdown.isInterpreted(note, in: markdownNotes) }, set: { interpreted in
+        Binding(get: { interpretedBody(of: note) != nil }, set: { interpreted in
             if interpreted { editorFocused = false; hideKeyboard() }
             markdownNotes = NoteMarkdown.setting(interpreted, for: note.uuid, in: markdownNotes)
         })
+    }
+
+    /// Texte à montrer interprété ; nil : la note s'ouvre dans l'éditeur.
+    private func interpretedBody(of note: Note) -> String? {
+        guard NoteMarkdown.isInterpreted(note.uuid, in: markdownNotes), let body = store.markdownBody(of: note),
+              !NoteMarkdown.isBlank(body) else { return nil }
+        return body
     }
 
     private var contentBinding: Binding<String> {
@@ -363,8 +369,8 @@ struct NoteEditScreen: View {
                     isStartingMeeting = true
                 } label: { Label("Réunion…", systemImage: "person.wave.2") }
             }
-            Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
         }
+        Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
         Button { share(note) } label: { Label("Partager", systemImage: "square.and.arrow.up") }
             .disabled(store.plaintext(of: note) == nil)
         Button {

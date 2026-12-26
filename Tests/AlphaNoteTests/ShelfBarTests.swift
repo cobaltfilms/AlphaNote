@@ -76,7 +76,8 @@ final class ShelfBarTests: XCTestCase {
         let vault = Note(uuid: "b", content: "vault: Banque\ncuisine")
         XCTAssertTrue(ShelfBar.matches(tart, query: " cuisine ", themes: ["a": "Cuisine"]))
         XCTAssertFalse(ShelfBar.matches(tart, query: "voyage", themes: ["a": "Cuisine"]))
-        XCTAssertFalse(ShelfBar.matches(vault, query: "cuisine", themes: ["b": "Cuisine"]))
+        XCTAssertFalse(ShelfBar.matches(vault, query: "cuisine", themes: ["b": "Banque"]), "le texte d'une note du coffre ne se cherche pas")
+        XCTAssertTrue(ShelfBar.matches(vault, query: "papiers", themes: ["b": "Argent & papiers"]))
     }
 
     // MARK: - Rayon proposé
@@ -122,18 +123,79 @@ final class ShelfBarTests: XCTestCase {
         XCTAssertFalse(store.notes.contains { $0.uuid == created.uuid })
     }
 
-    func testTitleAloneAlsoFilesTheNoteAndTheVaultNever() throws {
+    func testTitleAloneAlsoFilesTheNote() throws {
         let store = NoteStore()
         let titled = try XCTUnwrap(store.addNote(onShelf: "Voyage"))
         store.renameNote(titled, to: "Lisbonne")
         XCTAssertEqual(Note.fetchByUUID(titled.uuid)?.shelf, "Voyage")
+    }
 
-        let vault = try XCTUnwrap(store.addNote(onShelf: "Voyage"))
-        var typed = vault
-        typed.content = "vault\nsecret"
+    // MARK: - Coffre
+
+    private func vaultKeyring(password: String? = nil) throws -> VaultKeyring {
+        let suite = "ShelfBarTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let keyring = VaultKeyring(defaults: defaults, storesSecrets: false)
+        if let password { try keyring.setUp(password: password, existingSealed: []) }
+        return keyring
+    }
+
+    /// Coffre jamais ouvert : le texte attend en mémoire, le rayon s'écrit
+    /// tout de suite, et ranger ne perd ni n'écrit ce texte.
+    func testANoteWaitingForTheVaultIsFiledWithoutItsText() throws {
+        let store = NoteStore()
+        store.vaultKeyring = try vaultKeyring()
+        let created = try XCTUnwrap(store.addNote(onShelf: "Voyage"))
+        var typed = created
+        typed.content = "vault: Visa\nsecret"
         store.edit(typed)
         XCTAssertNil(store.pendingShelf)
-        XCTAssertNil(Note.fetchByUUID(vault.uuid)?.shelf)
+        XCTAssertEqual(Note.fetchByUUID(created.uuid)?.shelf, "Voyage")
+
+        store.fileNote(try XCTUnwrap(store.currentNote), on: "Banque")
+        XCTAssertEqual(store.currentNote?.shelf, "Banque")
+        XCTAssertEqual(store.currentNote?.content, "vault: Visa\nsecret")
+        guard case let .undoFiling(id)? = store.toast?.actions.first else { return XCTFail("pas d'« Annuler »") }
+        store.undoFiling(expected: id)
+        XCTAssertEqual(store.currentNote?.shelf, "Voyage")
+        XCTAssertEqual(store.currentNote?.content, "vault: Visa\nsecret")
+        XCTAssertFalse(try XCTUnwrap(Note.fetchByUUID(created.uuid)).content.contains("secret"))
+        XCTAssertNil(store.markdownBody(of: try XCTUnwrap(store.currentNote)), "coffre fermé : rien à montrer")
+    }
+
+    /// Le texte scellé n'aide pas à classer : le titre, en clair, suffit.
+    func testAVaultNoteIsProposedAShelfFromItsTitleOnly() {
+        let item = ThemeSorter.item(for: Note(uuid: "a", content: "vault: Banque et assurance\nrecette farine beurre"), inVault: true)
+        XCTAssertEqual(item.title, "Banque et assurance")
+        XCTAssertEqual(item.content, "")
+        XCTAssertEqual(ThemeSorter.assign([item])["a"], "Argent & papiers")
+        XCTAssertEqual(ThemeSorter.item(for: Note(uuid: "b", content: "vault\nx"), inVault: true).title, "")
+    }
+
+    func testVaultNotesWithoutAShelfNeverGoToJEV() {
+        let sealed = Note(uuid: "a", content: "vault: Visa\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        let open = Note(uuid: "b", content: "Alfama en mars")
+        XCTAssertTrue(ShelfBar.contains(sealed, in: .unsorted, themes: [:]))
+        XCTAssertEqual(ThemeClassificationFeature.candidates([sealed, open], themes: [:]).map(\.uuid), ["b"])
+    }
+
+    /// Le Markdown d'une note du coffre ouverte : sans la ligne « vault: … »,
+    /// et la case cochée est la bonne dans le texte entier, rechiffré.
+    func testMarkdownOfAnOpenVaultNote() throws {
+        let store = NoteStore()
+        let keyring = try vaultKeyring(password: "correct horse")
+        store.vaultKeyring = keyring
+        let text = "vault: Visa\n# Codes\n- [ ] appeler"
+        let note = try XCTUnwrap(store.addNote(content: text))
+        XCTAssertTrue(VaultEnvelope.isSealed(try XCTUnwrap(Note.fetchByUUID(note.uuid)).content))
+        let body = try XCTUnwrap(store.markdownBody(of: try XCTUnwrap(store.currentNote)))
+        let blocks = NoteMarkdown.blocks(body)
+        XCTAssertEqual(blocks.map(\.kind), [.heading, .task])
+        XCTAssertEqual(NoteMarkdown.toggledTask(text, line: blocks[1].line), "vault: Visa\n# Codes\n- [x] appeler")
+        XCTAssertTrue(NoteMarkdown.isBlank(NoteMarkdown.body(of: "vault: Visa", inVault: true)))
+        keyring.lockNow()
+        XCTAssertNil(store.markdownBody(of: try XCTUnwrap(store.currentNote)))
     }
 
     // MARK: - Ranger, annuler

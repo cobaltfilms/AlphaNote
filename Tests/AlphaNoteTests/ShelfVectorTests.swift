@@ -173,7 +173,6 @@ final class ShelfVectorTests: XCTestCase {
             let source = try XCTUnwrap(item["note"] as? [String: Any])
             var n = note(source)
             n.updatedAt = Date(timeIntervalSince1970: 1_700_000_000)
-            // Le modèle en mémoire peut porter un nom pour une note du coffre : jamais écrit.
             n.shelf = source["shelf"] as? String
             let data = try CloudJSONCoder.makeEncoder().encode(CloudNoteDTO(note: n))
             let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])

@@ -112,6 +112,13 @@ struct NextcloudSyncState: Equatable {
         versions[uuid] = nil
     }
 
+    /// Jusqu'à la 0.11.0, le rayon reçu pour une note du coffre était ignoré
+    /// ici, et son fichier retenu comme lu : il ne serait plus jamais relu. Une
+    /// fois par compte, ces fichiers le sont donc de nouveau.
+    mutating func forgetVaultNotes(in notes: [Note]) {
+        for note in notes where note.isVault { forget(note.uuid) }
+    }
+
     static func milliseconds(_ date: Date) -> Int64 {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
@@ -144,6 +151,8 @@ final class SyncEngine: ObservableObject {
     nonisolated private static let remoteETagsKey = "syncRemoteETagsV1"
     nonisolated private static let remoteSignaturesKey = "syncRemoteSignaturesV1"
     nonisolated private static let remoteVersionsKey = "syncRemoteVersionsV1"
+    /// Comptes dont les notes du coffre ont été relues avec leur rayon.
+    nonisolated private static let vaultShelvesReadKey = "syncVaultShelvesReadV1"
     nonisolated static let tombstoneRetentionDays = 30
     /// Notes téléchargées en même temps.
     nonisolated static let downloadParallelism = 8
@@ -282,6 +291,8 @@ final class SyncEngine: ObservableObject {
             defer { client.finishTasksAndInvalidate() }
             let etagScope = "\(configuration.username)@\(configuration.serverURL)"
             var syncState = Self.storedState(scope: etagScope)
+            let vaultShelvesRead = UserDefaults.standard.stringArray(forKey: Self.vaultShelvesReadKey) ?? []
+            if !vaultShelvesRead.contains(etagScope) { syncState.forgetVaultNotes(in: Note.fetchAllIncludingDeleted()) }
             let syncTimestamp = Date()
 
             let report: NextcloudNotesReport
@@ -302,6 +313,9 @@ final class SyncEngine: ObservableObject {
                 throw error
             }
             Self.storeState(syncState, scope: etagScope)
+            if !vaultShelvesRead.contains(etagScope) {
+                UserDefaults.standard.set(vaultShelvesRead + [etagScope], forKey: Self.vaultShelvesReadKey)
+            }
             let finalNotes = Note.fetchAllIncludingDeleted()
 
             // Les notes sont à jour : l'interface se recharge sans attendre les fichiers.

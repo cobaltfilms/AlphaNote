@@ -3,6 +3,7 @@ package be.cobaltfilms.alphanote.sync
 import be.cobaltfilms.alphanote.data.MemoryNoteDao
 import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.data.ShelfMigrationGate
+import be.cobaltfilms.alphanote.domain.ShelfState
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.services.FakeSharedPreferences
 import kotlinx.coroutines.runBlocking
@@ -132,5 +133,28 @@ class ShelfSyncTest {
         assertEquals("l'étagère est remise dans le fichier, une fois", 1, report.sent)
         assertEquals("Cuisine", server.note(uuidA)?.shelf?.name)
         assertEquals(0, phone.sync(server, t0 + 3 * minute).sent)
+    }
+
+    /**
+     * Une 0.11.0 a lu le fichier d'une note du coffre rangée ailleurs et n'a
+     * gardé que la date : après la mise à jour, le fichier est relu et le rayon arrive.
+     */
+    @Test fun vaultShelvesIgnoredByAnOlderVersionAreReadAgain() {
+        val server = FakeNextcloud()
+        val phone = Device("android-phone")
+        val sealed = "vault: Visa\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        val dto = legacyDto(uuidA, sealed, t0).copy(keyword = "vault", shelf = ShelfState("Banque", t0 + 5))
+        server.put(dto)
+        phone.insert(uuidA, sealed, t0, "mac")
+        runBlocking { phone.dao.setShelf(phone.note(uuidA).id, "", t0 + 5) }
+        phone.state.record(uuidA, server.etag(uuidA), CloudNoteDto.fromNote(phone.note(uuidA)), t0 + 10)
+        phone.sync(server, t0 + minute)
+        assertEquals("fichier inchangé : pas relu", null, phone.note(uuidA).shelfName)
+
+        runBlocking { phone.state.forgetVaultNotes(phone.repository.getAllIncludingDeleted()) }
+        val report = phone.sync(server, t0 + 2 * minute)
+        assertEquals(1, report.received)
+        assertEquals(0, report.sent)
+        assertEquals("Banque", phone.note(uuidA).shelfName)
     }
 }

@@ -261,25 +261,27 @@ final class ShelfDatabaseTests: XCTestCase {
         XCTAssertEqual(Note.fetchByUUID("n-1")?.shelf, "Cuisine")
     }
 
-    func testNoteMovedIntoTheVaultLosesItsShelf() throws {
+    func testNoteMovedIntoTheVaultKeepsItsShelfAndCanBeFiled() throws {
         _ = Note.create(Note(uuid: "n-1", content: "Codes", createdAt: t0, updatedAt: t0), preservingDates: true)
         Note.setShelf("Argent & papiers", forUUID: "n-1", at: t0)
         var note = try XCTUnwrap(Note.fetchByUUID("n-1"))
         note.content = "vault: Codes\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-        let before = Date()
         Note.update(note)
-        let stored = try XCTUnwrap(Note.fetchByUUID("n-1"))
-        XCTAssertNil(stored.shelf)
-        XCTAssertGreaterThanOrEqual(ms(stored.shelfUpdatedAt), ms(before))
-        XCTAssertFalse(Note.setShelf("Banque", forUUID: "n-1"), "une note du coffre n'est jamais rangée")
-        // Sur le fil : ni nom, mais la date du retrait.
-        let wire = CloudNoteDTO(note: stored)
-        XCTAssertNil(wire.shelf?.name)
-        XCTAssertEqual(wire.shelf?.updatedAt, stored.shelfUpdatedAt.map(CloudNoteDTO.wholeMilliseconds))
+        Note.updateText(note)
+        let sealed = try XCTUnwrap(Note.fetchByUUID("n-1"))
+        XCTAssertEqual(sealed.shelf, "Argent & papiers")
+        XCTAssertEqual(ms(sealed.shelfUpdatedAt), ms(t0), "chiffrer n'est pas ranger")
+
+        XCTAssertTrue(Note.setShelf("Banque", forUUID: "n-1"))
+        let filed = try XCTUnwrap(Note.fetchByUUID("n-1"))
+        XCTAssertEqual(filed.shelf, "Banque")
+        XCTAssertEqual(filed.content, sealed.content, "le texte scellé ne bouge pas")
+        XCTAssertEqual(filed.updatedAt, sealed.updatedAt)
+        XCTAssertEqual(CloudNoteDTO(note: filed).shelf?.name, "Banque")
     }
 
     /// Une date de rangement venue d'une horloge en avance : un nouveau choix
-    /// (menu, ligne tapée, passage au coffre) est daté juste après elle.
+    /// (menu, ligne tapée) est daté juste après elle.
     func testShelfStampsMoveForwardPastAFutureStamp() throws {
         let future = CloudNoteDTO.wholeMilliseconds(Date().addingTimeInterval(86_400))
         let note = Note.create(Note(uuid: "n-1", content: "Tarte", createdAt: t0, updatedAt: t0), preservingDates: true)
@@ -293,12 +295,6 @@ final class ShelfDatabaseTests: XCTestCase {
         let absorbed = try XCTUnwrap(Note.absorbTypedShelfLine(id: try XCTUnwrap(note.id), baseline: "Tarte", now: t0))
         XCTAssertEqual(absorbed.shelf, "Goûters")
         XCTAssertEqual(ms(Note.fetchByUUID("n-1")?.shelfUpdatedAt), ms(future) + 2)
-
-        var sealed = try XCTUnwrap(Note.fetchByUUID("n-1"))
-        sealed.content = "vault: Tarte\nANVAULT1.AAAAAAAAAAAAAAAAAAAAAA.600000.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-        Note.update(sealed)
-        XCTAssertNil(Note.fetchByUUID("n-1")?.shelf)
-        XCTAssertEqual(ms(Note.fetchByUUID("n-1")?.shelfUpdatedAt), ms(future) + 3)
     }
 
     /// « thème : Courses » seul, absorbé : texte vide, mais une étagère. Ce

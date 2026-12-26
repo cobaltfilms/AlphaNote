@@ -66,7 +66,7 @@ data class CloudNoteDto(
             lastModifiedByDeviceId = lastModifiedByDeviceId,
             createdAt = createdAt,
             updatedAt = updatedAt,
-            shelf = (if (isVaultNote) null else known.name).orEmpty(),
+            shelf = known.name.orEmpty(),
             shelfUpdatedAt = known.updatedAt
         )
     }
@@ -296,7 +296,7 @@ object CloudJsonCoder {
             .put("updatedAt", formatInstant(updatedAt))
             .put("lastModifiedByDeviceId", lastModifiedByDeviceId)
             // Toujours les deux clés, null compris : une clé absente veut dire « 0.7.0 ».
-            .put("shelf", (if (isVaultNote) null else shelf?.name) ?: JSONObject.NULL)
+            .put("shelf", shelf?.name ?: JSONObject.NULL)
             .put("shelfUpdatedAt", shelf?.updatedAt?.let { formatInstant(it) } ?: JSONObject.NULL)
     }
 
@@ -310,9 +310,7 @@ object CloudJsonCoder {
             // Un nom illisible (autre type) vaut « pas d'étagère », pas une note refusée.
             val name = if (isNull("shelf")) null else opt("shelf") as? String
             val date = if (isNull("shelfUpdatedAt")) null else parseInstant(getString("shelfUpdatedAt"))
-            // Reçue pour une note du coffre : le nom est ignoré.
-            val vault = keyword == VaultEnvelope.KEYWORD || VaultEnvelope.isSealed(content)
-            ShelfState(if (vault) null else name, date)
+            ShelfState(name, date)
         } else null
         return CloudNoteDto(
             schemaVersion = optInt("schemaVersion", 1),

@@ -495,7 +495,7 @@ private fun NoteRow(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (note.isPinned) "Désépingler" else "Épingler") }, onClick = { menu = false; onPin() })
             DropdownMenuItem(text = { Text("Renommer…") }, onClick = { menu = false; onRename() })
-            if (!note.isVault) DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, onClick = { menu = false; onTheme() })
+            DropdownMenuItem(text = { Text("Ranger dans un rayon…") }, onClick = { menu = false; onTheme() })
             DropdownMenuItem(text = { Text("Dupliquer") }, onClick = { menu = false; onDuplicate() })
             DropdownMenuItem(text = { Text(if (archived) "Désarchiver" else "Archiver") }, onClick = { menu = false; onArchive() })
             DropdownMenuItem(text = { Text("Supprimer", color = palette.danger) }, onClick = { menu = false; onDelete() })
