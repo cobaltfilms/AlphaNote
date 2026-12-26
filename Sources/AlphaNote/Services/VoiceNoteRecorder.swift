@@ -10,6 +10,8 @@ struct VoiceNoteResult: Equatable {
     let audioName: String
     let transcript: String
     let duration: TimeInterval
+    /// Réunion : la transcription horodatée, jointe à côté de l'audio.
+    var transcriptName: String?
 }
 
 /// Qui se sert du son : enregistrement d'une note vocale, lecture (note
@@ -169,6 +171,11 @@ final class VoiceNoteRecorder: ObservableObject {
         // précédent ne doivent pas être remplacés par ceux du suivant.
         if let refusal = Self.startRefusal(isRecording: isRecording, isStarting: isStarting, isStopping: isStopping) {
             error = refusal
+            return false
+        }
+        // Une réunion s'enregistre : un seul micro.
+        guard !AudioUse.isRecordingVoiceNote else {
+            error = "Un enregistrement est déjà en cours."
             return false
         }
         isStarting = true

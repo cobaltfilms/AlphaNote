@@ -362,6 +362,26 @@ struct WritingFeature {
         transport: JEVTransport = URLSessionJEVTransport()
     ) async -> JEVOutcome<Result> {
         if let refusal = Self.inputRefusal(text) { return .erreur(refusal) }
+        switch await Self.chat(instructions: request.instructions, text: text, config: config, transport: transport) {
+        case let .ok(reply):
+            switch Self.shown(reply.content, input: text) {
+            case let .ok(shown): return .ok(Result(text: shown, engine: .server, model: reply.model))
+            case let .erreur(message): return .erreur(message)
+            }
+        case let .erreur(message):
+            return .erreur(message)
+        }
+    }
+
+    struct Reply: Equatable, Sendable {
+        let content: String
+        /// Nom du modèle quand le serveur le donne.
+        let model: String?
+    }
+
+    /// Une consigne fixe et un texte, rien d'autre : la réponse brute du
+    /// serveur (rédaction, compte rendu d'une réunion).
+    static func chat(instructions: String, text: String, config: JEVConfig, transport: JEVTransport) async -> JEVOutcome<Reply> {
         if let refusal = config.accessRefusal { return .erreur(refusal) }
         if let refusal = CleartextPolicy.jevRefusal(config.url) { return .erreur(refusal) }
         guard let url = URL(string: config.url + "/v1/chat/completions"), url.host != nil else {
@@ -370,13 +390,13 @@ struct WritingFeature {
         if let recent = JEVReachability.recentFailure(url: config.url, serveur: "le serveur IA") {
             return .erreur(recent)
         }
-        let body = Self.requestBody(request, text: text)
+        let body = requestBody(instructions: instructions, text: text)
         let data: Data
         do {
             data = try await transport.post(
                 url: url,
                 body: try JSONSerialization.data(withJSONObject: body),
-                delaiMs: max(config.delaiMs, Self.minimumDelaiMs),
+                delaiMs: max(config.delaiMs, minimumDelaiMs),
                 headers: config.headers
             )
             JEVReachability.record(url: config.url, error: nil)
@@ -396,22 +416,23 @@ struct WritingFeature {
               let choice = (response["choices"] as? [Any])?.first as? [String: Any] else {
             return .erreur("Réponse du serveur IA illisible.")
         }
-        if (choice["finish_reason"] as? String) == "length" { return .erreur(Self.truncatedMessage) }
+        if (choice["finish_reason"] as? String) == "length" { return .erreur(truncatedMessage) }
         guard let content = (choice["message"] as? [String: Any])?["content"] as? String else {
             return .erreur("Réponse du serveur IA illisible.")
         }
         let model = (response["model"] as? String).map { ($0 as NSString).lastPathComponent }
-        switch Self.shown(content, input: text) {
-        case let .ok(shown): return .ok(Result(text: shown, engine: .server, model: model))
-        case let .erreur(message): return .erreur(message)
-        }
+        return .ok(Reply(content: content, model: model))
     }
 
     /// Exactement ce qui part vers le serveur.
     static func requestBody(_ request: WritingRequest, text: String) -> [String: Any] {
+        requestBody(instructions: request.instructions, text: text)
+    }
+
+    static func requestBody(instructions: String, text: String) -> [String: Any] {
         [
             "messages": [
-                ["role": "system", "content": request.instructions],
+                ["role": "system", "content": instructions],
                 ["role": "user", "content": text]
             ],
             "temperature": 0,

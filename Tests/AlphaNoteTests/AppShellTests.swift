@@ -114,6 +114,7 @@ final class AppShellTests: XCTestCase {
             // Ni ⌘Z (l'éditeur) ni ⌘⇧Z (Rétablir) : pas de raccourci.
             ("Annuler la dernière action de la barre", "", .alphaNoteUndoBarAction),
             ("Note vocale : enregistrer / terminer", "opt+cmd+r", .alphaNoteToggleVoiceNote),
+            ("Réunion : enregistrer / terminer…", "opt+cmd+u", .alphaNoteToggleMeeting),
             // Lot F : le Mac ajoute des images (aussi ⌘V et glisser-déposer dans l'éditeur).
             ("Ajouter une image…", "", .alphaNoteAddImage),
             ("Rechercher dans les notes…", "shift+cmd+f", .alphaNoteFocusSearch),
@@ -407,7 +408,7 @@ final class AppShellTests: XCTestCase {
             }
         }
         collect(notes)
-        XCTAssertEqual(commands.count, 16 + NoteMode.allCases.count)
+        XCTAssertEqual(commands.count, 17 + NoteMode.allCases.count)
         XCTAssertEqual(commands.filter { $0.1.showsNoteWindow }.map(\.0), ["Nouvelle note"])
         for (title, command) in commands {
             XCTAssertTrue(MainMenu.isAvailable(command, noteWindowInFront: true), title)

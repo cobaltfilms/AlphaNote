@@ -136,6 +136,7 @@ enum MainMenu {
         // Sans raccourci : ⌘Z reste à l'éditeur, ⌘⇧Z à « Rétablir ».
         add("Annuler la dernière action de la barre", NoteCommand(.alphaNoteUndoBarAction), key: "")
         add("Note vocale : enregistrer / terminer", NoteCommand(.alphaNoteToggleVoiceNote), key: "r")
+        add("Réunion : enregistrer / terminer…", NoteCommand(.alphaNoteToggleMeeting), key: "u")
         add("Ajouter une image…", NoteCommand(.alphaNoteAddImage), key: "")
         add("Rechercher dans les notes…", NoteCommand(.alphaNoteFocusSearch), key: "f", modifiers: [.command, .shift])
         menu.addItem(.separator())

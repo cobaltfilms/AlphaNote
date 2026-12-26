@@ -27,6 +27,8 @@ struct NoteEditScreen: View {
     @State private var theming: Note?
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
     @StateObject private var voicePlayer = VoiceNotePlayer()
+    @ObservedObject private var meetings = MeetingController.shared
+    @State private var isStartingMeeting = false
     /// Note vocale en cours, dans le registre du NoteStore (`beginVoiceNote`).
     @State private var voiceSession: UUID?
     /// Fin de note vocale en cours (arrêt, transcription, ajout).
@@ -89,6 +91,7 @@ struct NoteEditScreen: View {
             .presentationDetents([.medium, .large])
             .environmentObject(store)
         }
+        .modifier(MeetingSheets(isStarting: $isStartingMeeting, store: store))
         .fullScreenCover(item: $viewing) { ref in
             ImageViewer(ref: ref) {
                 removeImage(ref)
@@ -162,6 +165,7 @@ struct NoteEditScreen: View {
             if voiceRecorder.isRecording {
                 VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
             }
+            if meetings.isRecording { MeetingBanner() }
             // iPhone en paysage (hauteur compacte) : le minuteur à gauche, la note à
             // droite, chacun sur toute la hauteur ; sinon l'un sous l'autre. Le même
             // conteneur dans les deux cas : tourner l'appareil garde l'éditeur (son
@@ -220,11 +224,14 @@ struct NoteEditScreen: View {
             }
             let recordings = note.isVault ? [] : NoteAttachments.audioNames(in: note.content)
             if !recordings.isEmpty {
-                VoiceNoteStrip(noteUUID: note.uuid, names: recordings, player: voicePlayer) { name in
+                VoiceNoteStrip(noteUUID: note.uuid, names: recordings, player: voicePlayer,
+                               meetings: meetings.meetingAudio(in: note, root: store.attachmentsRoot),
+                               onTranscribe: meetings.transcribing(note, store: store)) { name in
                     store.removeVoiceNote(named: name, from: note)
                     store.showToast("Enregistrement supprimé", symbol: "trash")
                 }
             }
+            if !note.isVault { MeetingStrip(note: note).id(note.uuid) }
             // Une note sécurisée ne passe jamais par l'IA : pas de barre.
             if !note.isVault {
                 CommandBar(abandonDictation: abandonDictation)
@@ -342,6 +349,19 @@ struct NoteEditScreen: View {
             // Pas dans une note minuteur : un texte reconnu changerait son réglage (comme Android).
             if note.keyword != NoteMode.timer.rawValue {
                 Button { showPhotoPicker = true } label: { Label("Ajouter une image", systemImage: "photo.badge.plus") }
+            }
+            if !meetings.isRecording {
+                Button {
+                    guard !voiceRecorder.isRecording else {
+                        store.showToast("Termine d'abord la note vocale.", symbol: "mic")
+                        return
+                    }
+                    voicePlayer.stop()
+                    abandonDictation += 1
+                    editorFocused = false
+                    hideKeyboard()
+                    isStartingMeeting = true
+                } label: { Label("Réunion…", systemImage: "person.wave.2") }
             }
             Button { theming = note } label: { Label("Ranger dans un rayon…", systemImage: "tag") }
         }

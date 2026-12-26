@@ -5,3 +5,26 @@ This product is licensed under the GNU General Public License, version 3 only
 (SPDX: GPL-3.0-only, see LICENSE), with an additional permission under section 7
 for Google ML Kit Text Recognition (see LICENSE-MLKit-exception.md).
 Versions published before 2026-12-01 were licensed under the Apache License, Version 2.0.
+
+Third-party components (Mac and iPhone)
+
+FluidAudio 0.18.8, https://github.com/FluidInference/FluidAudio
+Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0). It includes a port of VBx
+(Apache License, Version 2.0) and fastcluster, under the following terms:
+
+Copyright:
+  * Until package version 1.1.23: © 2011 Daniel Müllner <https://danifold.net>
+  * All changes from version 1.1.24 on: © Google Inc. <https://www.google.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Speaker models, downloaded on first use and not distributed with AlphaNote:
+pyannote speaker-diarization-community-1 (CC-BY-4.0), converted to Core ML by
+FluidInference (https://huggingface.co/FluidInference/speaker-diarization-coreml).

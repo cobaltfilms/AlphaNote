@@ -53,6 +53,13 @@
 - The recording is the source of truth: without transcription (denied, unavailable) the audio is kept and the UI says why the text is missing.
 - Attachments (audio and images) sync through Nextcloud next to the notes, in `AlphaNote/attachments/<note uuid>/<name>` (`AttachmentSync`): uploaded when missing on the server, downloaded when missing locally, never compared (files are immutable). Vault and deleted notes are skipped. Direct Wi-Fi sync still carries text only.
 
+### Meetings (Paul, 2026-12-26; spec in `docs/REUNIONS.md`)
+- Records a meeting in a plain text note: the microphone, and on the Mac the Mac's own sound (Core Audio tap, macOS 14.4+) on a second track, "Moi" / "Les autres". No bot joins the call. Audio files can be imported.
+- Tells apart people who share a microphone or a call ("Voix 1", "Voix 2"…, to be named by the user), on the device, at the end (FluidAudio; macOS 15+, iPhone; Android shows and renames them only).
+- On-device transcription with timestamps (macOS / iOS 26+), kept as an attachment next to the audio (`<uuid>.transcript.json`). Raw audio is written as it comes: a crash or a quit loses nothing, the meeting is finished at the next launch.
+- Report by Apple Intelligence at the end, always as a preview: nothing is written without "Ajouter à la note". The JEV server gets a transcript only on a tap. Models pick things out, code assembles and checks (names, numbers, open questions).
+- `AlphaNote --mcp`: a local, read-only MCP server for meetings only, off by default. Never the vault.
+
 ### Organising the list
 - The note list can be grouped (`NoteGrouping`, `NoteOrganizer`): by date (default), by shape, by creation month, or "tri à faire" (probable junk: likely duplicates, timers, lone links, one-liners; bulk archive/delete per section).
 - A note's theme is its **shelf**, a field outside the text (`Note.shelf`, `shelfUpdatedAt`; `NoteShelves`, Lot E, decided by Paul 2026-12-21/22, docs/ETAGERES-HORS-CONTENU.md). Shelving never changes the text, `updatedAt` or `lastModifiedByDeviceId`, so it never causes a text conflict; shelves merge on their own (newest `shelfUpdatedAt` wins; on a tie a name beats none, then the smaller `NoteThemes.key`). Typing a `thème : X` line still works: it is absorbed into the shelf when the note is left; lines written by a 0.7.0 device are absorbed by the sync and by the pass that runs at every launch. Only in ordinary text notes (never code, math, list, timer or vault notes) and only when the written name is already normalised (≤ 40 characters, no spaces to collapse); otherwise the line stays as text, untouched. Vault notes never have a shelf. Shared cases: `docs/vectors/shelves-v1.json`.

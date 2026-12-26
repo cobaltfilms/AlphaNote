@@ -86,6 +86,9 @@ for bundle in "$BIN"/*_"$APP_NAME".bundle; do
     cp -R "$bundle" "$APP/Contents/Resources/"
 done
 
+# Licences des bibliothèques embarquées : leur texte doit suivre le binaire.
+cp "$ROOT/NOTICE" "$ROOT/LICENSE" "$APP/Contents/Resources/"
+
 # Icône : AppIcon.icns construit depuis l'appiconset (sans lui, le Finder
 # affiche l'icône générique).
 ICONSET_SRC="$ROOT/Sources/AlphaNote/Resources/Assets.xcassets/AppIcon.appiconset"
@@ -115,8 +118,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key> <true/>
     <key>NSPrincipalClass</key>        <string>NSApplication</string>
     <key>LSApplicationCategoryType</key> <string>public.app-category.productivity</string>
-    <key>NSMicrophoneUsageDescription</key> <string>AlphaNote utilise le microphone pour la dictée et les notes vocales.</string>
-    <key>NSSpeechRecognitionUsageDescription</key> <string>AlphaNote transcrit votre voix : demandes dictées et notes vocales.</string>
+    <key>NSMicrophoneUsageDescription</key> <string>AlphaNote utilise le microphone pour la dictée, les notes vocales et les réunions que vous enregistrez.</string>
+    <key>NSSpeechRecognitionUsageDescription</key> <string>AlphaNote transcrit votre voix : demandes dictées, notes vocales et réunions.</string>
+    <key>NSAudioCaptureUsageDescription</key> <string>AlphaNote enregistre le son du Mac pendant une réunion que vous lancez, pour garder ce que disent les autres participants.</string>
     <key>NSAppleEventsUsageDescription</key> <string>AlphaNote lit vos notes Apple Notes pour les importer.</string>
     <key>NSLocalNetworkUsageDescription</key> <string>AlphaNote annonce ce Mac sur le Wi-Fi pour que votre téléphone appairé y synchronise ses notes (chiffrées), et joint votre serveur JEV s'il est sur ce réseau.</string>
     <key>NSBonjourServices</key>       <array><string>_alphanote._tcp</string></array>

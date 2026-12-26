@@ -111,7 +111,7 @@ class VoiceNoteRecorder(context: Context) {
             return false
         }
         val capture = try {
-            AudioCapture.start(file) { main.post { if (isRecording) onInterrupted() } }
+            AudioCapture.start({ rate -> file.parentFile?.mkdirs(); AacFileWriter(file, rate) }) { main.post { if (isRecording) onInterrupted() } }
         } catch (failure: IOException) {
             file.delete()
             error = failure.message ?: "Impossible de démarrer le microphone."
@@ -193,13 +193,20 @@ class VoiceNoteRecorder(context: Context) {
 
 // ---- Capture du micro et fichier m4a ----
 
+/** Où va le PCM 16 bits mono du micro : un m4a (note vocale), ou un fichier brut (réunion). */
+internal interface PcmWriter {
+    fun write(pcm: ByteArray, length: Int)
+    /** Ferme le fichier. Faux : rien d'utilisable n'a été écrit. */
+    fun finish(): Boolean
+}
+
 /**
- * Lit le micro en PCM 16 bits mono sur son propre fil, l'encode dans le
- * fichier et en donne une copie à [sink] (la transcription du moment).
+ * Lit le micro en PCM 16 bits mono sur son propre fil, le donne à [writer] et
+ * en donne une copie à [sink] (la transcription du moment).
  */
-private class AudioCapture private constructor(
+internal class AudioCapture private constructor(
     private val record: AudioRecord,
-    private val writer: AacFileWriter,
+    private val writer: PcmWriter,
     val sampleRate: Int,
     private val onLost: () -> Unit
 ) {
@@ -233,7 +240,7 @@ private class AudioCapture private constructor(
         }
     }, "alphanote-voice-capture")
 
-    /** Arrête le micro et ferme le m4a. Bloquant. Faux : le fichier est inutilisable. */
+    /** Arrête le micro et ferme le fichier. Bloquant. Faux : le fichier est inutilisable. */
     fun finish(): Boolean {
         running = false
         runCatching { thread.join(3_000) }
@@ -241,9 +248,12 @@ private class AudioCapture private constructor(
     }
 
     companion object {
-        /** @throws IOException avec un message à montrer tel quel. */
-        @SuppressLint("MissingPermission") // vérifiée par VoiceNoteRecorder.start
-        fun start(file: File, onLost: () -> Unit): AudioCapture {
+        /**
+         * [openWriter] : le fichier à écrire, pour le taux obtenu.
+         * @throws IOException avec un message à montrer tel quel.
+         */
+        @SuppressLint("MissingPermission") // vérifiée par l'appelant
+        fun start(openWriter: (sampleRate: Int) -> PcmWriter, onLost: () -> Unit): AudioCapture {
             // 16 kHz : ce qu'attend un reconnaisseur vocal, et bien assez pour la
             // voix. 44,1 kHz en repli, seul taux garanti sur tout appareil.
             var record: AudioRecord? = null
@@ -260,9 +270,8 @@ private class AudioCapture private constructor(
             }
             if (record == null) throw IOException("Aucun microphone disponible.")
 
-            file.parentFile?.mkdirs()
             val writer = try {
-                AacFileWriter(file, rate)
+                openWriter(rate)
             } catch (failure: Exception) {
                 record.release()
                 throw IOException("Impossible de créer le fichier audio.")
@@ -279,7 +288,9 @@ private class AudioCapture private constructor(
 }
 
 /** Encode du PCM 16 bits mono en AAC dans un conteneur MPEG-4 (.m4a). */
-private class AacFileWriter(file: File, private val sampleRate: Int) {
+internal class AacFileWriter(
+    file: File, private val sampleRate: Int, bitRate: Int = if (sampleRate <= 16_000) 48_000 else 96_000
+) : PcmWriter {
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val muxer: MediaMuxer
     private val info = MediaCodec.BufferInfo()
@@ -291,7 +302,7 @@ private class AacFileWriter(file: File, private val sampleRate: Int) {
         try {
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                setInteger(MediaFormat.KEY_BIT_RATE, if (sampleRate <= 16_000) 48_000 else 96_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
             }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -305,7 +316,7 @@ private class AacFileWriter(file: File, private val sampleRate: Int) {
 
     private val timestampUs: Long get() = frames * 1_000_000L / sampleRate
 
-    fun write(pcm: ByteArray, length: Int) {
+    override fun write(pcm: ByteArray, length: Int) {
         var offset = 0
         var waits = 0
         while (offset < length) {
@@ -328,7 +339,7 @@ private class AacFileWriter(file: File, private val sampleRate: Int) {
     }
 
     /** Vide l'encodeur et ferme le fichier. Faux : rien d'utilisable n'a été écrit. */
-    fun finish(): Boolean {
+    override fun finish(): Boolean {
         val drained = runCatching {
             var waits = 0
             while (true) {
@@ -383,7 +394,7 @@ private class AacFileWriter(file: File, private val sampleRate: Int) {
  * une file bornée : si le reconnaisseur ne lit pas (ou plus), le son en trop est
  * jeté et l'enregistrement du fichier n'est jamais ralenti.
  */
-private class PcmPipe {
+internal class PcmPipe {
     val readSide: ParcelFileDescriptor
     private val output: ParcelFileDescriptor.AutoCloseOutputStream
     private val queue = LinkedBlockingQueue<ByteArray>(80) // ~8 s de son
@@ -439,15 +450,22 @@ private class PcmPipe {
  * reconnaisseur par défaut ; langue du système, sinon la même langue dans son
  * pays principal (fr-BE → fr-FR). Une session qui se termine (silence, limite
  * du service) est relancée tant que l'enregistrement dure ; les morceaux sont
- * mis bout à bout.
+ * mis bout à bout, ou donnés un par un à [onPiece] (réunion).
  */
-private class LiveTranscriber(
+internal class LiveTranscriber(
     private val context: Context,
     private val sampleRate: Int,
     private val onText: (String) -> Unit,
     /** Null : le problème signalé (longue pause) est passé. */
     private val onIssue: (String?) -> Unit,
-    private val attach: (PcmPipe?) -> Unit
+    private val attach: (PcmPipe?) -> Unit,
+    /** Où en est l'enregistrement, en secondes : date les morceaux donnés à [onPiece]. */
+    private val position: () -> Double = { 0.0 },
+    /**
+     * Chaque morceau définitif, avec son début et sa fin. Le texte rendu ne
+     * garde alors que le dernier : une réunion dure des heures.
+     */
+    private val onPiece: ((text: String, start: Double, end: Double) -> Unit)? = null
 ) {
     private data class Attempt(val onDevice: Boolean, val language: String)
 
@@ -466,6 +484,8 @@ private class LiveTranscriber(
     private var silenceNoticed = false
     private val committed = mutableListOf<String>()
     private var current = ""
+    private var pieceStart = 0.0
+    private var pieceEnd = 0.0
     private var waiter: CompletableDeferred<Unit>? = null
 
     fun start() {
@@ -572,6 +592,8 @@ private class LiveTranscriber(
 
     private fun heard(id: Int, text: String?) {
         if (id != sessionId || text == null) return
+        // Le premier mot arrive un peu après avoir été dit.
+        if (current.isEmpty()) pieceStart = maxOf(pieceEnd, position() - HEARING_DELAY)
         current = text
         sessionHeard = true
         everHeard = true
@@ -629,7 +651,14 @@ private class LiveTranscriber(
     private fun commitCurrent() {
         val text = current.trim()
         current = ""
-        if (text.isNotEmpty()) committed.add(text)
+        if (text.isNotEmpty()) {
+            if (onPiece != null) {
+                pieceEnd = maxOf(pieceStart, position())
+                onPiece.invoke(text, pieceStart, pieceEnd)
+                committed.clear()
+            }
+            committed.add(text)
+        }
         onText(transcript())
     }
 
@@ -668,6 +697,8 @@ private class LiveTranscriber(
     }
 
     private companion object {
+        /** Secondes entre un mot dit et son premier texte provisoire (ordre de grandeur). */
+        const val HEARING_DELAY = 1.0
         const val UNAVAILABLE = "Transcription indisponible sur cet appareil : l'audio est enregistré sans texte."
         const val INTERRUPTED = "La transcription s'est interrompue : l'audio continue d'être enregistré."
 

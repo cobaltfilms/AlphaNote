@@ -309,6 +309,7 @@ enum HelpSection: String, CaseIterable, Identifiable {
             - `⌘K` : demande en langage naturel
             - `⌥⌘I` : Markdown brut / interprété (note de texte)
             - `⌥⌘R` : note vocale (enregistrer, puis terminer)
+            - `⌥⌘U` : réunion (enregistrer ou importer, puis terminer)
             - `⌘V` avec une image, ou glisser une image dans la note : l'ajouter (menu Notes › Ajouter une image…)
             - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre
             - `⇧⌘L` (réglable) : convertir la note en liste

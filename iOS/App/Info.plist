@@ -32,13 +32,13 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AlphaNote joint le serveur JEV et Nextcloud sur ton réseau local.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>AlphaNote écoute le micro pour la dictée et les notes vocales.</string>
+	<string>AlphaNote écoute le micro pour la dictée, les notes vocales et les réunions que tu enregistres.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>AlphaNote enregistre dans Photos les images que tu choisis d'exporter.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>AlphaNote ajoute à une note les images que tu choisis.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>AlphaNote transcrit ta voix : demandes dictées et notes vocales.</string>
+	<string>AlphaNote transcrit ta voix : demandes dictées, notes vocales et réunions.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

@@ -86,6 +86,7 @@ import be.cobaltfilms.alphanote.ui.components.BarSnackbarHost
 import be.cobaltfilms.alphanote.ui.components.ShelfBarRow
 import be.cobaltfilms.alphanote.ui.components.ShelfDialog
 import be.cobaltfilms.alphanote.ui.components.ShelfLabel
+import be.cobaltfilms.alphanote.ui.components.MeetingBanner
 import be.cobaltfilms.alphanote.ui.components.ModeDot
 import be.cobaltfilms.alphanote.ui.components.NoteDates
 import be.cobaltfilms.alphanote.ui.editor.EditorDecorations
@@ -184,6 +185,7 @@ fun NoteListScreen(
     Scaffold(
         containerColor = palette.sidebar,
         snackbarHost = { BarSnackbarHost(snackbarHostState, viewModel::performBarToastAction) },
+        bottomBar = { MeetingBanner(Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { scope.launch { onCreateNote(shelf.shelfName.takeIf { inShelf }) } },
@@ -357,8 +359,8 @@ fun NoteListScreen(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Supprimer cette note ?") },
             text = {
-                Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
-                     else "« ${displayTitle(note)} » sera supprimée. Les notes vides se suppriment sans confirmation.")
+                Text(viewModel.recordingLostWith(note)?.let { "« ${displayTitle(note)} » sera supprimée, et $it." }
+                     ?: "« ${displayTitle(note)} » sera supprimée. Les notes vides se suppriment sans confirmation.")
             },
             confirmButton = { TextButton(onClick = { viewModel.delete(note); pendingDelete = null }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Annuler") } }

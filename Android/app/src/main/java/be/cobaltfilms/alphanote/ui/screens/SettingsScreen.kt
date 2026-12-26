@@ -79,6 +79,7 @@ import be.cobaltfilms.alphanote.ai.ModeRoutingFeature
 import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.ai.WritingFeature
 import be.cobaltfilms.alphanote.ai.WritingRequest
+import be.cobaltfilms.alphanote.meetings.MeetingReport
 import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.sync.SyncRunState
 import be.cobaltfilms.alphanote.sync.NextcloudPasswordField
@@ -412,6 +413,21 @@ fun SettingsScreen(viewModel: NoteViewModel, onBack: () -> Unit) {
                         Text(shown.title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         Text(shown.template, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = palette.secondary)
                         shown.variables?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.secondary) }
+                    }
+                }
+            }
+
+            if (page == "ia") SettingsCard("Comptes rendus de réunion") {
+                EngineRow("Moteur", if (aiSettings.serverInUse) "Serveur JEV" else "Indisponible",
+                    if (aiSettings.serverInUse) "La transcription d'une réunion part au serveur seulement si tu touches « Envoyer au serveur JEV ». Le compte rendu s'affiche dans un aperçu, écrit seulement si tu touches « Ajouter à la note »."
+                    else "Il faut un serveur JEV activé, avec son URL. L'enregistrement et la transcription marchent sans lui.")
+                var prompts by remember { mutableStateOf(false) }
+                TextButton(onClick = { prompts = !prompts }) { Text(if (prompts) "Masquer les consignes" else "Consignes envoyées…") }
+                if (prompts) {
+                    Text("La transcription part en parties de ${WritingFeature.grouped(MeetingReport.MAX_PART_CODE_POINTS)} caractères au plus, chacune avec les lignes de la note qui en parlent. L'audio ne part jamais.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                    listOf("Relever une partie" to MeetingReport.SERVER_PART_PROMPT, "Résumer les résumés" to MeetingReport.CONDENSE_PROMPT).forEach { (title, prompt) ->
+                        Text(title, style = MaterialTheme.typography.bodySmall, color = palette.secondary)
+                        Text(prompt, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), color = palette.secondary)
                     }
                 }
             }

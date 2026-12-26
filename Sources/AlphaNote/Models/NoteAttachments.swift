@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 ///
 /// Les octets vivent dans `Application Support/AlphaNote/attachments/<uuid de la
 /// note>/<nom>` ; le texte de la note ne garde qu'une ligne
-/// `![image](att:<nom>.jpg)` ou `![audio](att:<nom>.m4a)`. La synchro Nextcloud
+/// `![image](att:<nom>.jpg)`, `![audio](att:<nom>.m4a)` ou, pour une réunion,
+/// `![transcription](att:<nom>.transcript.json)`. La synchro Nextcloud
 /// fait circuler les fichiers à côté des notes (`Sync/AttachmentSync.swift`) :
 /// envoyés s'ils manquent sur le serveur, téléchargés s'ils manquent ici,
 /// jamais modifiés. La synchro Wi-Fi directe ne transporte que le texte.
@@ -60,9 +61,21 @@ enum NoteAttachments {
         audioExtensions.contains((name as NSString).pathExtension.lowercased())
     }
 
+    /// Fin du nom d'une transcription de réunion (`MeetingTranscript`).
+    static let transcriptSuffix = ".transcript.json"
+
+    static func isTranscript(_ name: String) -> Bool {
+        name.lowercased().hasSuffix(transcriptSuffix)
+    }
+
+    /// Transcriptions de réunion, dans l'ordre d'apparition.
+    static func transcriptNames(in content: String) -> [String] {
+        attachmentNames(in: content).filter(isTranscript)
+    }
+
     /// Images seulement, dans l'ordre d'apparition (galeries).
     static func imageNames(in content: String) -> [String] {
-        attachmentNames(in: content).filter { !isAudio($0) }
+        attachmentNames(in: content).filter { !isAudio($0) && !isTranscript($0) }
     }
 
     /// Notes vocales seulement, dans l'ordre d'apparition.
@@ -71,11 +84,15 @@ enum NoteAttachments {
     }
 
     static func markdown(_ name: String) -> String {
-        isAudio(name) ? "![audio](att:\(name))" : "![image](att:\(name))"
+        "![\(isAudio(name) ? "audio" : isTranscript(name) ? "transcription" : "image")](att:\(name))"
     }
 
     /// Nom de fichier d'un nouvel enregistrement.
     static func newAudioName() -> String { UUID().uuidString.lowercased() + ".m4a" }
+
+    /// Nom de fichier d'une nouvelle transcription : un fichier joint ne change
+    /// jamais (la synchro ne le renvoie pas), retranscrire en crée un autre.
+    static func newTranscriptName() -> String { UUID().uuidString.lowercased() + transcriptSuffix }
 
     /// Ligne faite d'une seule référence vers une note vocale.
     static func isAudioLine(_ line: String) -> Bool {

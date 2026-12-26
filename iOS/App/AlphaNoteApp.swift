@@ -100,6 +100,8 @@ struct AlphaNoteApp: App {
             .onAppear {
                 store.loadNotes()
                 store.handleStopRequests()
+                // Une réunion que l'app n'a pas pu finir (fermée, plantée).
+                MeetingController.shared.recover(store: store)
                 SyncEngine.shared.start()
                 SharedInbox.importPending(into: store)
             }

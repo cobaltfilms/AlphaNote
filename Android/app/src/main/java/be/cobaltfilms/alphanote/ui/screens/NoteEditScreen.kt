@@ -43,6 +43,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Label
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Mic
 import be.cobaltfilms.alphanote.domain.NoteThemes
 import be.cobaltfilms.alphanote.domain.Reminders
@@ -62,7 +63,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import be.cobaltfilms.alphanote.ai.BarToast
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 import be.cobaltfilms.alphanote.ai.BarToastAction
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarVisuals
@@ -79,6 +82,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -101,12 +105,17 @@ import be.cobaltfilms.alphanote.domain.NoteAttachments
 import be.cobaltfilms.alphanote.domain.NoteMarkdown
 import be.cobaltfilms.alphanote.ui.components.MarkdownNoteView
 import be.cobaltfilms.alphanote.ui.components.MarkdownSwitch
+import be.cobaltfilms.alphanote.meetings.MeetingTranscript
 import be.cobaltfilms.alphanote.model.Note
+import be.cobaltfilms.alphanote.services.MeetingRecorder
 import be.cobaltfilms.alphanote.domain.CurrencyRateService
 import be.cobaltfilms.alphanote.domain.MathDocumentEvaluator
 import be.cobaltfilms.alphanote.domain.MathInlineApplier
 import be.cobaltfilms.alphanote.timer.TimerRegistry
 import be.cobaltfilms.alphanote.ui.components.CommandField
+import be.cobaltfilms.alphanote.ui.components.MeetingBanner
+import be.cobaltfilms.alphanote.ui.components.MeetingReportDialog
+import be.cobaltfilms.alphanote.ui.components.MeetingStrip
 import be.cobaltfilms.alphanote.ui.components.ModeChip
 import be.cobaltfilms.alphanote.ui.components.NoteImageStrip
 import be.cobaltfilms.alphanote.ui.editor.EditorDecorations
@@ -158,6 +167,14 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) viewModel.startVoiceNote()
         else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
     }
+    // Réunion : le micro, et la notification qui porte « Terminer » (Android 13+ ; refusée, la réunion s'enregistre quand même).
+    val meetingPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { viewModel.startMeeting() }
+    val startMeeting = {
+        val wanted = listOfNotNull(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= 33 })
+            .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (wanted.isEmpty()) viewModel.startMeeting() else meetingPermissions.launch(wanted.toTypedArray())
+    }
+    var recordMenu by remember { mutableStateOf(false) }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let(viewModel::addImage) }
     val snackbarHostState = remember { SnackbarHostState() }
     val focusRequester = remember { FocusRequester() }
@@ -187,6 +204,18 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
             onInsertBelow = { viewModel.applyWriting(be.cobaltfilms.alphanote.ai.WritingChoice.INSERT_BELOW, preview.id) },
             onCopy = { text -> clipboard.setText(androidx.compose.ui.text.AnnotatedString(text)); viewModel.showToast("Texte copié.") },
             onCancel = { viewModel.cancelWriting() }
+        )
+    }
+    // Compte rendu d'une réunion : l'aperçu, avant tout envoi et toute écriture.
+    val meetingReport by viewModel.meetingReportPreview.collectAsState()
+    val aiSettings by viewModel.aiSettings.collectAsState()
+    androidx.compose.runtime.DisposableEffect(noteId) { onDispose { if (context.findActivity()?.isChangingConfigurations != true) viewModel.closeMeetingReport() } }
+    meetingReport?.takeIf { it.noteId == noteId }?.let { preview ->
+        MeetingReportDialog(
+            preview = preview, server = aiSettings.config?.url,
+            onSend = viewModel::sendMeetingReport, onAdd = viewModel::addMeetingReport,
+            onCopy = { text -> clipboard.setText(AnnotatedString(text)); viewModel.showToast("Compte rendu copié.") },
+            onClose = viewModel::closeMeetingReport
         )
     }
     var menu by remember { mutableStateOf(false) }
@@ -332,6 +361,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
         },
         bottomBar = {
             Column(modifier = Modifier.imePadding().navigationBarsPadding()) {
+                MeetingBanner()
                 if (recorder.isRecording) {
                     VoiceRecordingBanner(recorder, onStop = { viewModel.stopVoiceNote() }, onCancel = { viewModel.cancelVoiceNote() })
                 }
@@ -353,7 +383,7 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                     CommandField(
                         isRouting = isRouting,
                         // Le micro est pris par la note vocale : pas de dictée en même temps.
-                        micBusy = recorder.isRecording || recorder.isStopping,
+                        micBusy = recorder.isRecording || recorder.isStopping || MeetingRecorder.isRecording,
                         // La barre reste ouverte (indicateur visible) pendant la
                         // demande : une formule rédigée par l'IA prend ~10 s. Elle
                         // se ferme si la note a changé ; sinon la demande reste
@@ -385,8 +415,16 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                 if (note != null) {
                     if (!vaultNote) IconButton(onClick = { showCommand = true }) { Icon(Icons.Default.AutoAwesome, contentDescription = "Demande à l'IA", tint = palette.accent) }
                     // Note vocale : pas dans une note sécurisée (l'audio ne serait pas chiffré).
-                    if (!vaultNote && mode != NoteMode.TIMER && !recorder.isRecording) {
-                        IconButton(onClick = startVoiceNote) { Icon(Icons.Default.Mic, contentDescription = "Note vocale : enregistrer et transcrire", tint = palette.accent) }
+                    // Une réunion aussi, dans une note de texte simple.
+                    if (!vaultNote && mode != NoteMode.TIMER && !recorder.isRecording && !MeetingRecorder.isActive) Box {
+                        val meetingAllowed = mode == NoteMode.PLAIN
+                        IconButton(onClick = { if (meetingAllowed) recordMenu = true else startVoiceNote() }) {
+                            Icon(Icons.Default.Mic, contentDescription = if (meetingAllowed) "Enregistrer : note vocale ou réunion" else "Note vocale : enregistrer et transcrire", tint = palette.accent)
+                        }
+                        DropdownMenu(expanded = recordMenu, onDismissRequest = { recordMenu = false }) {
+                            DropdownMenuItem(text = { Text("Note vocale") }, leadingIcon = { Icon(Icons.Default.Mic, null, tint = palette.accent) }, onClick = { recordMenu = false; startVoiceNote() })
+                            DropdownMenuItem(text = { Text("Réunion") }, leadingIcon = { Icon(Icons.Default.Groups, null, tint = palette.accent) }, onClick = { recordMenu = false; startMeeting() })
+                        }
                     }
                     if (vaultNote && vaultUnlocked) IconButton(onClick = { VaultKeyring.lockNow() }) { Icon(Icons.Default.Lock, contentDescription = "Verrouiller le coffre", tint = palette.mode(NoteMode.VAULT)) }
                     if (!locked) IconButton(onClick = { shareNote(context, note, note.content) }) { Icon(Icons.Default.Share, contentDescription = "Partager la note", tint = palette.accent) }
@@ -454,6 +492,13 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                     // Les images restent en clair sur l'appareil : pas dans le coffre.
                     val images = if (vaultNote) emptyList() else NoteAttachments.imageNames(note.content)
                     val recordings = if (vaultNote) emptyList() else NoteAttachments.audioNames(note.content)
+                    val meetingNames = if (vaultNote) emptyList() else NoteAttachments.transcriptNames(note.content)
+                    val attachmentsRevision by NoteAttachments.revision.collectAsState()
+                    val meetings by produceState(emptyMap<String, MeetingTranscript?>(), note.uuid, meetingNames, attachmentsRevision) {
+                        value = withContext(Dispatchers.IO) {
+                            meetingNames.associateWith { MeetingTranscript.load(NoteAttachments.root(context), note.uuid, it) }
+                        }
+                    }
                     if (interpreted) MarkdownNoteView(
                         editorValue.text, settings.fontSize,
                         onToggle = { line -> NoteMarkdown.toggledTask(editorValue.text, line)?.let { processInput(editorValue.copy(text = it)) } }
@@ -461,15 +506,23 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
                         value = editorValue, onValueChange = ::processInput,
                         mode = mode, fontSize = settings.fontSize, checkTrigger = settings.listCheckTrigger,
                         focusRequester = focusRequester,
-                        bottomPadding = if (images.isEmpty() && recordings.isEmpty()) 120.dp else 8.dp
+                        bottomPadding = if (images.isEmpty() && recordings.isEmpty() && meetingNames.isEmpty()) 120.dp else 8.dp
                     )
+                    if (meetingNames.isNotEmpty()) {
+                        MeetingStrip(
+                            meetings, onReport = viewModel::openMeetingReport,
+                            onCopy = { text -> clipboard.setText(AnnotatedString(text)); viewModel.showToast("Transcription copiée.") },
+                            onRename = viewModel::renameVoice, onDelete = viewModel::removeImage
+                        )
+                    }
                     if (recordings.isNotEmpty()) {
-                        VoiceNoteStrip(noteUuid = note.uuid, names = recordings, player = viewModel.voicePlayer, onDelete = viewModel::removeVoiceNote)
+                        VoiceNoteStrip(noteUuid = note.uuid, names = recordings, player = viewModel.voicePlayer, onDelete = viewModel::removeVoiceNote,
+                            meetings = meetings.values.mapNotNull { it?.audio }.toSet())
                     }
                     if (images.isNotEmpty()) {
                         NoteImageStrip(noteUuid = note.uuid, names = images, onRemove = viewModel::removeImage)
                     }
-                    if (images.isNotEmpty() || recordings.isNotEmpty()) Spacer(Modifier.height(120.dp))
+                    if (images.isNotEmpty() || recordings.isNotEmpty() || meetingNames.isNotEmpty()) Spacer(Modifier.height(120.dp))
                 }
                 LaunchedEffect(note.id) { if (note.content.isBlank()) runCatching { focusRequester.requestFocus() } }
             }
@@ -504,8 +557,8 @@ fun NoteEditScreen(noteId: Long, viewModel: NoteViewModel, onBack: () -> Unit, o
             onDismissRequest = { confirmDelete = false },
             title = { Text("Supprimer cette note ?") },
             text = {
-                Text(if (viewModel.isRecordingVoiceNote(note.uuid)) "« ${displayTitle(note)} » sera supprimée, et la note vocale en cours d'enregistrement abandonnée."
-                     else "« ${displayTitle(note)} » sera supprimée.")
+                Text(viewModel.recordingLostWith(note)?.let { "« ${displayTitle(note)} » sera supprimée, et $it." }
+                     ?: "« ${displayTitle(note)} » sera supprimée.")
             },
             confirmButton = { TextButton(onClick = { confirmDelete = false; viewModel.delete(note); leave() }) { Text("Supprimer", color = palette.danger) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } }

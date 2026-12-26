@@ -20,6 +20,7 @@ between thoughts.
 - **Checklists** — click the margin to tick, `- ` bullets continue on Enter
 - **Timers** — countdown / stopwatch / alarm at a given time, that survive note switches and relaunch
 - **⌘K natural-language routing** — a JEV decision server *classifies* the request, local code applies it; keyword fallback shown on screen
+- **Meetings** (⌥⌘U) — records the microphone and the Mac's sound, transcribes on the device, tells the voices apart, drafts a report to review; optional read-only MCP server
 - **Overlay note list** (⌥⌘L) with text + local semantic search, pins and archive
 - **Local SQLite persistence** (debounced writes) + optional Nextcloud sync (ETag-aware)
 - **In-app help center** (⇧⌘H) + full embedded guide

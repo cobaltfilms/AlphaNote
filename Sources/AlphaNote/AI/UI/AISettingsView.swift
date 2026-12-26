@@ -105,6 +105,8 @@ struct AISettingsView: View {
                 HelpNote("Même ordre que les formules : Apple Intelligence sur l'appareil d'abord ; si elle échoue, le serveur JEV (activé et configuré) ne reçoit la note que si vous appuyez sur « Envoyer au serveur JEV » dans l'aperçu. Avec « Rédiger d'abord avec : Serveur JEV », la note lui part directement et Apple Intelligence sert de secours. Sans Apple Intelligence, le serveur configuré rédige. Seul le texte de la note de la demande part, avec la consigne fixe ci-dessus — ni son en-tête de mode, ni ses lignes de rappel, de thème ou d'image ; \(WritingFeature.maxInputCharacters) caractères au plus, au-delà rien ne part. Le résultat s'affiche d'abord dans un aperçu : rien n'est écrit sans « Remplacer la note » ou « Insérer en dessous », et « Annuler » le défait. Une note sécurisée n'est jamais lue.")
             }
 
+            MeetingSettingsSection()
+
             CommandJournalSection()
 
             Section {
@@ -196,6 +198,11 @@ struct AISettingsView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("Traduire, résumer, réécrire, à la demande — POST /v1/chat/completions").font(.caption.weight(.semibold))
                             Text("Le texte de la note de la demande (message « user ») et la consigne de l'action (message « system », voir « Rédaction » ci-dessus), temperature 0, max_tokens \(WritingFeature.maxTokens). Jamais une note sécurisée.")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Compte rendu d'une réunion, à la demande (« Envoyer au serveur JEV ») — POST /v1/chat/completions").font(.caption.weight(.semibold))
+                            Text("La transcription, par parties de \(MeetingReport.maxPartScalars) caractères au plus, et les lignes de tes notes qui s'y rapportent. Jamais le son. Consignes dans « Réunions » ci-dessus.")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

@@ -33,6 +33,7 @@ import be.cobaltfilms.alphanote.data.NoteRepository
 import be.cobaltfilms.alphanote.data.ThemeMode
 import be.cobaltfilms.alphanote.services.DeviceIdentity
 import be.cobaltfilms.alphanote.services.LauncherIcons
+import be.cobaltfilms.alphanote.services.MeetingRecorder
 import be.cobaltfilms.alphanote.services.VoiceNotePlayer
 import be.cobaltfilms.alphanote.services.VoiceNoteRecorder
 import be.cobaltfilms.alphanote.services.VoiceNoteResult
@@ -66,6 +67,11 @@ import be.cobaltfilms.alphanote.domain.ReminderRepeat
 import be.cobaltfilms.alphanote.domain.ReminderKind
 import be.cobaltfilms.alphanote.domain.ReminderRequest
 import be.cobaltfilms.alphanote.reminders.ReminderScheduler
+import be.cobaltfilms.alphanote.meetings.MeetingNotes
+import be.cobaltfilms.alphanote.meetings.MeetingReportFlow
+import be.cobaltfilms.alphanote.meetings.MeetingReportPreview
+import be.cobaltfilms.alphanote.meetings.MeetingRules
+import be.cobaltfilms.alphanote.meetings.MeetingTranscript
 import be.cobaltfilms.alphanote.model.Note
 import be.cobaltfilms.alphanote.search.SemanticSearch
 import be.cobaltfilms.alphanote.sync.CloudJsonCoder
@@ -253,6 +259,32 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         override fun reopen(id: Long) { if (_currentNote.value?.id != id) _openNote.tryEmit(id) }
     }
 
+    /** Les notes pour une réunion qui se termine : la note à l'écran passe par [edit], comme la frappe. */
+    private val meetingNotes = object : MeetingNotes {
+        override suspend fun row(uuid: String): Note? {
+            flush()
+            return repository.getNoteByUuid(uuid)
+        }
+        override fun isWaitingForVault(note: Note): Boolean = waitingVaultNotes.containsKey(note.id)
+        override suspend fun write(uuid: String, change: (Note) -> Note?) {
+            val row = row(uuid) ?: return
+            val shown = _currentNote.value?.takeIf { it.uuid == uuid }
+            if (shown == null) {
+                change(row)?.let { replaceCurrent(it, it.content) }
+                return
+            }
+            // Aucune attente entre la lecture de l'écran et l'écriture : aucune frappe n'est perdue.
+            val changed = change(shown) ?: return
+            edit(changed.content)
+            flush()
+            if (changed.title != shown.title) rename(shown, changed.title)
+        }
+        override suspend fun create(uuid: String, title: String, content: String) {
+            repository.createNote(content = content, title = title, uuid = uuid)
+            noteChanged()
+        }
+    }
+
     /** La dernière action de la barre, annulable. En mémoire seulement, jamais sur disque (règle du coffre). */
     private val barSession = CommandBarSession(barNotes)
 
@@ -332,6 +364,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             if (quarantined > 0) {
                 showToast("$quarantined note(s) reçue(s) par la synchro avaient un identifiant invalide : renumérotées, rien n'a été supprimé.")
             }
+            // Réunions laissées par un arrêt de l'app : finies avant que la synchro n'envoie leur note.
+            MeetingRecorder.recover()
             syncEngine.start(viewModelScope)
             lanSync.attach(viewModelScope)
             lanSync.requestSync(0)
@@ -374,6 +408,14 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                 val themes = themesOf(notes)
                 if (themes != _themeByUuid.value) _themeByUuid.value = themes
                 appendNewShelves()
+            }
+        }
+        MeetingRecorder.screen = meetingNotes
+        viewModelScope.launch {
+            for (message in MeetingRecorder.messages) {
+                // Réunion terminée depuis la notification ou au lancement : dit quand un écran écoute.
+                _toast.subscriptionCount.first { it > 0 }
+                showToast(message)
             }
         }
         // Le micro s'est arrêté tout seul : on garde ce qui a été enregistré.
@@ -673,11 +715,41 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Retire la ligne d'une image et son fichier ; une ligne de texte qui la cite au passage reste. */
+    /** Retire la ligne d'une image (ou d'une transcription) et son fichier ; une ligne de texte qui la cite au passage reste. */
     fun removeImage(name: String) {
         val current = _currentNote.value ?: return
         NoteAttachments.remove(getApplication(), current.uuid, name)
         edit(NoteAttachments.removingReference(name, current.content))
+    }
+
+    /**
+     * Donne un nom à une voix de la transcription [name]. Un fichier joint ne
+     * change jamais (la synchro ne le renvoie pas) : la version renommée prend sa place.
+     */
+    fun renameVoice(name: String, voice: Int, newName: String) {
+        val uuid = _currentNote.value?.uuid ?: return
+        val root = NoteAttachments.root(getApplication())
+        viewModelScope.launch {
+            val target = NoteAttachments.newTranscriptName()
+            val written = withContext(Dispatchers.IO) {
+                runCatching {
+                    val old = MeetingTranscript.load(root, uuid, name) ?: return@runCatching false
+                    val renamed = old.naming(voice, newName)
+                    if (renamed == old) return@runCatching null
+                    val file = NoteAttachments.fileIn(root, uuid, target) ?: return@runCatching false
+                    file.writeText(renamed.encoded())
+                    true
+                }.getOrDefault(false)
+            } ?: return@launch
+            val current = _currentNote.value
+            if (!written || current?.uuid != uuid || name !in NoteAttachments.transcriptNames(current.content)) {
+                NoteAttachments.remove(getApplication(), uuid, target)
+                showToast("Le nom n'a pas été enregistré.")
+                return@launch
+            }
+            edit(current.content.split("\n").joinToString("\n") { if (it == NoteAttachments.markdown(name)) NoteAttachments.markdown(target) else it })
+            NoteAttachments.remove(getApplication(), uuid, name)
+        }
     }
 
     // ---- Rayons ----
@@ -904,6 +976,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     fun startVoiceNote() {
         val note = _currentNote.value ?: return
         if (voiceRecorder.isRecording) return
+        if (MeetingRecorder.isActive) { showToast("Une réunion s'enregistre : termine-la d'abord."); return }
         if (note.isVault || currentIsVault.value) { showToast("Pas de note vocale dans une note sécurisée : l'audio ne serait pas chiffré."); return }
         voicePlayer.stop()
         // Inscrite avant le départ : aucun nettoyage ne supprime la note, même
@@ -963,14 +1036,25 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         finishRecording(target)
     }
 
-    /** Une note vocale vise cette note (enregistrement, ou ajout pas encore fait). */
-    fun isRecordingVoiceNote(uuid: String): Boolean = uuid in voiceNoteTargets
+    /** Une note vocale ou une réunion vise cette note (enregistrement, ou ajout pas encore fait). */
+    private fun isRecording(uuid: String): Boolean = uuid in voiceNoteTargets || MeetingRecorder.isRecording(uuid)
 
-    /** Supprimée sans confirmation : une note vide ([EmptyNotes]) sans note vocale en cours. */
-    fun deletesWithoutConfirmation(note: Note): Boolean = EmptyNotes.isDisposable(note) && !isRecordingVoiceNote(note.uuid)
+    /** Supprimée sans confirmation : une note vide ([EmptyNotes]) sans enregistrement en cours. */
+    fun deletesWithoutConfirmation(note: Note): Boolean = EmptyNotes.isDisposable(note) && !isRecording(note.uuid)
+
+    /** Ce que la confirmation de suppression ajoute quand un enregistrement partirait avec la note. */
+    fun recordingLostWith(note: Note): String? = when {
+        MeetingRecorder.isRecording(note.uuid) -> "l'enregistrement de la réunion abandonné"
+        note.uuid in voiceNoteTargets -> "la note vocale en cours d'enregistrement abandonnée"
+        else -> null
+    }
 
     /** La note supprimée ici est celle de l'enregistrement en cours : il est abandonné, et on le dit. */
     private fun abandonVoiceNoteOf(note: Note) {
+        if (MeetingRecorder.isRecording && MeetingRecorder.isRecording(note.uuid)) {
+            MeetingRecorder.cancel()
+            showToast("Note supprimée : l'enregistrement de la réunion est abandonné.")
+        }
         if (!voiceRecorder.isRecording || voiceRecorder.noteUuid != note.uuid) return
         cancelVoiceNote()
         showToast("Note supprimée : l'enregistrement en cours est abandonné.")
@@ -1008,6 +1092,47 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         voicePlayer.stop()
         NoteAttachments.remove(getApplication(), current.uuid, name)
         edit(NoteAttachments.removingReference(name, current.content))
+    }
+
+    // ---- Réunions (docs/REUNIONS.md) ----
+
+    /** Démarre une réunion dans la note courante (autorisation micro déjà accordée) ; elle continue hors de cet écran. */
+    fun startMeeting() {
+        val note = _currentNote.value ?: return
+        val refusal = MeetingRules.refusal(note, currentIsVault.value)
+            ?: "Une note vocale s'enregistre : termine-la d'abord.".takeIf { voiceRecorder.isRecording || voiceRecorder.isStopping }
+        if (refusal != null) { showToast(refusal); return }
+        voicePlayer.stop()
+        MeetingRecorder.start(note.uuid)?.let(::showToast)
+    }
+
+    private val meetingReport = MeetingReportFlow()
+    val meetingReportPreview: StateFlow<MeetingReportPreview?> = meetingReport.preview
+    private var meetingReportJob: Job? = null
+
+    /** « Compte rendu » : l'aperçu s'ouvre et dit où ira la transcription ; rien ne part encore. */
+    fun openMeetingReport(transcript: MeetingTranscript) { _currentNote.value?.let { meetingReport.open(it, transcript) } }
+
+    /** « Envoyer au serveur JEV ». */
+    fun sendMeetingReport() {
+        val noteId = meetingReport.preview.value?.noteId ?: return
+        meetingReportJob?.cancel()
+        meetingReportJob = viewModelScope.launch {
+            val config = aiForRequest().config ?: return@launch
+            val note = _currentNote.value?.takeIf { it.id == noteId } ?: return@launch
+            meetingReport.send(note.content, config)
+        }
+    }
+
+    /** Annuler ou retour : la rédaction s'arrête, une réponse tardive n'est ni montrée ni écrite. */
+    fun closeMeetingReport() {
+        meetingReportJob?.cancel()
+        meetingReportJob = null
+        meetingReport.close()
+    }
+
+    fun addMeetingReport() {
+        viewModelScope.launch { if (meetingReport.add(::writeAtNote)) showToast("Compte rendu ajouté sous la note, à relire.") }
     }
 
     /** Modification en mémoire, persistée au plus toutes les 400 ms. */
@@ -1206,7 +1331,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
             // Une note qui attend le coffre a encore une ligne vide : le nettoyage
             // l'effacerait avec son texte. Il attendra l'ouverture du coffre.
             // La note d'une note vocale en cours va recevoir l'enregistrement.
-            if (waitingVaultNotes.isEmpty()) repository.deleteEmpty(keep = ::isRecordingVoiceNote)
+            if (waitingVaultNotes.isEmpty()) repository.deleteEmpty(keep = ::isRecording)
         }
     }
 
@@ -1963,6 +2088,8 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
         alarmPreview.stop()
         voiceRecorder.cancel()
         voicePlayer.stop()
+        // Une réunion en cours continue ([MeetingRecorder]) : elle écrira par la base.
+        if (MeetingRecorder.screen === meetingNotes) MeetingRecorder.screen = null
         super.onCleared()
     }
 

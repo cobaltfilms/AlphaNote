@@ -673,6 +673,26 @@ final class AIStore {
         return .applied
     }
 
+    /// Le compte rendu d'une réunion, écrit comme « Insérer en dessous » et
+    /// annulable de la même façon. Rend pourquoi rien n'est écrit, ou nil.
+    func insertMeetingReport(_ text: String, noteUUID: String) -> String? {
+        guard let note = (notes + archivedNotes).first(where: { $0.uuid == noteUUID }), let id = note.id, !note.isVault else {
+            return "La note de la réunion n'est plus là (ou est passée au coffre) : rien n'est écrit."
+        }
+        guard WritingFeature.refusal(forKeyword: note.keyword) == nil,
+              let content = WritingFeature.inserted(content: note.content, adding: text) else {
+            return "La note n'est plus une note de texte : rien n'est écrit. « Copier » reste possible."
+        }
+        pending = BarAction(originNoteID: id, question: "")
+        defer { pending = nil }
+        var updated = note
+        updated.content = content
+        updated.detectKeyword()
+        save(updated, before: note.content)
+        if let action = pending, !action.isEmpty { lastAction = action }
+        return nil
+    }
+
     // MARK: - Heure du rappel choisie (décision 8)
 
     /// Un choix de la question : le rappel est écrit et programmé comme un

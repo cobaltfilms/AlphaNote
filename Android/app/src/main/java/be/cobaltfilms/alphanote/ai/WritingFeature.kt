@@ -235,9 +235,11 @@ object WritingFeature {
     }
 
     /** Exactement ce qui part vers le serveur. */
-    fun requestBody(request: WritingRequest, text: String): JSONObject = JSONObject()
+    fun requestBody(request: WritingRequest, text: String): JSONObject = requestBody(request.instructions, text)
+
+    fun requestBody(instructions: String, text: String): JSONObject = JSONObject()
         .put("messages", JSONArray()
-            .put(JSONObject().put("role", "system").put("content", request.instructions))
+            .put(JSONObject().put("role", "system").put("content", instructions))
             .put(JSONObject().put("role", "user").put("content", text)))
         .put("temperature", 0)
         .put("max_tokens", MAX_TOKENS)
@@ -252,12 +254,27 @@ object WritingFeature {
                       transport: JEVTransport = OkHttpJEVTransport): JEVOutcome<Result> {
         config ?: return JEVOutcome.Erreur(NO_ENGINE_MESSAGE)
         inputRefusal(text)?.let { return JEVOutcome.Erreur(it) }
+        return when (val reply = chat(request.instructions, text, config, transport)) {
+            is JEVOutcome.Ok -> shownReply(reply.value, text)
+            is JEVOutcome.Erreur -> JEVOutcome.Erreur(reply.message)
+        }
+    }
+
+    /** [model] : nom du modèle quand le serveur le donne. */
+    data class Reply(val content: String, val model: String?)
+
+    /**
+     * Une consigne fixe et un texte, rien d'autre : la réponse brute du serveur
+     * (rédaction, compte rendu d'une réunion).
+     */
+    suspend fun chat(instructions: String, text: String, config: JEVConfig,
+                     transport: JEVTransport = OkHttpJEVTransport): JEVOutcome<Reply> {
         config.accessRefusal?.let { return JEVOutcome.Erreur(it) }
         if (!isValidUrl(config.url)) return JEVOutcome.Erreur(INVALID_URL_MESSAGE)
         val url = config.url.trimEnd('/') + "/v1/chat/completions"
         JevReachability.recentFailure(config.url, "le serveur IA")?.let { return JEVOutcome.Erreur(it) }
         val raw = try {
-            transport.post(url, requestBody(request, text).toString(), maxOf(config.delaiMs, MINIMUM_DELAI_MS), config.headers)
+            transport.post(url, requestBody(instructions, text).toString(), maxOf(config.delaiMs, MINIMUM_DELAI_MS), config.headers)
                 .also { JevReachability.record(config.url, null) }
         } catch (error: CancellationException) {
             throw error
@@ -271,11 +288,21 @@ object WritingFeature {
             if (isConnectFailure(error)) JevReachability.record(config.url, error)
             return JEVOutcome.Erreur("Le serveur IA n'a pas répondu.")
         }
-        return parseResponse(raw, text)
+        return parseReply(raw)
     }
 
     /** La réponse du serveur, lue : tronquée, vide ou illisible, elle n'est jamais écrivable. */
-    fun parseResponse(raw: String, input: String): JEVOutcome<Result> {
+    fun parseResponse(raw: String, input: String): JEVOutcome<Result> = when (val reply = parseReply(raw)) {
+        is JEVOutcome.Ok -> shownReply(reply.value, input)
+        is JEVOutcome.Erreur -> JEVOutcome.Erreur(reply.message)
+    }
+
+    private fun shownReply(reply: Reply, input: String): JEVOutcome<Result> = when (val shown = shown(reply.content, input)) {
+        is JEVOutcome.Ok -> JEVOutcome.Ok(Result(shown.value, reply.model))
+        is JEVOutcome.Erreur -> JEVOutcome.Erreur(shown.message)
+    }
+
+    private fun parseReply(raw: String): JEVOutcome<Reply> {
         val response = try { JSONObject(raw) } catch (_: Exception) { null }
         val choice = response?.optJSONArray("choices")?.optJSONObject(0)
             ?: return JEVOutcome.Erreur("Réponse du serveur IA illisible.")
@@ -287,10 +314,7 @@ object WritingFeature {
         val content = message.opt("content") as? String ?: return JEVOutcome.Erreur("Réponse du serveur IA illisible.")
         val model = if (response.isNull("model")) null
             else response.optString("model").takeIf { it.isNotEmpty() }?.substringAfterLast('/')
-        return when (val shown = shown(content, input)) {
-            is JEVOutcome.Ok -> JEVOutcome.Ok(Result(shown.value, model))
-            is JEVOutcome.Erreur -> JEVOutcome.Erreur(shown.message)
-        }
+        return JEVOutcome.Ok(Reply(content, model))
     }
 
     /** Une panne de connexion (hôte introuvable, connexion refusée), pas un délai dépassé. */

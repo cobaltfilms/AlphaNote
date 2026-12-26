@@ -962,12 +962,18 @@ final class NoteStore: ObservableObject {
     @discardableResult
     func addVoiceNote(_ result: VoiceNoteResult) -> VoiceNoteOutcome {
         flushPendingSaves()
+        let names = [result.audioName, result.transcriptName].compactMap { $0 }
+        func discard() { names.forEach { NoteAttachments.remove(noteUUID: result.noteUUID, name: $0, root: attachmentsRoot) } }
+        func added(to content: String) -> String {
+            let text = NoteAttachments.addingVoiceNote(to: content, audioName: result.audioName, transcript: result.transcript)
+            return result.transcriptName.map { text + "\n" + NoteAttachments.markdown($0) } ?? text
+        }
         if var note = (notes + archivedNotes).first(where: { $0.uuid == result.noteUUID }) {
             guard !isInVault(note) else {
-                NoteAttachments.remove(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
+                discard()
                 return .vault
             }
-            note.content = NoteAttachments.addingVoiceNote(to: note.content, audioName: result.audioName, transcript: result.transcript)
+            note.content = added(to: note.content)
             updateNote(note)
             return .added
         }
@@ -975,23 +981,52 @@ final class NoteStore: ObservableObject {
         // l'enregistrement, plus récent, la fait revivre ; ici, c'était voulu.
         guard var row = Note.fetchByUUID(result.noteUUID), row.isDeleted, !row.isVault,
               row.lastModifiedByDeviceId != DeviceIdentity.currentDeviceID else {
-            NoteAttachments.remove(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
+            discard()
             return .noteDeleted
         }
         // La suppression reçue a pu emporter le dossier de la note, et l'audio
         // avec : pas de référence vers un fichier absent, seule la
         // transcription revit (rien à garder sans elle).
-        let audioKept = NoteAttachments.fileURL(noteUUID: result.noteUUID, name: result.audioName, root: attachmentsRoot)
-            .map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        let lost = names.filter { name in
+            !(NoteAttachments.fileURL(noteUUID: result.noteUUID, name: name, root: attachmentsRoot)
+                .map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+        }
+        let audioKept = !lost.contains(result.audioName)
         let transcript = ExternalText.transcript(result.transcript)
         guard audioKept || !transcript.isEmpty else { return .noteDeleted }
         row.isDeleted = false
         row.deletedAt = nil
-        row.content = NoteAttachments.addingVoiceNote(to: row.content, audioName: result.audioName, transcript: result.transcript)
-        if !audioKept { row.content = NoteAttachments.removingReference(result.audioName, from: row.content) }
+        row.content = added(to: row.content)
+        for name in lost { row.content = NoteAttachments.removingReference(name, from: row.content) }
         updateNote(row)
         reloadNotes(selecting: currentNote?.id)
         return audioKept ? .revived : .revivedAudioLost
+    }
+
+    /// La transcription d'un enregistrement de la note, à la place de `old`
+    /// (retranscrit). Faux : la note n'est plus là ou est passée au coffre.
+    func attachTranscript(_ name: String, replacing old: String?, noteUUID: String) -> Bool {
+        flushPendingSaves()
+        guard var note = (notes + archivedNotes).first(where: { $0.uuid == noteUUID }), !isInVault(note) else {
+            NoteAttachments.remove(noteUUID: noteUUID, name: name, root: attachmentsRoot)
+            return false
+        }
+        if let old { note.content = NoteAttachments.removingReference(old, from: note.content) }
+        note.content = NoteAttachments.withImages(NoteAttachments.visibleText(note.content),
+                                                  content: note.content + "\n" + NoteAttachments.markdown(name))
+        updateNote(note)
+        if let old { NoteAttachments.remove(noteUUID: noteUUID, name: old, root: attachmentsRoot) }
+        return true
+    }
+
+    /// « Ajouter à la note » dans l'aperçu d'un compte rendu : sous les notes
+    /// de l'utilisateur, annulable. Rend pourquoi rien n'est écrit, ou nil.
+    func addMeetingReport(_ text: String, engine: String, noteUUID: String) -> String? {
+        flushPendingSaves()
+        if let refusal = aiStore.insertMeetingReport(text, noteUUID: noteUUID) { return refusal }
+        showToast("Compte rendu ajouté sous tes notes (\(engine)). À relire.", symbol: "text.badge.checkmark",
+                  duration: Self.undoToastDuration, actions: Self.toastActions(for: aiStore.lastAction))
+        return nil
     }
 
     /// Supprime un enregistrement (fichier et référence) ; la transcription,

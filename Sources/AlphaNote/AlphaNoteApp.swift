@@ -14,6 +14,11 @@ enum AlphaNoteMain {
     private static var delegate: AppDelegate?
 
     static func main() {
+        // Lancé par un agent : le serveur des réunions, sans l'app.
+        if CommandLine.arguments.dropFirst().contains(MeetingMCPServer.argument) {
+            MeetingMCPServer.run()
+            return
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         Self.delegate = delegate
@@ -172,6 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appliedHotkey: (UInt32, UInt)?
     private var observers: [NSObjectProtocol] = []
     private var updateSheetObserver: AnyCancellable?
+    private var meetingObserver: AnyCancellable?
     private var updateWindowCloseObserver: NSObjectProtocol?
 
     static let defaultAppcastURL = "https://raw.githubusercontent.com/cobaltfilms/AlphaNote/main/appcast.json"
@@ -220,6 +226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.onHotkey = { [weak self] in self?.windowController?.toggle() }
         applyHotkey()
         applyStatusItem()
+        // La valeur reçue : `@Published` prévient avant de changer.
+        meetingObserver = MeetingController.shared.$recordingNoteUUID.removeDuplicates()
+            .sink { [weak self] uuid in MainActor.assumeIsolated { self?.showMeetingInMenuBar(uuid != nil) } }
 
         let center = NotificationCenter.default
         observers = [
@@ -300,6 +309,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.post(name: .alphaNoteWindowWillHide, object: nil)
+        // Une réunion en cours est déjà sur le disque : finie au prochain lancement.
+        MainActor.assumeIsolated { MeetingController.shared.suspendForQuit() }
         hotkeyManager.unregister()
     }
 
@@ -393,6 +404,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showInMenuBar || !showInDock
     }
 
+    /// Une réunion s'enregistre : l'icône le montre, même fenêtre cachée.
+    private func showMeetingInMenuBar(_ isRecording: Bool) {
+        guard let button = statusItem?.button else { return }
+        let image = NSImage(systemSymbolName: isRecording ? "record.circle" : "note.text",
+                            accessibilityDescription: isRecording ? "AlphaNote : réunion en cours d'enregistrement" : "AlphaNote")
+        image?.isTemplate = true
+        button.image = image
+        button.contentTintColor = isRecording ? .systemRed : nil
+    }
+
     private func applyStatusItem() {
         let showInMenuBar = Self.showsMenuBarIcon(showInDock: UserDefaults.standard.bool(forKey: Self.showInDockKey),
                                                   showInMenuBar: UserDefaults.standard.bool(forKey: Self.showInMenuBarKey))
@@ -412,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let button = statusItem?.button {
             button.toolTip = statusToolTip
         }
+        MainActor.assumeIsolated { showMeetingInMenuBar(MeetingController.shared.isRecording) }
     }
 
     private func applyTheme() {

@@ -18,8 +18,9 @@ import kotlin.math.roundToInt
  * version Apple (`Models/NoteAttachments.swift`).
  *
  * Les octets vivent dans `filesDir/attachments/<uuid de la note>/<nom>` ; le
- * texte de la note ne garde qu'une ligne `![image](att:<nom>.jpg)` ou
- * `![audio](att:<nom>.m4a)`. La synchro Nextcloud fait circuler les fichiers
+ * texte de la note ne garde qu'une ligne `![image](att:<nom>.jpg)`,
+ * `![audio](att:<nom>.m4a)` ou, pour une réunion,
+ * `![transcription](att:<nom>.transcript.json)`. La synchro Nextcloud fait circuler les fichiers
  * à côté des notes (`sync/AttachmentSync.kt`) : envoyés s'ils manquent sur le
  * serveur, téléchargés s'ils manquent ici, jamais modifiés. La synchro Wi-Fi
  * directe ne transporte que le texte.
@@ -68,18 +69,30 @@ object NoteAttachments {
 
     fun isAudio(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in audioExtensions
 
+    /** Fin du nom d'une transcription de réunion ([be.cobaltfilms.alphanote.meetings.MeetingTranscript]). */
+    const val TRANSCRIPT_SUFFIX = ".transcript.json"
+
+    fun isTranscript(name: String): Boolean = name.lowercase().endsWith(TRANSCRIPT_SUFFIX)
+
+    /** Transcriptions de réunion, dans l'ordre d'apparition. */
+    fun transcriptNames(content: String): List<String> = attachmentNames(content).filter(::isTranscript)
+
     /** Images seulement, dans l'ordre d'apparition (galeries). */
-    fun imageNames(content: String): List<String> = attachmentNames(content).filterNot(::isAudio)
+    fun imageNames(content: String): List<String> = attachmentNames(content).filterNot { isAudio(it) || isTranscript(it) }
 
     /** Notes vocales seulement, dans l'ordre d'apparition. */
     fun audioNames(content: String): List<String> = attachmentNames(content).filter(::isAudio)
 
-    fun markdown(name: String): String = if (isAudio(name)) "![audio](att:$name)" else "![image](att:$name)"
+    fun markdown(name: String): String =
+        "![${if (isAudio(name)) "audio" else if (isTranscript(name)) "transcription" else "image"}](att:$name)"
 
     /** Nom de fichier d'un nouvel enregistrement. */
     fun newAudioName(): String = "${UUID.randomUUID().toString().lowercase()}.m4a"
 
-    /** Ligne faite d'une seule pièce jointe (image ou note vocale). */
+    /** Nom de fichier d'une nouvelle transcription : un fichier joint ne change jamais (la synchro ne le renvoie pas). */
+    fun newTranscriptName(): String = "${UUID.randomUUID().toString().lowercase()}$TRANSCRIPT_SUFFIX"
+
+    /** Ligne faite d'une seule pièce jointe (image, note vocale ou transcription). */
     fun isImageLine(line: String): Boolean = lineReference(line) != null
 
     /** Ligne faite d'une seule référence vers une note vocale. */
@@ -127,7 +140,7 @@ object NoteAttachments {
         return visible + "\n" + refs.joinToString("\n") { markdown(it) }
     }
 
-    /** La note avec une image de plus : sa ligne rejoint les pièces jointes, en fin de note. */
+    /** La note avec une image (ou une autre pièce jointe) de plus : sa ligne rejoint les pièces jointes, en fin de note. */
     fun addingImage(content: String, name: String): String =
         withImages(visibleText(content), content + "\n" + markdown(name))
 

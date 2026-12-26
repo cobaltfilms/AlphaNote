@@ -11,6 +11,8 @@ struct NoteListView: View {
     @StateObject private var speechRecognizer = SpeechRecognizer()
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
     @StateObject private var voicePlayer = VoiceNotePlayer()
+    @ObservedObject private var meetings = MeetingController.shared
+    @State private var isStartingMeeting = false
     @ObservedObject private var vault = VaultKeyring.shared
 
     @AppStorage("fontSize") private var fontSize: Double = 14
@@ -68,6 +70,8 @@ struct NoteListView: View {
             .onAppear {
                 store.loadNotes()
                 store.handleStopRequests()
+                // Une réunion que l'app n'a pas pu finir (quittée, plantée).
+                meetings.recover(store: store)
                 // Micro arrêté seul (appel, micro débranché) : on garde ce qui a été capté.
                 voiceRecorder.onInterrupted = { finishVoiceNote(interrupted: true) }
                 // Après la mise à jour du protocole Wi-Fi : les anciens appairages
@@ -103,6 +107,7 @@ struct NoteListView: View {
             .sheet(item: store.writingPreviewBinding) { preview in
                 WritingPreviewView(opened: preview).environmentObject(store)
             }
+            .modifier(MeetingSheets(isStarting: $isStartingMeeting, store: store))
             .sheet(item: $reminderNote) { note in
                 ReminderSheet(
                     onAdd: { at, kinds in addReminder(to: note, at: at, kinds: kinds); reminderNote = nil },
@@ -191,6 +196,7 @@ struct NoteListView: View {
                 if voiceRecorder.isRecording {
                     VoiceRecordingBanner(recorder: voiceRecorder, onStop: { finishVoiceNote() }, onCancel: cancelVoiceNote)
                 }
+                if meetings.isRecording { MeetingBanner().environmentObject(store) }
                 editorArea
                 if let note = store.currentNote, !note.isVault {
                     let images = NoteAttachments.imageNames(in: note.content)
@@ -202,11 +208,14 @@ struct NoteListView: View {
                     }
                     let recordings = NoteAttachments.audioNames(in: note.content)
                     if !recordings.isEmpty {
-                        VoiceNoteStrip(noteUUID: note.uuid, names: recordings, player: voicePlayer) { name in
+                        VoiceNoteStrip(noteUUID: note.uuid, names: recordings, player: voicePlayer,
+                                       meetings: meetings.meetingAudio(in: note, root: store.attachmentsRoot),
+                                       onTranscribe: meetings.transcribing(note, store: store)) { name in
                             store.removeVoiceNote(named: name, from: note)
                             store.showToast("Enregistrement supprimé", symbol: "trash")
                         }
                     }
+                    MeetingStrip(note: note).environmentObject(store).id(note.uuid)
                 }
             }
 
@@ -246,6 +255,7 @@ struct NoteListView: View {
                 .onReceive(center.publisher(for: .alphaNoteUndoBarAction)) { _ in view.store.undoBarAction() }
                 .onReceive(center.publisher(for: .alphaNoteConvertToList)) { _ in view.store.convertCurrentNoteToList() }
                 .onReceive(center.publisher(for: .alphaNoteToggleVoiceNote)) { _ in view.toggleVoiceNote() }
+                .onReceive(center.publisher(for: .alphaNoteToggleMeeting)) { _ in view.toggleMeeting() }
                 .onReceive(center.publisher(for: .alphaNoteAddImage)) { _ in view.chooseImages() }
             return first
                 .onReceive(center.publisher(for: .alphaNoteToggleMarkdown)) { _ in view.toggleMarkdown() }
@@ -298,9 +308,21 @@ struct NoteListView: View {
         store.setMode(mode, for: note)
     }
 
-    // MARK: - Note vocale
+    // MARK: - Réunion
 
-    /// Démarre une note vocale dans la note courante, ou termine celle en cours.
+    /// Termine la réunion en cours, ou ouvre la feuille de départ.
+    fileprivate func toggleMeeting() {
+        if meetings.isRecording {
+            meetings.finish()
+        } else if voiceRecorder.isRecording {
+            store.showToast("Termine d'abord la note vocale.", symbol: "mic")
+        } else {
+            abandonDictation()
+            voicePlayer.stop()
+            isStartingMeeting = true
+        }
+    }
+
     // MARK: - Images (lot F)
 
     /// « Ajouter une image… » (menu Notes) : une ou plusieurs images du disque.
@@ -327,6 +349,9 @@ struct NoteListView: View {
         Task { await store.importImages(images, toNoteUUID: note.uuid) }
     }
 
+    // MARK: - Note vocale
+
+    /// Démarre une note vocale dans la note courante, ou termine celle en cours.
     fileprivate func toggleVoiceNote() {
         if voiceRecorder.isRecording {
             finishVoiceNote()
@@ -464,6 +489,17 @@ struct NoteListView: View {
                     .buttonStyle(.plain)
                     .help(voiceRecorder.isRecording ? "Terminer la note vocale (⌥⌘R)" : "Note vocale : enregistrer et transcrire (⌥⌘R)")
                     .accessibilityIdentifier("voiceNoteButton")
+                }
+                if !meetings.isRecording {
+                    Button { toggleMeeting() } label: {
+                        Image(systemName: "person.wave.2")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Palette.secondaryColor)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Réunion : enregistrer, transcrire et résumer, ou importer un fichier audio (⌥⌘U)")
+                    .accessibilityLabel("Réunion")
+                    .accessibilityIdentifier("meetingButton")
                 }
                 if !note.isVault {
                     let chosen = note.shelf ?? store.awaitedShelf(of: note)
@@ -1623,6 +1659,7 @@ extension Notification.Name {
     static let alphaNoteUndoBarAction = Notification.Name("alphaNoteUndoBarAction")
     static let alphaNoteConvertToList = Notification.Name("alphaNoteConvertToList")
     static let alphaNoteToggleVoiceNote = Notification.Name("alphaNoteToggleVoiceNote")
+    static let alphaNoteToggleMeeting = Notification.Name("alphaNoteToggleMeeting")
     static let alphaNoteAddImage = Notification.Name("alphaNoteAddImage")
     static let alphaNoteNavigateNext = Notification.Name("alphaNoteNavigateNext")
     static let alphaNoteNavigatePrevious = Notification.Name("alphaNoteNavigatePrevious")

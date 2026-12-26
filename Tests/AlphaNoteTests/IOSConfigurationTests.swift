@@ -59,6 +59,7 @@ final class IOSConfigurationTests: XCTestCase {
         "LANSyncVectorTests.swift": "macOS : la synchro Wi-Fi n'est pas compilée sur iOS",
         "UpdateTests.swift": "macOS : mise à jour de l'app, absente d'iOS",
         "UpdateManagerTests.swift": "macOS : mise à jour de l'app, absente d'iOS",
+        "MeetingMCPServerTests.swift": "macOS : tout le serveur est sous #if os(macOS) (lancé par un agent)",
         "VoiceNoteQuitTests.swift": "macOS : tout le fichier est sous #if os(macOS) (quitter l'app)"
     ]
 

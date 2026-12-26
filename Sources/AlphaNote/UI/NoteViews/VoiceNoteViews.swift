@@ -68,6 +68,10 @@ struct VoiceNoteStrip: View {
     let noteUUID: String
     let names: [String]
     @ObservedObject var player: VoiceNotePlayer
+    /// Les enregistrements qui ont une transcription horodatée : des réunions.
+    var meetings: Set<String> = []
+    /// Transcrire un enregistrement qui ne l'est pas ; nil : pas sur cet appareil.
+    var onTranscribe: ((String) -> Void)?
     let onDelete: (String) -> Void
 
     @State private var pendingDelete: String?
@@ -89,7 +93,7 @@ struct VoiceNoteStrip: View {
             }
             Button("Annuler", role: .cancel) { pendingDelete = nil }
         } message: { _ in
-            Text("Le texte transcrit reste dans la note.")
+            Text(pendingDelete.map(meetings.contains) == true ? "La transcription et le compte rendu restent." : "Le texte transcrit reste dans la note.")
         }
     }
 
@@ -109,7 +113,7 @@ struct VoiceNoteStrip: View {
             .disabled(duration == nil)
             .accessibilityLabel(playing ? "Arrêter la lecture" : "Écouter la note vocale \(number)")
 
-            Text(names.count > 1 ? "Note vocale \(number)" : "Note vocale")
+            Text((meetings.contains(name) ? "Réunion" : "Note vocale") + (names.count > 1 ? " \(number)" : ""))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Palette.textColor)
             Text(duration.map(VoiceNotePlayer.clock) ?? "Enregistrée sur un autre appareil")
@@ -117,6 +121,18 @@ struct VoiceNoteStrip: View {
                 .monospacedDigit()
                 .foregroundStyle(Palette.secondaryColor)
             Spacer(minLength: 8)
+            if let onTranscribe, duration != nil, !meetings.contains(name) {
+                Button { onTranscribe(name) } label: {
+                    Image(systemName: "text.quote")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Palette.secondaryColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Transcrire comme une réunion")
+                #if os(macOS)
+                .help("Transcrire comme une réunion : texte horodaté, puis compte rendu")
+                #endif
+            }
             Button { pendingDelete = name } label: {
                 Image(systemName: "trash")
                     .font(.system(size: 11, weight: .medium))

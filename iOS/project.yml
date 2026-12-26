@@ -24,6 +24,10 @@ packages:
   Collections:
     url: https://github.com/apple/swift-collections.git
     from: "1.1.0"
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio.git
+    exactVersion: "0.18.8"
+    traits: [Diarizer]
 targets:
   AlphaNote:
     type: application
@@ -42,6 +46,7 @@ targets:
         includes:
           - AI/AISettingsKeys.swift
           - AI/UI/AISettingsView.swift
+          - AI/UI/MeetingSettingsSection.swift
           - AI/JEVClient.swift
           - AI/JEVAccessToken.swift
           - AI/LocalModeClassifier.swift
@@ -67,6 +72,7 @@ targets:
           - Services/SharedInboxImporter.swift
           - Services/SpeechRecognizer.swift
           - Services/VoiceNoteRecorder.swift
+          - Meetings/*.swift
           - Services/VisionTextRecognizer.swift
           - Services/UnitTestHost.swift
           - Services/URLDetector.swift
@@ -78,6 +84,7 @@ targets:
           - UI/WritingPreviewView.swift
           - UI/NoteViews/NoteTitleField.swift
           - UI/NoteViews/VoiceNoteViews.swift
+          - UI/NoteViews/MeetingViews.swift
           - UI/NoteViews/ShelfViews.swift
           - UI/NoteViews/MarkdownNoteView.swift
           - UI/Theme/AlphaNoteTheme.swift
@@ -88,6 +95,7 @@ targets:
       - package: GRDB
       - package: Collections
         product: OrderedCollections
+      - package: FluidAudio
       - target: AlphaNoteShare
     entitlements:
       path: App/AlphaNote.entitlements
@@ -128,9 +136,9 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIBackgroundModes:
           - audio
-        NSMicrophoneUsageDescription: "AlphaNote écoute le micro pour la dictée et les notes vocales."
+        NSMicrophoneUsageDescription: "AlphaNote écoute le micro pour la dictée, les notes vocales et les réunions que tu enregistres."
         NSFaceIDUsageDescription: "Face ID ouvre le coffre des notes sécurisées."
-        NSSpeechRecognitionUsageDescription: "AlphaNote transcrit ta voix : demandes dictées et notes vocales."
+        NSSpeechRecognitionUsageDescription: "AlphaNote transcrit ta voix : demandes dictées, notes vocales et réunions."
         NSPhotoLibraryUsageDescription: "AlphaNote ajoute à une note les images que tu choisis."
         # « Enregistrer l'image » du menu de partage écrit dans Photos : sans cette
         # clé, iOS arrête l'app à ce toucher.
@@ -226,6 +234,10 @@ targets:
           - CommandJournalTests.swift
           - ShelfVectorTests.swift
           - ShelfDatabaseTests.swift
+          - MeetingTests.swift
+          - MeetingAudioTests.swift
+          - MeetingControllerTests.swift
+          - MeetingVoicesTests.swift
     dependencies:
       - target: AlphaNote
     settings:

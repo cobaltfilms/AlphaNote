@@ -1,0 +1,82 @@
+{
+  "comment": "Réunions (0.11.0, docs/REUNIONS.md). Lu par MeetingTests.swift (Mac, iOS) et MeetingRulesTest.kt (Android). 'transcripts' : le fichier joint .transcript.json et le texte montré, copié et donné au moteur. 'voiceNames' : un nom tapé pour une voix, et le nom gardé. 'invalid' : fichiers refusés. 'echo' : passages du micro retirés parce que le son du Mac dit la même chose au même moment (Mac seulement). 'split' : texte coupé en parties d'au plus 'limit' points de code. 'inputs' : une partie et les lignes des notes qui en parlent, telles qu'envoyées. 'open' : une question reste-t-elle ouverte avec cette réponse. 'grounded' : le nom gardé devant une tâche. 'replies' : réponse d'un serveur → compte rendu nettoyé, null si elle est refusée. 'merges' : parties assemblées par le code. 'same' : deux formulations du même point. 'numbers' : nombres du compte rendu absents de la source. 'markdown' : ce qui s'écrit dans la note. 'names' : pièces jointes d'une note.",
+  "transcripts": [
+    {"name": "deux pistes, passages désordonnés et regroupés", "json": "{\"audio\":\"a.m4a\",\"duration\":3725.5,\"locale\":\"fr-BE\",\"segments\":[{\"end\":4,\"start\":0,\"text\":\"Bonjour à tous.\",\"who\":\"me\"},{\"end\":12,\"start\":9,\"text\":\"Bonjour.\",\"who\":\"others\"},{\"end\":8,\"start\":5,\"text\":\" On commence\\npar le planning. \",\"who\":\"me\"},{\"end\":3725,\"start\":3723,\"text\":\"À demain.\",\"who\":\"me\"}],\"startedAt\":\"2026-12-26T13:05:00Z\",\"version\":1}", "text": "[0:00] Moi : Bonjour à tous. On commence par le planning.\n[0:09] Les autres : Bonjour.\n[1:02:03] Moi : À demain."},
+    {"name": "une seule piste, passage vide ignoré, une minute au plus par paragraphe", "json": "{\"audio\":\"b.m4a\",\"duration\":70,\"locale\":\"nl-BE\",\"segments\":[{\"end\":30,\"start\":0,\"text\":\"Een\"},{\"end\":58,\"start\":31,\"text\":\"twee\"},{\"end\":59,\"start\":58,\"text\":\"  \"},{\"end\":70,\"start\":59,\"text\":\"drie\"}],\"startedAt\":\"2026-12-26T13:05:00Z\",\"version\":1}", "text": "[0:00] Een twee\n[0:59] drie"},
+    {"name": "plusieurs voix, dont une nommée", "json": "{\"audio\":\"c.m4a\",\"duration\":20,\"locale\":\"fr-BE\",\"segments\":[{\"end\":4,\"start\":0,\"text\":\"On livre quand ?\",\"voice\":1,\"who\":\"me\"},{\"end\":6,\"start\":4,\"text\":\"Mardi.\",\"voice\":2,\"who\":\"me\"},{\"end\":8,\"start\":6,\"text\":\"Mardi matin.\",\"voice\":2,\"who\":\"me\"},{\"end\":12,\"start\":9,\"text\":\"Parfait.\",\"who\":\"others\"}],\"startedAt\":\"2026-12-26T13:05:00Z\",\"version\":1,\"voices\":{\"2\":\"Karim\"}}", "text": "[0:00] Voix 1 : On livre quand ?\n[0:04] Karim : Mardi. Mardi matin.\n[0:09] Les autres : Parfait."}
+  ],
+  "voiceNames": [{"raw": " Karim :\n", "name": "Karim"}, {"raw": "Léa : son", "name": "Léa son"}, {"raw": " \n", "name": ""}, {"raw": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+  "invalid": [
+    "",
+    "{}",
+    "{\"audio\":\"a.m4a\",\"duration\":1,\"locale\":\"fr\",\"segments\":[],\"startedAt\":\"2026-12-26T13:05:00Z\",\"version\":2}"
+  ],
+  "echo": [
+    {"name": "le micro réentend les haut-parleurs", "segments": [{"start": 10, "end": 14, "who": "others", "text": "Le budget passe à quinze mille euros."}, {"start": 10.4, "end": 14.5, "who": "me", "text": "le budget passe à quinze mille euros"}, {"start": 15, "end": 16, "who": "me", "text": "D'accord."}], "kept": [0, 2]},
+    {"name": "la même phrase plus tard n'est pas un écho", "segments": [{"start": 10, "end": 14, "who": "others", "text": "Le budget passe à quinze mille euros."}, {"start": 40, "end": 44, "who": "me", "text": "Le budget passe à quinze mille euros."}], "kept": [0, 1]},
+    {"name": "une vraie réponse par-dessus", "segments": [{"start": 10, "end": 14, "who": "others", "text": "Le budget passe à quinze mille euros."}, {"start": 12, "end": 15, "who": "me", "text": "Le budget reste à douze mille pour moi."}], "kept": [0, 1]}
+  ],
+  "split": [
+    {"name": "entre deux lignes", "text": "un deux\ntrois\n\nquatre", "limit": 13, "parts": ["un deux\ntrois", "quatre"]},
+    {"name": "ligne trop longue : entre deux mots", "text": "aaa bbb ccc\nddd", "limit": 7, "parts": ["aaa bbb", "ccc", "ddd"]},
+    {"name": "mot plus long que la limite", "text": "abcdefghij kl", "limit": 4, "parts": ["abcd", "efgh", "ij", "kl"]},
+    {"name": "vide", "text": " \n", "limit": 5, "parts": []},
+    {"name": "points de code", "text": "🎬🎬 🎬🎬", "limit": 4, "parts": ["🎬🎬", "🎬🎬"]}
+  ],
+  "replies": [
+    {"name": "réponse complète, entourée de ```", "raw": "<think>hm {</think>```json\n{\"resume\": \"On parle\\ndu film.\", \"decisions\": [\"- Budget validé\", \"Aucune.\"], \"taches\": [{\"qui\": \"Sophie\", \"quoi\": \"• Envoyer le devis\", \"echeance\": \"[demain]\"}, {\"qui\": \"\", \"quoi\": \" \", \"echeance\": \"\"}], \"questions\": [{\"question\": \"[ ] Sous-titres ?\", \"reponse\": \"\"}, {\"question\": \"HD ou UHD ?\", \"reponse\": \"HD.\"}, {\"question\": \"Date flamande ?\", \"reponse\": \"Plus tard, je ne sais pas encore.\"}]}\n```", "report": {"summary": "On parle du film.", "decisions": ["Budget validé"], "tasks": [{"who": "Sophie", "what": "Envoyer le devis", "due": "demain"}], "questions": ["Sous-titres ?", "Date flamande ?"]}},
+    {"name": "listes absentes", "raw": "{\"resume\": \"Rien de plus.\"}", "report": {"summary": "Rien de plus.", "decisions": [], "tasks": [], "questions": []}},
+    {"name": "sans résumé", "raw": "{\"decisions\": []}", "report": null},
+    {"name": "mauvaise forme", "raw": "{\"resume\": \"x\", \"decisions\": \"non\"}", "report": null},
+    {"name": "coupée", "raw": "{\"resume\": \"On par", "report": null},
+    {"name": "du texte", "raw": "Voici le compte rendu.", "report": null},
+    {"name": "questions sans réponse demandée : mauvaise forme", "raw": "{\"resume\": \"x\", \"questions\": [\"non\"]}", "report": null}
+  ],
+  "same": [
+    {"a": "Budget validé à 15 000 euros", "b": "Le budget est validé à 15 000 euros.", "same": true},
+    {"a": "Livrer le DCP le 2 février", "b": "Livrer le DCP le 3 février", "same": false},
+    {"a": "OK", "b": "ok.", "same": true},
+    {"a": "Appeler Marc", "b": "Appeler Sophie", "same": false}
+  ],
+  "merges": [
+    {"name": "un point noté puis dit : la formulation la plus longue, à la première place", "summary": "Tout\nva bien.", "parts": [{"summary": "a", "decisions": ["Budget validé à 15 000 euros", "Tournage fini"], "tasks": [{"who": "", "what": "Envoyer le devis corrigé", "due": ""}], "questions": []}, {"summary": "b", "decisions": ["Le budget est validé à 15 000 euros."], "tasks": [{"who": "Zoé", "what": "Envoyer le devis corrigé", "due": ""}], "questions": ["Sous-titres ?"]}], "report": {"summary": "Tout va bien.", "decisions": ["Le budget est validé à 15 000 euros.", "Tournage fini"], "tasks": [{"who": "Zoé", "what": "Envoyer le devis corrigé", "due": ""}], "questions": ["Sous-titres ?"]}}
+  ],
+  "numbers": [
+    {"report": "15 000 euros le 6 janvier, 30 plans", "source": "quinze mille, 15.000 €, le six", "unheard": ["30"]},
+    {"report": "Livraison le 28, puis encore 28", "source": "le 27", "unheard": ["28"]},
+    {"report": "12 plans", "source": "", "unheard": []}
+  ],
+  "markdown": [
+    {"name": "complet", "engine": "Apple Intelligence (sur l'appareil)", "report": {"summary": "On parle du film.", "decisions": ["Budget validé"], "tasks": [{"who": "Sophie", "what": "envoyer le devis", "due": "demain"}, {"who": "", "what": "relire", "due": ""}], "questions": ["Sous-titres ?"]}, "text": "## Compte rendu\n*Rédigé par Apple Intelligence (sur l'appareil), à relire.*\n\n### Résumé\nOn parle du film.\n\n### Décisions\n- Budget validé\n\n### À faire\n- [ ] Sophie : envoyer le devis (demain)\n- [ ] relire\n\n### Questions ouvertes\n- Sous-titres ?"},
+    {"name": "résumé seul", "engine": "Serveur JEV", "report": {"summary": "Bref.", "decisions": [], "tasks": [], "questions": []}, "text": "## Compte rendu\n*Rédigé par Serveur JEV, à relire.*\n\n### Résumé\nBref."}
+  ],
+  "names": [
+    {"content": "Réunion\n![audio](att:a.m4a)\n![transcription](att:b.transcript.json)\n![image](att:c.jpg)", "images": ["c.jpg"], "audio": ["a.m4a"], "transcripts": ["b.transcript.json"]}
+  ],
+  "inputs": [
+    {"name": "sans notes", "notes": " ", "part": "[0:00] Bonjour.", "input": "[0:00] Bonjour."},
+    {"name": "seules les lignes qui en parlent", "notes": "budget !\n\nappeler Zoé\n- générique", "part": "[0:00] Le BUDGET du generique.", "input": "Points notés à la main par « Moi », pour savoir ce qui compte (à retrouver dans la transcription, pas à recopier) :\nbudget !\n- générique\n\nTranscription :\n[0:00] Le BUDGET du generique."}
+  ],
+  "open": [
+    {"answer": "", "open": true},
+    {"answer": "Aucune.", "open": true},
+    {"answer": "On en reparle mardi.", "open": true},
+    {"answer": "Dat weten we nog niet.", "open": true},
+    {"answer": "Oui, en HD.", "open": false}
+  ],
+  "grounded": [
+    {"name": "nommé dans la ligne de la tâche", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "Karim", "what": "vérifier le contrat", "kept": "Karim"},
+    {"name": "prénom deviné", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "Karim", "what": "relancer la chaîne", "kept": ""},
+    {"name": "Moi s'engage", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "moi", "what": "demander les sous-titres", "kept": "Moi"},
+    {"name": "Moi n'en a pas parlé", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "Moi", "what": "relancer la chaîne", "kept": ""},
+    {"name": "les autres : personne en particulier", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "Les autres", "what": "relancer la chaîne aujourd'hui", "kept": ""},
+    {"name": "à égalité avec une autre ligne", "part": "[0:00] Moi : Le générique est trop long.\n[0:04] Les autres : Je raccourcis le générique.", "who": "Moi", "what": "réduire le générique", "kept": ""},
+    {"name": "le nom est déjà dans la tâche", "part": "[0:00] Moi : Karim, tu peux vérifier le contrat ?\n[0:05] Les autres : Je relance la chaîne aujourd'hui.\n[0:09] Moi : Et moi je demande à Ellen pour les sous-titres.", "who": "Ellen", "what": "demander les sous-titres à Ellen", "kept": ""},
+    {"name": "une seule piste : pas de Moi", "part": "[0:00] Je vérifie le contrat.", "who": "Moi", "what": "vérifier le contrat", "kept": ""},
+    {"name": "la ligne citée est la sienne", "part": "[4:14] Moi : Karim, tu peux vérifier dans le contrat ?\n[4:23] Karim : Je vérifie.\n[5:15] Thomas : Je connais un studio à Bruxelles.\n[5:28] Moi : On prend Bruxelles. Tu m'envoies leur contact ?\n[5:39] Thomas : Oui, je t'envoie ça après.", "who": "Thomas", "at": "5:39", "what": "Envoyer le contact du studio de Bruxelles", "kept": "Thomas"},
+    {"name": "la ligne citée le nomme", "part": "[4:14] Moi : Karim, tu peux vérifier dans le contrat ?\n[4:23] Karim : Je vérifie.\n[5:15] Thomas : Je connais un studio à Bruxelles.\n[5:28] Moi : On prend Bruxelles. Tu m'envoies leur contact ?\n[5:39] Thomas : Oui, je t'envoie ça après.", "who": "Karim", "at": "[4:14]", "what": "Contrôler le format", "kept": "Karim"},
+    {"name": "la ligne citée n'est pas la sienne", "part": "[4:14] Moi : Karim, tu peux vérifier dans le contrat ?\n[4:23] Karim : Je vérifie.\n[5:15] Thomas : Je connais un studio à Bruxelles.\n[5:28] Moi : On prend Bruxelles. Tu m'envoies leur contact ?\n[5:39] Thomas : Oui, je t'envoie ça après.", "who": "Karim", "at": "5:39", "what": "Envoyer le contact du studio de Bruxelles", "kept": ""},
+    {"name": "Moi, cité sur la ligne d'un autre", "part": "[4:14] Moi : Karim, tu peux vérifier dans le contrat ?\n[4:23] Karim : Je vérifie.\n[5:15] Thomas : Je connais un studio à Bruxelles.\n[5:28] Moi : On prend Bruxelles. Tu m'envoies leur contact ?\n[5:39] Thomas : Oui, je t'envoie ça après.", "who": "Moi", "at": "5:39", "what": "Envoyer le contact", "kept": ""},
+    {"name": "une heure qui n'existe pas", "part": "[4:14] Moi : Karim, tu peux vérifier dans le contrat ?\n[4:23] Karim : Je vérifie.\n[5:15] Thomas : Je connais un studio à Bruxelles.\n[5:28] Moi : On prend Bruxelles. Tu m'envoies leur contact ?\n[5:39] Thomas : Oui, je t'envoie ça après.", "who": "Thomas", "at": "9:99", "what": "Réserver la salle", "kept": ""}
+  ]
+}

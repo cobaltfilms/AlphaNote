@@ -66,6 +66,7 @@ Volets éphémères :
   barre » la défait (sans raccourci : `⌘Z` reste à l'éditeur).
 - `⌥⌘I` : Markdown brut / interprété (note de texte).
 - `⌥⌘R` : note vocale (enregistrer, puis terminer).
+- `⌥⌘U` : réunion (enregistrer ou importer, puis terminer).
 - `⌥⌘1` … `⌥⌘6` : mode Texte, Math, Liste, Code, Minuteur, Coffre.
 - `⇧⌘L` (réglable) : convertir la note en liste.
 - `⌥⌘P` : épingler · `⌥⌘E` : archiver · `⌥⌘⌫` : supprimer.
@@ -293,6 +294,49 @@ transcrit en même temps.
   Sans Nextcloud, le fichier reste sur l'appareil qui l'a enregistré ; la
   synchro Wi-Fi directe ne transporte que le texte.
 - Pas de note vocale dans une note sécurisée (l'audio ne serait pas chiffré).
+
+#### Réunions
+
+Le bouton à côté du micro (`⌥⌘U`, menu « … » sur iPhone) enregistre une
+réunion, la transcrit avec l'heure de chaque prise de parole, puis propose un
+compte rendu. Préviens les participants et demande leur accord.
+
+- **Sur Mac**, le micro et le son du Mac (Zoom, Meet, Teams, un navigateur)
+  sont enregistrés sur deux pistes : « Moi » et « Les autres ». Aucun robot ne
+  rejoint l'appel. macOS 14.4 est nécessaire pour le son du Mac, et demande
+  l'autorisation la première fois. Un casque sépare mieux les voix.
+- **Qui parle** (macOS 15 ou iPhone) : à la fin, les personnes qui partagent un
+  micro ou un appel sont distinguées : « Voix 1 », « Voix 2 »… Dans la
+  transcription, touche une voix pour lui donner un prénom : il la remplace
+  partout, et le prochain compte rendu l'utilise. Le calcul se fait sur
+  l'appareil ; la première fois, 21 Mo de modèles sont téléchargés de
+  huggingface.co. Une réplique très courte peut aller à la mauvaise personne.
+  Android montre et renomme les voix, mais ne les distingue pas lui-même.
+- **Sur iPhone et Android**, le micro entend la pièce ; le son d'un appel ou
+  d'une autre app ne peut pas être enregistré. Sur Android, le micro d'une note
+  de texte ouvre un choix : « Note vocale » ou « Réunion » ; le compte rendu y
+  demande un serveur JEV.
+- Écris tes notes pendant la réunion : elles guident le compte rendu et ne sont
+  jamais réécrites. Tu peux changer de note ou cacher la fenêtre, la réunion
+  continue ; l'icône de la barre des menus devient un point rouge.
+- Le son est écrit sur le disque au fil de l'eau : si l'app s'arrête, la réunion
+  est terminée au lancement suivant.
+- « Importer un fichier audio… » (Mac et iPhone) fait la même chose d'un enregistrement
+  existant.
+- **Transcription** : sur l'appareil, macOS 26 ou iOS 26 au moins ; avant, seul
+  l'audio est gardé. Le modèle de chaque langue est téléchargé la première fois.
+  « Transcription », sous la note, permet de chercher, de copier et de
+  recommencer dans une autre langue. Une note vocale se transcrit aussi ainsi.
+- **Compte rendu** : rédigé par Apple Intelligence, sur l'appareil, à la fin
+  (réglable). Il s'ouvre en aperçu : rien n'est ajouté sans « Ajouter à la
+  note », qui s'annule. **Relis-le** : il peut se tromper, même sur une
+  décision. « Envoyer au serveur JEV », s'il est configuré, le refait en lui
+  envoyant la transcription et tes notes, jamais le son.
+- L'audio et la transcription suivent la note par Nextcloud. Une heure fait
+  environ 15 Mo par piste.
+- **Agents (MCP)**, sur Mac, désactivé par défaut (Réglages › IA › Réunions) :
+  un agent comme Claude peut lister, chercher et lire tes réunions, sans rien y
+  changer. Il ne voit ni les autres notes ni le coffre.
 
 ### 5.8 Rayons et tri de la liste
 
@@ -760,6 +804,8 @@ rappel 2026-12-24 18:00 : notification, sonnerie, vibration
   trousseau. Vide pour un serveur du réseau local ou de Tailscale.
 - Transparence : le schéma exact envoyé est affiché (un champ `mode`, enum),
   ainsi que les instructions du rangement par rayon et celles des formules.
+- Réunions : compte rendu automatique (activé), consignes données au moteur,
+  lecture par un agent (Mac, désactivée).
 - « Moteurs en service » dit qui décide (les règles), qui suggère et qui rédige
   vraiment : sans URL, ou sans « Envoyer à JEV les demandes non reconnues »,
   c'est le modèle local qui suggère.
@@ -909,14 +955,18 @@ publicité.
 - **Dictée** (`⌘K`, barre de commande) : le son passe par la reconnaissance
   vocale du système, qui **peut l'envoyer aux serveurs d'Apple** (Mac, iPhone)
   **ou de Google** (Android). Les **notes vocales** sont transcrites sur
-  l'appareil quand la langue le permet, sinon de la même façon.
+  l'appareil quand la langue le permet, sinon de la même façon. Sur Mac et
+  iPhone, les **réunions** ne sont transcrites que sur l'appareil.
+- **Agent MCP** (Mac, si activé) : ce qu'un agent lit de vos réunions part chez
+  son fournisseur (Anthropic pour Claude).
 - **Serveur JEV** (si activé, votre serveur) : la phrase d'une demande `⌘K`
   qu'aucune règle ne reconnaît, seulement avec « Envoyer à JEV les demandes non
   reconnues » ; en mode math, la phrase d'une formule à rédiger (selon
   « Rédiger d'abord avec ») ; quand vous demandez de traduire, résumer ou
   réécrire une note et que le serveur rédige, le texte de cette note (sans
   son en-tête ni ses lignes de rappel, de thème ou d'image) et la consigne
-  fixe. Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
+  fixe ; la transcription d'une réunion et vos notes, seulement si vous touchez
+  « Envoyer au serveur JEV ». Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
   rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de

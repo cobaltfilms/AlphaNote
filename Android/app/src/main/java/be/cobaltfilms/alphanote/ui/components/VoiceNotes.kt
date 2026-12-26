@@ -121,7 +121,9 @@ fun VoiceNoteStrip(
     names: List<String>,
     player: VoiceNotePlayer,
     onDelete: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Ceux de [names] qui sont l'audio d'une réunion. */
+    meetings: Set<String> = emptySet()
 ) {
     val palette = LocalAlphaPalette.current
     val context = LocalContext.current.applicationContext
@@ -153,7 +155,7 @@ fun VoiceNoteStrip(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (names.size > 1) "Note vocale ${index + 1}" else "Note vocale",
+                        (if (name in meetings) "Réunion, audio" else "Note vocale") + if (names.size > 1) " ${index + 1}" else "",
                         color = if (available) palette.text else palette.secondary,
                         style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     )
