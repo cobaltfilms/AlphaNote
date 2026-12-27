@@ -1,0 +1,26 @@
+{
+  "comment": "Rayons de l'utilisateur proposés à JEV (« Ranger avec JEV »). Lu par ShelfBarTests.swift (Mac, iOS) et ShelfBarTest.kt (Android) : les deux doivent rendre la même chose. 'notes' → 'names' : rayons choisis pour des notes actives, hors coffre, absents des rayons intégrés, sans donnée sensible dans le nom ; du plus rempli au moins rempli, puis par clé. 'choices' : clé envoyée pour chaque nom, entre les rayons intégrés et fourre_tout. 'fragments' : texte envoyé pour une note.",
+  "notes": [
+    { "content": "timer\ncountdown 10:00", "shelf": "timers" },
+    { "content": "timer\nalarm 07:30", "shelf": "Timers" },
+    { "content": "Semer les radis", "shelf": "Jardin d'été" },
+    { "content": "Tarte", "shelf": "cuisine" },
+    { "content": "Devis", "shelf": "À sécuriser" },
+    { "content": "Vieux projet", "shelf": "Archives 2019", "archived": true },
+    { "content": "vault: Banque\ncode 9876", "shelf": "Coffre privé" },
+    { "content": "Box", "shelf": "mdp : Soleil-42x" },
+    { "content": "Sans rayon" }
+  ],
+  "names": ["Timers", "Jardin d'été"],
+  "choices": [
+    { "names": ["Timers", "Jardin d'été", "Vie de chat"], "choices": ["timers", "jardin_d_ete", "vie_de_chat"] },
+    { "names": ["Vie-perso", "A+B", "A/B", "日記"], "choices": ["vie_perso_2", "a_b", "a_b_2", "rayon_4"] },
+    { "names": ["Fourre tout"], "choices": ["fourre_tout_2"] }
+  ],
+  "fragments": [
+    { "content": "timer", "fragment": "Type de note : minuteur (compte à rebours, chronomètre ou alarme)" },
+    { "content": "timer\nalarm 07:30", "fragment": "Type de note : minuteur (compte à rebours, chronomètre ou alarme)\nalarm 07:30" },
+    { "content": "timer\ncountdown 4:30", "title": "Pâtes", "fragment": "Type de note : minuteur (compte à rebours, chronomètre ou alarme)\nPâtes\ncountdown 4:30" },
+    { "content": "Alfama en mars", "fragment": "Alfama en mars" }
+  ]
+}

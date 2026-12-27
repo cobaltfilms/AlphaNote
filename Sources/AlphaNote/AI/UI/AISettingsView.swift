@@ -185,7 +185,7 @@ struct AISettingsView: View {
                             Text("Suggestion pour une demande non reconnue (si activé) — POST /v1/decision").font(.caption.weight(.semibold))
                             schemaCard
                             Text("Rangement par rayon, à la demande (« Ranger avec JEV ») — POST /v1/decision").font(.caption.weight(.semibold))
-                            Text("Seul cas où le contenu de notes est envoyé : le titre et les \(ThemeClassificationFeature.excerptLength) premiers caractères de chaque note sans rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de passe ou un numéro sensible (reconnue sur l'appareil).\n\n" + ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.field.description)
+                            Text("Seul cas où le contenu de notes est envoyé : le titre et les \(ThemeClassificationFeature.excerptLength) premiers caractères de chaque note sans rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de passe ou un numéro sensible (reconnue sur l'appareil).\n\n" + ThemeClassificationFeature.instructions + "\n\n" + ThemeClassificationFeature.field().description + "\n\nVos propres rayons s'ajoutent à cette liste, chacun décrit par son nom seul : " + ThemeClassificationFeature.customDescription("nom du rayon") + ". Une note minuteur part avec la mention « " + ThemeClassificationFeature.timerType + " ».")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)

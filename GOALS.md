@@ -217,6 +217,12 @@ or a missing answer leaves the note without a shelf, and Settings → AI shows t
 exact schema. Extended by Paul on 2026-12-25: Voyage, Loisirs and "À sécuriser"
 added (few shelves on purpose), a shelf that does not exist yet is created, it
 can be run again at any time on what is left, and "Annuler" undoes the run.
+Extended on 2026-12-27 at Paul's request: the shelves the user created are
+offered too, described by their name only (`customNames`: chosen shelves of
+active notes outside the vault, twenty at most), and a timer note says it is one
+(`timerType`). Measured on the server with made-up notes: a choice key taken from
+the name and a full-sentence description matter; neutral keys do worse. Shared
+cases in `docs/vectors/jev-shelves-v1.json`.
 
 **Recipe link → list (no AI).** A recipe URL in list mode is fetched and its
 schema.org `recipeIngredient` list (JSON-LD or microdata) becomes the list

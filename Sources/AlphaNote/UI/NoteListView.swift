@@ -122,7 +122,7 @@ struct NoteListView: View {
                 Button("Envoyer et ranger") { Task { await store.classifyWithJEV() } }
                 Button("Annuler", role: .cancel) {}
             } message: { prompt in
-                Text(ThemeClassificationFeature.confirmation(count: prompt.count, server: prompt.server))
+                Text(ThemeClassificationFeature.confirmation(count: prompt.count, server: prompt.server, custom: prompt.shelves))
             }
             .alert("Supprimer \(bulkDelete.count) note(s) ?", isPresented: Binding(get: { !bulkDelete.isEmpty }, set: { if !$0 { bulkDelete = [] } })) {
                 Button("Supprimer", role: .destructive) { store.deleteNotes(bulkDelete); bulkDelete = [] }
@@ -1400,7 +1400,8 @@ struct NoteListView: View {
             store.showToast(ThemeClassificationFeature.nothingToSend, symbol: "tag")
             return
         }
-        jevPrompt = JEVPrompt(count: store.jevCandidateCount, server: store.jevServerName ?? "ton serveur JEV")
+        jevPrompt = JEVPrompt(count: store.jevCandidateCount, server: store.jevServerName ?? "ton serveur JEV",
+                              shelves: store.jevCustomShelves)
     }
 
     fileprivate func toggleSidebar() {
@@ -1684,4 +1685,6 @@ extension Notification.Name {
 private struct JEVPrompt {
     let count: Int
     let server: String
+    /// Rayons de l'utilisateur proposés avec les autres.
+    let shelves: [String]
 }

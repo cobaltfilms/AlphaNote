@@ -858,6 +858,9 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
     val jevCandidateCount: Int
         get() = ThemeClassificationFeature.candidates(_activeNotes.value + _archivedNotes.value, _themeByUuid.value).size
 
+    /** Rayons de l'utilisateur dont le nom serait proposé au serveur. */
+    val jevCustomShelves: List<String> get() = ThemeClassificationFeature.customNames(_activeNotes.value)
+
     /** Adresse du serveur de décision, pour le dire avant d'envoyer quoi que ce soit. */
     val jevServerName: String? get() = _aiSettings.value.config?.url
 
@@ -905,7 +908,7 @@ class NoteViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 _classification.value = ClassificationProgress(0, candidates.size)
-                ThemeClassificationFeature.classify(candidates, requestConfig, transport) { done, total ->
+                ThemeClassificationFeature.classify(candidates, requestConfig, transport, ThemeClassificationFeature.customNames(all)) { done, total ->
                     _classification.value = ClassificationProgress(done, total)
                 }
             } finally {

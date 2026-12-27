@@ -199,7 +199,7 @@ class NoteOrganizerTest {
     }
 
     @Test fun schemaIsAcceptedByTheClient() {
-        assertNull(JEVClient.verifierSchema(ThemeClassificationFeature.schema))
+        assertNull(JEVClient.verifierSchema(ThemeClassificationFeature.schema(listOf("Timers"))))
     }
 
     @Test fun shelvesUseTheLocalCatalogNames() {

@@ -753,6 +753,9 @@ final class NoteStore: ObservableObject {
         ThemeClassificationFeature.candidates(notesOutsideVault, themes: themeByUUID).count
     }
 
+    /// Rayons de l'utilisateur dont le nom serait proposé au serveur.
+    var jevCustomShelves: [String] { ThemeClassificationFeature.customNames(notesOutsideVault) }
+
     /// Une note qui attend le coffre est en clair en mémoire : écartée aussi.
     private var notesOutsideVault: [Note] { (notes + archivedNotes).filter { !isInVault($0) } }
 
@@ -789,7 +792,7 @@ final class NoteStore: ObservableObject {
             return
         }
         classification = ClassificationProgress(done: 0, total: candidates.count)
-        let outcome = await ThemeClassificationFeature().classify(candidates, config: config, transport: transport) { [weak self] done, total in
+        let outcome = await ThemeClassificationFeature().classify(candidates, custom: jevCustomShelves, config: config, transport: transport) { [weak self] done, total in
             await self?.setClassification(done: done, total: total)
         }
         classification = nil

@@ -409,7 +409,11 @@ sections se replient.
 
 **Ranger avec JEV…** (dans « Sans rayon ») : à ta demande seulement, le titre et
 le début de ces notes sont envoyés à ton serveur JEV, qui choisit pour chacune
-un rayon parmi huit : les sept ci-dessus et « À sécuriser ». Un rayon qui
+un rayon parmi huit (les sept ci-dessus et « À sécuriser ») et **tes propres
+rayons**, qu'il reconnaît à leur nom : range une première note dans « Timers »,
+et les minuteurs, comptes à rebours et alarmes sans rayon peuvent y aller. Un
+nom clair donne un meilleur rangement ; vingt de tes rayons au plus sont
+proposés, les plus remplis d'abord. Un rayon qui
 n'existe pas encore est créé ; le texte des notes ne change pas. Une fenêtre dit
 combien de notes partent et vers quel serveur avant tout envoi. Ne partent
 jamais : les notes sécurisées, celles qui ont déjà un rayon, choisi ou proposé,
@@ -973,7 +977,8 @@ publicité.
   « Envoyer au serveur JEV ». Jamais une autre demande reconnue par une règle, ni un lien seul. **Ranger avec JEV**
   (à votre demande, après une fenêtre qui dit combien de notes et vers quel
   serveur) : le titre et les 700 premiers caractères de chaque note sans
-  rayon. Jamais une note sécurisée, ni une note qui semble contenir un mot de
+  rayon (et, pour un minuteur, son type), et le nom des rayons que vous avez
+  créés, sauf ceux qui ne contiennent que des notes sécurisées. Jamais une note sécurisée, ni une note qui semble contenir un mot de
   passe ou un numéro sensible (reconnue sur l'appareil).
 - **Lien de recette** (mode list) : la page est téléchargée depuis son site,
   qui voit alors votre adresse IP.

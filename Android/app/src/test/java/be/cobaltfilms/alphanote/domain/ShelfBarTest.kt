@@ -1,5 +1,6 @@
 package be.cobaltfilms.alphanote.domain
 
+import be.cobaltfilms.alphanote.ai.ThemeClassificationFeature
 import be.cobaltfilms.alphanote.model.Note
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,6 +25,31 @@ class ShelfBarTest {
 
     private fun objects(array: JSONArray) = (0 until array.length()).map(array::getJSONObject)
     private fun strings(array: JSONArray) = (0 until array.length()).map(array::getString)
+
+    @Test fun jevShelfVectors() {
+        val root = vectors("jev-shelves-v1")
+        fun keyword(content: String) = content.lineSequence().first().substringBefore(":").takeIf { it in Note.knownKeywords } ?: ""
+        val notes = objects(root.getJSONArray("notes")).map {
+            val content = it.getString("content")
+            val shelf = if (it.has("shelf")) it.getString("shelf") else null
+            Note(content = content, keyword = keyword(content), archived = it.optBoolean("archived"), shelf = shelf.orEmpty(), shelfUpdatedAt = shelf?.let { 1L })
+        }
+        assertEquals(strings(root.getJSONArray("names")), ThemeClassificationFeature.customNames(notes))
+        val builtIn = ThemeClassificationFeature.shelves.map { it.choice }
+        for (item in objects(root.getJSONArray("choices"))) {
+            val names = strings(item.getJSONArray("names"))
+            assertEquals(builtIn.dropLast(1) + strings(item.getJSONArray("choices")) + "fourre_tout", ThemeClassificationFeature.shelves(names).map { it.choice })
+            val text = ThemeClassificationFeature.confirmation(1, "http://jev.test", names)
+            names.forEach { assertTrue(it, it in text) }
+        }
+        for (item in objects(root.getJSONArray("fragments"))) {
+            val content = item.getString("content")
+            val note = Note(content = content, title = item.optString("title"), keyword = keyword(content))
+            assertEquals(1, ThemeClassificationFeature.candidates(listOf(note), emptyMap()).size)
+            assertEquals(item.getString("fragment"), ThemeClassificationFeature.fragment(note))
+        }
+        assertEquals("3 notes rangées (Voyage 1, Timers 2).", ThemeClassificationFeature.summary(listOf("Timers", "Voyage", "Timers"), 0, 0))
+    }
 
     @Test fun sensitiveVectors() {
         val cases = objects(vectors("sensitive-notes").getJSONArray("cases"))

@@ -372,7 +372,7 @@ fun NoteListScreen(
             onDismissRequest = { confirmJev = false },
             title = { Text("Ranger avec JEV ?") },
             text = {
-                Text(ThemeClassificationFeature.confirmation(viewModel.jevCandidateCount, viewModel.jevServerName ?: "ton serveur JEV") +
+                Text(ThemeClassificationFeature.confirmation(viewModel.jevCandidateCount, viewModel.jevServerName ?: "ton serveur JEV", viewModel.jevCustomShelves) +
                     "\n\nSur un appareil resté en 0.7.0, n'utilise pas « Ranger avec JEV » : il réécrirait des lignes « thème : … » qui remplaceraient tes rayons.",
                     modifier = Modifier.verticalScroll(rememberScrollState()))
             },

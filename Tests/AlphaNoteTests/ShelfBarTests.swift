@@ -283,6 +283,50 @@ final class ShelfBarTests: XCTestCase {
         XCTAssertNil(store.classification)
     }
 
+    /// Le rayon « Timers » créé à la main reçoit les minuteurs, même sans texte.
+    func testJEVFilesTimersOnAShelfTheUserCreated() async throws {
+        UserDefaults.standard.set(true, forKey: AISettingsKeys.enabled)
+        UserDefaults.standard.set(serverURL, forKey: AISettingsKeys.jevURL)
+        let store = NoteStore()
+        let first = try XCTUnwrap(store.addNote(content: "Minuterie du four"))
+        store.fileNote(first, on: "Timers")
+        let alarm = try XCTUnwrap(store.addNote(content: "timer\nalarm 07:30"))
+        let bare = try XCTUnwrap(store.addNote(content: "timer"))
+        XCTAssertEqual(store.jevCustomShelves, ["Timers"])
+        let type = ThemeClassificationFeature.timerType
+        let server = FakeServer([type + "\nalarm 07:30": "timers", type: "timers"])
+        await store.classifyWithJEV(transport: server)
+        XCTAssertEqual(server.takeReceived(), [type, type + "\nalarm 07:30"])
+        XCTAssertEqual(Note.fetchByUUID(alarm.uuid)?.shelf, "Timers")
+        XCTAssertEqual(Note.fetchByUUID(bare.uuid)?.shelf, "Timers")
+        XCTAssertEqual(store.toast?.text, "2 notes rangées (Timers 2).")
+    }
+
+    func testJEVShelfVectors() throws {
+        let root = try vectors("jev-shelves-v1")
+        let notes = try XCTUnwrap(root["notes"] as? [[String: Any]]).map { item -> Note in
+            var note = Note(content: item["content"] as? String ?? "", archived: item["archived"] as? Bool ?? false)
+            note.detectKeyword()
+            note.shelf = item["shelf"] as? String
+            return note
+        }
+        XCTAssertEqual(ThemeClassificationFeature.customNames(notes), root["names"] as? [String])
+        let builtIn = ThemeClassificationFeature.shelves.map(\.choice)
+        for item in try XCTUnwrap(root["choices"] as? [[String: [String]]]) {
+            let names = try XCTUnwrap(item["names"])
+            let all = ThemeClassificationFeature.shelves(custom: names)
+            XCTAssertEqual(all.map(\.choice), builtIn.dropLast() + (item["choices"] ?? []) + ["fourre_tout"])
+            let text = ThemeClassificationFeature.confirmation(count: 1, server: serverURL, custom: names)
+            for name in names { XCTAssertTrue(text.contains(name), name) }
+        }
+        for item in try XCTUnwrap(root["fragments"] as? [[String: String]]) {
+            var note = Note(content: item["content"] ?? "", title: item["title"] ?? "")
+            note.detectKeyword()
+            XCTAssertEqual(ThemeClassificationFeature.candidates([note], themes: [:]).count, 1)
+            XCTAssertEqual(ThemeClassificationFeature.fragment(for: note), item["fragment"])
+        }
+    }
+
     func testEveryJEVShelfHasItsNameInTheConfirmation() {
         let text = ThemeClassificationFeature.confirmation(count: 2, server: serverURL)
         for name in ThemeClassificationFeature.shelves.compactMap(\.theme) { XCTAssertTrue(text.contains(name), name) }

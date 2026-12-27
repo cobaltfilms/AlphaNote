@@ -189,7 +189,7 @@ final class OrganizerTests: XCTestCase {
     }
 
     func testSchemaIsAcceptedByTheClient() {
-        XCTAssertNil(JEVClient.verifierSchema(ThemeClassificationFeature.schema))
+        XCTAssertNil(JEVClient.verifierSchema(ThemeClassificationFeature.schema(custom: ["Timers"])))
     }
 
     func testClassifyMapsShelvesAndLeavesTheRestUnsorted() async {
