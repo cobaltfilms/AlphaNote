@@ -1,7 +1,7 @@
 {
-  "version": "0.12.0",
-  "versionCode": 1200,
-  "notes": "Notes s\u00e9curis\u00e9es : une note au coffre a maintenant un rayon comme les autres. Elle garde le sien en entrant au coffre, se range et se retrouve dans son rayon m\u00eame coffre ferm\u00e9. Le nom du rayon reste lisible, comme le titre ; le texte reste chiffr\u00e9. Une fois ouverte, elle a aussi le bouton \u00ab Brut | Interpr\u00e9t\u00e9 \u00bb pour le Markdown. Mettez \u00e0 jour tous vos appareils : une version plus ancienne retire encore le rayon d'une note qu'elle met au coffre.",
-  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.12.0/AlphaNote-0.12.0.apk",
+  "version": "0.13.0",
+  "versionCode": 1300,
+  "notes": "Ranger avec JEV : tes propres rayons sont maintenant propos\u00e9s, reconnus \u00e0 leur nom. Cr\u00e9e \u00ab Timers \u00bb avec une premi\u00e8re note, relance le rangement depuis \u00ab Sans rayon \u00bb, et les minuteurs, comptes \u00e0 rebours et alarmes sans rayon peuvent y aller, m\u00eame sans texte. Un nom clair donne un meilleur rangement ; vingt de tes rayons au plus sont propos\u00e9s. Le nom de ces rayons part vers ton serveur JEV, sauf ceux qui ne contiennent que des notes s\u00e9curis\u00e9es ; la fen\u00eatre de confirmation le dit.",
+  "url": "https://github.com/cobaltfilms/AlphaNote/releases/download/v0.13.0/AlphaNote-0.13.0.apk",
   "minimumSdk": 26
 }
